@@ -1,0 +1,187 @@
+{
+  "created_utc": "2026-11-03T18:50:47+00:00",
+  "file": "dataset_hourly_SE3.csv",
+  "sha256": "5fb307e0f36eceeb69d1e0a3c9dab524e0bfe4a7586e6230cc48e3d5e18276e4",
+  "zone": "SE3",
+  "timezone": "Europe/Stockholm",
+  "local_days": [
+    "2022-11-01",
+    "2026-11-02"
+  ],
+  "row": "one row per UTC hour; time_local is the same hour in Swedish time (with offset)",
+  "sources": {
+    "SEK_per_kWh": "elprisetjustnu.se, SE3 spot price excl. VAT/fees. Hourly mean of 15-min prices from 2025-10-01, native hourly before.",
+    "Demand_MW": "ENTSO-E A65/A01 day-ahead total load forecast, SE3 (10Y1001A1001A46L), hourly mean.",
+    "weather": {
+      "temperature_C": {
+        "parameter": 1,
+        "unit": "celsius",
+        "parameter_title": "Lufttemperatur: Välj station (sedan tidsutsnitt)",
+        "station_id": 64510,
+        "station_name": "Växjö A",
+        "timing": "instant",
+        "n_obs": 272008,
+        "quality_counts": {
+          "G": 184920,
+          "Y": 87088
+        }
+      },
+      "wind_speed_ms": {
+        "parameter": 4,
+        "unit": "meter per sekund",
+        "parameter_title": "Vindhastighet: Välj station (sedan tidsutsnitt)",
+        "station_id": 64510,
+        "station_name": "Växjö A",
+        "timing": "instant",
+        "n_obs": 270835,
+        "quality_counts": {
+          "G": 184430,
+          "Y": 86405
+        }
+      },
+      "cloud_cover_pct": {
+        "parameter": 16,
+        "unit": "procent",
+        "parameter_title": "Total molnmängd: Välj station (sedan tidsutsnitt)",
+        "station_id": 65510,
+        "station_name": "Kosta",
+        "timing": "instant",
+        "n_obs": 136586,
+        "quality_counts": {
+          "G": 132432,
+          "Y": 4154
+        },
+        "n_code_113_set_to_100": 2742
+      },
+      "sunshine_s": {
+        "parameter": 10,
+        "unit": "sekund",
+        "parameter_title": "Solskenstid: Välj station (sedan tidsutsnitt)",
+        "station_id": 64565,
+        "station_name": "Växjö Sol",
+        "timing": "period_end",
+        "n_obs": 384305,
+        "quality_counts": {
+          "G": 384240,
+          "Y": 65
+        }
+      },
+      "radiation_Wm2": {
+        "parameter": 11,
+        "unit": "watt per kvadratmeter",
+        "parameter_title": "Global Irradians (svenska stationer): Välj station (sedan tidsutsnitt)",
+        "station_id": 64565,
+        "station_name": "Växjö Sol",
+        "timing": "period_end",
+        "n_obs": 384305,
+        "quality_counts": {
+          "G": 384182,
+          "Y": 123
+        }
+      }
+    }
+  },
+  "checks": {
+    "n_rows": 35112,
+    "first_hour_utc": "2022-10-31T23:00:00Z",
+    "last_hour_utc": "2026-11-02T22:00:00Z",
+    "unique_timestamps": true,
+    "regular_hourly_steps": true,
+    "hours_per_local_day_ok": true,
+    "bad_days": {},
+    "dst_days_in_range": {
+      "2024-10-27": 25,
+      "2026-10-25": 25,
+      "2023-10-29": 25,
+      "2025-10-26": 25,
+      "2026-03-29": 23,
+      "2025-03-30": 23,
+      "2024-03-31": 23,
+      "2023-03-26": 23
+    },
+    "target_missing_hours": 0
+  },
+  "missing_before_fill": {
+    "SEK_per_kWh": 0,
+    "Demand_MW": 24,
+    "temperature_C": 9,
+    "wind_speed_ms": 16,
+    "cloud_cover_pct": 2148,
+    "sunshine_s": 0,
+    "radiation_Wm2": 0
+  },
+  "weather_hours_interpolated": {
+    "temperature_C": 7,
+    "wind_speed_ms": 12,
+    "cloud_cover_pct": 1566,
+    "radiation_Wm2": 0,
+    "sunshine_s": 0
+  },
+  "missing_after_fill": {
+    "SEK_per_kWh": 0,
+    "Demand_MW": 24,
+    "temperature_C": 2,
+    "wind_speed_ms": 4,
+    "cloud_cover_pct": 582,
+    "sunshine_s": 0,
+    "radiation_Wm2": 0
+  },
+  "longest_gap_hours": {
+    "SEK_per_kWh": 0,
+    "Demand_MW": 24,
+    "temperature_C": 2,
+    "wind_speed_ms": 4,
+    "cloud_cover_pct": 92,
+    "sunshine_s": 0,
+    "radiation_Wm2": 0
+  },
+  "download": {
+    "prices": {
+      "downloaded": 0,
+      "cached": 1463,
+      "not_available": []
+    },
+    "smhi": {
+      "temperature_C": {
+        "parameter": 1,
+        "unit": "celsius",
+        "parameter_title": "Lufttemperatur: Välj station (sedan tidsutsnitt)",
+        "station_id": 64510,
+        "station_name": "Växjö A"
+      },
+      "wind_speed_ms": {
+        "parameter": 4,
+        "unit": "meter per sekund",
+        "parameter_title": "Vindhastighet: Välj station (sedan tidsutsnitt)",
+        "station_id": 64510,
+        "station_name": "Växjö A"
+      },
+      "cloud_cover_pct": {
+        "parameter": 16,
+        "unit": "procent",
+        "parameter_title": "Total molnmängd: Välj station (sedan tidsutsnitt)",
+        "station_id": 65510,
+        "station_name": "Kosta"
+      },
+      "sunshine_s": {
+        "parameter": 10,
+        "unit": "sekund",
+        "parameter_title": "Solskenstid: Välj station (sedan tidsutsnitt)",
+        "station_id": 64565,
+        "station_name": "Växjö Sol"
+      },
+      "radiation_Wm2": {
+        "parameter": 11,
+        "unit": "watt per kvadratmeter",
+        "parameter_title": "Global Irradians (svenska stationer): Välj station (sedan tidsutsnitt)",
+        "station_id": 64565,
+        "station_name": "Växjö Sol"
+      }
+    },
+    "entsoe": {
+      "downloaded": 1,
+      "cached": 49,
+      "empty_months": []
+    }
+  }
+}
