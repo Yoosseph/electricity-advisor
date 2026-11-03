@@ -14,6 +14,14 @@ Builds one hourly table from three sources, for training and evaluating Chronos-
 | `radiation_Wm2` | SMHI Växjö | Global irradiance, mean over the hour |
 | `sunshine_s` | SMHI Växjö | Seconds of sunshine in the hour (0-3600) |
 
+## Data contract
+
+`data/manifest.json` is the agreement on this dataset: sources and their terms, every
+column's unit, role (target / past covariate / known future covariate), when its value
+becomes known, ranges, allowed missing share and fill rules. The build checks the output
+against it, writes the file hash, row count, date range and stations into its `build`
+section, and stops if a blocking rule fails; `python -m dataprep.contract` runs the check alone.
+
 ## Setup
 
 ```bash

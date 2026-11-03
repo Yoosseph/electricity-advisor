@@ -1,0 +1,254 @@
+{
+  "_about": "Manifest and data contract for data/processed/dataset_hourly_SE3.csv: sources, terms, fields, timing, quality checks and hashes. Edit everything except 'build' by hand (bump contract.version when you do). 'build' is rewritten by python -m dataprep.build.",
+  "contract": {
+    "name": "dataset_hourly_SE3",
+    "version": "1.0.0",
+    "status": "draft",
+    "owner": "Zakariya",
+    "last_updated": "2026-11-03",
+    "purpose": "Train and evaluate hourly SE3 spot-price forecasts beyond the published day-ahead prices, for a household electricity advisor (course project, Building Advanced AI Systems, Jönköping University).\n",
+    "personal_data": "none"
+  },
+  "dataset": {
+    "file": "data/processed/dataset_hourly_SE3.csv",
+    "format": "csv, UTF-8, comma separated, header row",
+    "grain": "one row per hour (UTC)",
+    "primary_key": "time_utc",
+    "frequency": "1h, no gaps, no duplicates",
+    "time_reference": "Each row is the hour that STARTS at time_utc. Hourly values describe that hour: means for prices and load, readings at the hour for temperature, wind and cloud, and sums/means over the hour for sunshine and radiation.\n",
+    "timezone_for_display": "Europe/Stockholm",
+    "coverage_start_local": "2022-11-01",
+    "coverage_end": "rolling (yesterday by default)",
+    "zone": "SE3",
+    "weather_location": "Växjö (cloud cover from Kosta, see sources.smhi)",
+    "lineage": "raw API responses in data/raw/ -> dataprep.build -> this file",
+    "version_tracking": "The build report (dataset_hourly_SE3.report.json) stores the file's sha256, the date range, the stations used and the result of every check below. Models must log that hash with their results.\n"
+  },
+  "sources": {
+    "elprisetjustnu": {
+      "provider": "Elpriset just nu (elprisetjustnu.se)",
+      "endpoint": "https://www.elprisetjustnu.se/api/v1/prices/{YYYY}/{MM-DD}_SE3.json",
+      "upstream": "Nord Pool day-ahead auction (SDAC)",
+      "access": "open, no key",
+      "terms": "Free to use. The site asks for credit (\"Elpriser tillhandahålls av Elpriset just nu.se\"). The underlying prices are Nord Pool market data; fine for a non-commercial course project, check Nord Pool's terms before any commercial use.\n",
+      "native_resolution": "60 min until 2025-09-30, 15 min from 2025-10-01",
+      "known_issues": [
+        "On the autumn DST day one row has time_end with the wrong UTC offset. The pipeline ignores time_end and uses time_start only."
+      ]
+    },
+    "entsoe": {
+      "provider": "ENTSO-E Transparency Platform",
+      "endpoint": "set in .env (ENTSOE_API_URL, default https://web-api.tp.entsoe.eu/api)",
+      "request": "documentType=A65, processType=A01, outBiddingZone_Domain=10Y1001A1001A46L",
+      "access": "personal API token in .env (ENTSOE_API_KEY). Never committed; .env is git-ignored.",
+      "terms": "Free reuse with attribution to ENTSO-E under the Transparency Platform terms and conditions. Check the current licence text before publishing.\n",
+      "native_resolution": "15 or 60 min depending on period"
+    },
+    "smhi": {
+      "provider": "SMHI Open Data, meteorological observations (metobs)",
+      "endpoint": "https://opendata-download-metobs.smhi.se/api/version/1.0",
+      "access": "open, no key",
+      "terms": "Creative Commons Attribution 4.0 (credit \"SMHI\").",
+      "stations": {
+        "temperature, wind": "64510 Växjö A",
+        "sunshine, radiation": "64565 Växjö Sol",
+        "cloud cover": "65510 Kosta (Växjö has had no cloud-cover station since 1995; Kosta is about 45 km east)"
+      },
+      "periods": "corrected-archive (quality controlled) preferred, latest-months for the most recent ~3 months",
+      "known_issues": [
+        "Cloud cover uses code 113 for \"sky not visible\" (fog, heavy snow).",
+        "Sunshine and radiation are stamped at the END of the hour they cover."
+      ]
+    }
+  },
+  "fields": {
+    "time_utc": {
+      "type": "string (ISO 8601, UTC, \"YYYY-MM-DDTHH:MM:SSZ\")",
+      "description": "Start of the hour in UTC. Primary key and time index.",
+      "nullable": false
+    },
+    "time_local": {
+      "type": "string (ISO 8601 with offset)",
+      "description": "The same hour in Swedish local time, e.g. 2025-10-26T02:00:00+01:00.",
+      "nullable": false
+    },
+    "SEK_per_kWh": {
+      "type": "float",
+      "unit": "SEK/kWh",
+      "role": "target",
+      "source": "elprisetjustnu",
+      "description": "SE3 day-ahead spot price, excl. VAT, energy tax, grid fee and supplier margin. Mean of the four 15-min prices from 2025-10-01.",
+      "available_at": "about 13:00 on the day before delivery (all 24 hours of day D are published together on D-1)",
+      "range": [
+        -2.0,
+        20.0
+      ],
+      "max_missing_share": 0.0,
+      "fill": "never filled"
+    },
+    "Demand_MW": {
+      "type": "float",
+      "unit": "MW",
+      "role": "known_future_covariate",
+      "source": "entsoe",
+      "description": "Day-ahead forecast of total load in SE3, hourly mean.",
+      "available_at": "published on D-1 before the day-ahead auction closes (12:00 CET)",
+      "range": [
+        2000,
+        30000
+      ],
+      "max_missing_share": 0.01,
+      "fill": "never filled"
+    },
+    "temperature_C": {
+      "type": "float",
+      "unit": "°C",
+      "role": "past_covariate",
+      "source": "smhi (param 1, Växjö A)",
+      "description": "Air temperature, reading at the hour.",
+      "available_at": "after the hour (observation)",
+      "range": [
+        -40,
+        40
+      ],
+      "max_missing_share": 0.01,
+      "fill": "linear in time for gaps up to 3 h"
+    },
+    "wind_speed_ms": {
+      "type": "float",
+      "unit": "m/s",
+      "role": "past_covariate",
+      "source": "smhi (param 4, Växjö A)",
+      "description": "10-minute mean wind speed at the hour.",
+      "available_at": "after the hour (observation)",
+      "range": [
+        0,
+        40
+      ],
+      "max_missing_share": 0.01,
+      "fill": "linear in time for gaps up to 3 h"
+    },
+    "cloud_cover_pct": {
+      "type": "float",
+      "unit": "%",
+      "role": "past_covariate",
+      "source": "smhi (param 16, Kosta)",
+      "description": "Total cloud cover at the hour. Code 113 (sky not visible) is stored as 100.",
+      "available_at": "after the hour (observation)",
+      "range": [
+        0,
+        100
+      ],
+      "max_missing_share": 0.03,
+      "fill": "linear in time for gaps up to 3 h"
+    },
+    "radiation_Wm2": {
+      "type": "float",
+      "unit": "W/m²",
+      "role": "past_covariate",
+      "source": "smhi (param 11, Växjö Sol)",
+      "description": "Global irradiance, mean over the hour (SMHI end-of-hour stamp moved to the hour start).",
+      "available_at": "after the hour (observation)",
+      "range": [
+        0,
+        1400
+      ],
+      "max_missing_share": 0.01,
+      "fill": "linear in time for gaps up to 3 h"
+    },
+    "sunshine_s": {
+      "type": "float",
+      "unit": "seconds",
+      "role": "past_covariate",
+      "source": "smhi (param 10, Växjö Sol)",
+      "description": "Seconds of sunshine in the hour (SMHI end-of-hour stamp moved to the hour start).",
+      "available_at": "after the hour (observation)",
+      "range": [
+        0,
+        3600
+      ],
+      "max_missing_share": 0.01,
+      "fill": "linear in time for gaps up to 3 h"
+    }
+  },
+  "checks": [
+    {
+      "id": "columns_match_contract",
+      "blocking": true,
+      "rule": "columns and order exactly as in fields"
+    },
+    {
+      "id": "primary_key_unique",
+      "blocking": true,
+      "rule": "time_utc has no duplicates"
+    },
+    {
+      "id": "regular_hourly_grid",
+      "blocking": true,
+      "rule": "consecutive rows are exactly 1 hour apart"
+    },
+    {
+      "id": "hours_per_local_day",
+      "blocking": true,
+      "rule": "24 hours per local day, 23 on the spring DST day, 25 on the autumn DST day"
+    },
+    {
+      "id": "local_matches_utc",
+      "blocking": true,
+      "rule": "time_local is time_utc converted to Europe/Stockholm"
+    },
+    {
+      "id": "values_in_range",
+      "blocking": true,
+      "rule": "every non-empty value is within its field's range"
+    },
+    {
+      "id": "missing_within_limits",
+      "blocking": true,
+      "rule": "share of empty values per column <= max_missing_share"
+    },
+    {
+      "id": "target_complete",
+      "blocking": true,
+      "rule": "SEK_per_kWh has no empty hours"
+    },
+    {
+      "id": "coverage_starts_on_time",
+      "blocking": false,
+      "rule": "first hour is local midnight of coverage_start_local"
+    }
+  ],
+  "usage_rules": [
+    "Split by time only. The final test period is chosen once and not used for tuning.",
+    "Past covariates (all SMHI columns) must not be read for hours after the forecast time. For forecasting future hours, use them as history only, or swap in SMHI weather forecasts.",
+    "Demand_MW may be used for future hours only up to the end of the day already published.",
+    "Log the dataset sha256 from the build report together with every model result."
+  ],
+  "change_policy": "Any change to columns, units, sources, stations, time labelling or fill rules bumps the version (major for breaking changes such as renamed columns or a different station, minor for additions) and is agreed with the team first.\n",
+  "build": {
+    "created_utc": "2026-11-03T19:12:22+00:00",
+    "file": "data/processed/dataset_hourly_SE3.csv",
+    "sha256": "14d7db35659e0a0ebd91decd7157e78fe17494152e53a0cdc135c60e9fd989ee",
+    "rows": 35112,
+    "first_hour_utc": "2022-10-31T23:00:00Z",
+    "last_hour_utc": "2026-11-02T22:00:00Z",
+    "weather_stations": {
+      "temperature_C": "64510 Växjö A",
+      "wind_speed_ms": "64510 Växjö A",
+      "cloud_cover_pct": "65510 Kosta",
+      "sunshine_s": "64565 Växjö Sol",
+      "radiation_Wm2": "64565 Växjö Sol"
+    },
+    "missing_hours": {
+      "SEK_per_kWh": 0,
+      "Demand_MW": 24,
+      "temperature_C": 2,
+      "wind_speed_ms": 4,
+      "cloud_cover_pct": 582,
+      "sunshine_s": 0,
+      "radiation_Wm2": 0
+    },
+    "contract_checks_passed": true,
+    "report": "data/processed/dataset_hourly_SE3.report.json"
+  }
+}

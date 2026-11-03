@@ -18,7 +18,9 @@ from datetime import datetime, timezone
 
 import pandas as pd
 
-from . import combine, entsoe, prices, smhi
+import sys
+
+from . import combine, contract, entsoe, prices, smhi
 from .settings import PROCESSED, RAW, load_config, utc_range
 
 
@@ -51,6 +53,7 @@ def main(argv=None):
     out, fill = combine.combine(p, d, w, start, end, cfg["timezone"], cfg["smhi"]["max_interpolate_hours"])
     chk = combine.checks(out, cfg["timezone"])
 
+    contract_result = contract.check(out)
     PROCESSED.mkdir(parents=True, exist_ok=True)
     path = PROCESSED / f"dataset_hourly_{cfg['zone']}.csv"
     out.to_csv(path, index=False)
@@ -69,6 +72,7 @@ def main(argv=None):
             "weather": station_notes,
         },
         "checks": chk,
+        "data_contract": contract_result,
         **fill,
         "download": dl,
     }
@@ -82,6 +86,19 @@ def main(argv=None):
     for c, n in fill["missing_after_fill"].items():
         print(f"    {c:16s} {n:6d}  (longest gap {fill['longest_gap_hours'][c]} h)")
     print(f"Report: {rpath}")
+    contract.write_build_section({
+        "created_utc": report["created_utc"], "file": f"data/processed/{path.name}",
+        "sha256": report["sha256"], "rows": chk["n_rows"],
+        "first_hour_utc": chk["first_hour_utc"], "last_hour_utc": chk["last_hour_utc"],
+        "weather_stations": {k: f"{v['station_id']} {v['station_name']}" for k, v in station_notes.items()},
+        "missing_hours": fill["missing_after_fill"],
+        "contract_checks_passed": contract_result["passed"],
+        "report": f"data/processed/{rpath.name}",
+    })
+    print("Manifest updated: data/manifest.json")
+    contract.print_result(contract_result)
+    if not contract_result["passed"]:
+        sys.exit("Dataset violates the data contract (see FAIL lines above).")
 
 
 if __name__ == "__main__":
