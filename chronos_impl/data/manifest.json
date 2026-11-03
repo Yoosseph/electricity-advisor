@@ -57,7 +57,7 @@
       "periods": "corrected-archive (quality controlled) preferred, latest-months for the most recent ~3 months",
       "known_issues": [
         "Cloud cover uses code 113 for \"sky not visible\" (fog, heavy snow).",
-        "Sunshine and radiation are stamped at the END of the hour they cover."
+        "Sunshine and radiation timestamps are treated as the END of the hour they cover. ASSUMPTION, not stated in SMHI's file metadata (which only says 'summa 1 timme' / 'medelvärde 1 timma'). Evidence: at Växjö Sol (14.73°E) solar noon is about 11:01 UTC, and the radiation-weighted mean SMHI timestamp (2015 onwards) is 11:31 UTC, i.e. +30 min, which fits end-of-hour stamps (start-of-hour stamps would give about 10:31). Sunshine gives 11:45. Replace with a citation if SMHI documentation is found."
       ]
     }
   },
@@ -154,7 +154,8 @@
         1400
       ],
       "max_missing_share": 0.01,
-      "fill": "linear in time for gaps up to 3 h"
+      "fill": "linear in time for gaps up to 3 h",
+      "time_label_assumption": "SMHI timestamp taken as end of hour and moved to the hour start; see sources.smhi.known_issues"
     },
     "sunshine_s": {
       "type": "float",
@@ -168,7 +169,8 @@
         3600
       ],
       "max_missing_share": 0.01,
-      "fill": "linear in time for gaps up to 3 h"
+      "fill": "linear in time for gaps up to 3 h",
+      "time_label_assumption": "SMHI timestamp taken as end of hour and moved to the hour start; see sources.smhi.known_issues"
     }
   },
   "checks": [
