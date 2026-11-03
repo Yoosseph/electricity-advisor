@@ -1,0 +1,17 @@
+# Secrets: API keys live in .env (copy .env.example and fill it in). Never commit it.
+.env
+*.env
+!.env.example
+
+# Downloaded raw API responses (re-creatable with `python -m dataprep.build`)
+chronos_impl/data/raw/
+
+# Python / tooling
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+.ipynb_checkpoints/
+mlflow.db
+mlruns/
