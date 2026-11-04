@@ -300,17 +300,27 @@ ${BASE_CSS}
 const $ = (id) => document.getElementById(id);
 async function show(days) {
   history.replaceState(null, "", "?days=" + days);
-  const from = days === "all" ? "2000-01-01" : new Date(Date.now() - days * 864e5).toISOString().slice(0, 10);
+  // Last X days = X whole days up to and including today (browser time, Sweden), plus tomorrow if published.
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  start.setDate(start.getDate() - (days - 1));
+  const from = days === "all" ? "2000-01-01" : start.toISOString().slice(0, 19) + "Z";
   const url = "/api/hourly?format=csv&from=" + from;
   if (days === "all") $("days").value = "";
   const lines = (await (await fetch(url)).text()).trim().split("\\n");
   const n = lines.length - 1;
   const day = (i) => lines[i].split(",")[1].slice(0, 10);  // Swedish date from the Time column
   $("csv").textContent = lines.join("\\n");
-  $("info").textContent = (days === "all" ? "All data" : "Last " + days + " days") + ": " + n + " rows" +
-    (n ? ", " + day(1) + " to " + day(n) : "");
+  $("info").textContent = (days === "all" ? "All data" : "Last " + days + (days === 1 ? " day" : " days")) + ": " + n + " rows" +
+    (n ? ", " + counts(lines.slice(1).map((l, i) => day(i + 1))) + ", " + day(1) + " to " + day(n) : "");
   $("dl").href = url;
   $("dl").download = "se3_" + (days === "all" ? "all" : "last_" + days + "_days") + ".csv";
+}
+// "3 days + tomorrow": whole days up to today, and whether tomorrow's published hours are included.
+function counts(dates) {
+  const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Stockholm" });
+  const all = new Set(dates), past = [...all].filter((d) => d <= today).length;
+  return past + (past === 1 ? " day" : " days") + (all.size > past ? " + tomorrow" : "");
 }
 $("f").onsubmit = (e) => { e.preventDefault(); show(+$("days").value); };
 $("all").onclick = () => show("all");
