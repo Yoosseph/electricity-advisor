@@ -95,8 +95,11 @@ def demand(start_utc, end_utc):
         r = get(ENTSOE_URL, securityToken=key, documentType="A65", processType="A01",
                 outBiddingZone_Domain=ENTSOE_SE3,
                 periodStart=a.strftime("%Y%m%d%H%M"), periodEnd=b.strftime("%Y%m%d%H%M"))
-        if "Acknowledgement_MarketDocument" in r.text[:300]:  # no data for this range
-            continue
+        if "Acknowledgement_MarketDocument" in r.text[:300]:
+            reason = " ".join(e.text for e in ET.fromstring(r.text).iter() if e.tag.endswith("text") and e.text)
+            if "No matching data" in reason:
+                continue
+            raise SystemExit(f"ENTSO-E error (HTTP {r.status_code}): {reason}")
         r.raise_for_status()
         parts.append(parse_entsoe(r.text))
     s = pd.concat(parts) if parts else pd.Series(dtype=float)
