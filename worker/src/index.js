@@ -113,6 +113,13 @@ const PAGE = `<!doctype html>
   .scroll th { position: sticky; top: 0; background: var(--card); }
   tr.now td { font-weight: 600; }
   tr.future td { color: var(--muted); }
+  .info { position: relative; display: inline-block; margin: -12px 0 20px; color: var(--muted); cursor: help; outline: none; }
+  .info b { display: inline-block; width: 18px; height: 18px; line-height: 18px; text-align: center; border-radius: 50%; border: 1px solid var(--muted); font-size: 12px; }
+  .info .tip { display: none; box-sizing: border-box; position: absolute; left: 0; top: 26px; z-index: 10; width: min(480px, calc(100vw - 32px)); padding: 12px 14px;
+    background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.25); font-size: 13px; cursor: auto; }
+  .info:hover .tip, .info:focus .tip { display: block; }
+  .tip p { color: var(--text); margin: 0 0 8px; }
+  .tip p:last-child { margin: 0; color: var(--muted); }
   .bar { display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; }
   body.grid main { max-width: 1600px; }
   body.grid #charts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }
@@ -126,6 +133,17 @@ const PAGE = `<!doctype html>
   <h1>SE3 electricity data</h1>
   <p>Hourly spot price (elprisetjustnu.se), load forecast (ENTSO-E) and weather (SMHI). Updated every hour.
      API: <a href="/api/hourly?format=csv">/api/hourly</a> · <a href="/api/latest">/api/latest</a></p>
+  <div class="info" tabindex="0">Current sources <b>?</b>
+    <div class="tip">
+      <p><strong>Price – elprisetjustnu.se</strong><br>SE3 spot price in SEK/kWh, excl. VAT and fees, from the Nord Pool day-ahead auction.
+        All of tomorrow's prices are published once a day, around 13:00. Quarter-hour prices are averaged per hour.</p>
+      <p><strong>Load forecast – ENTSO-E</strong><br>Day-ahead total load forecast for SE3 in MW, sent in by Svenska kraftnät.
+        Published once a day, before noon, for the next day.</p>
+      <p><strong>Weather – SMHI</strong><br>Hourly observations: temperature (station 84050), wind (64510 Växjö A), cloud cover (52240),
+        radiation and sunshine (64565 Växjö Sol). Published every hour, about 1–2 hours behind. Radiation and sunshine are totals for the hour and arrive after it ends.</p>
+      <p>The site fetches the last 3 days and tomorrow every hour, at about :17.</p>
+    </div>
+  </div>
   <div class="range card">
     <div class="bar"><div><button data-h="48">Latest 2 days</button> <button data-d="7" class="on">7 days</button>
       <button data-d="30">30 days</button> <button data-d="365">1 year</button> <button data-d="all">All data</button></div>
