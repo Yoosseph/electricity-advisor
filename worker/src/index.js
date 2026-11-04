@@ -129,6 +129,10 @@ ${BASE_CSS}
   .info:hover .tip, .info:focus .tip { display: block; }
   .tip p { color: var(--text); margin: 0 0 8px; }
   .tip p:last-child { margin: 0; color: var(--muted); }
+  .head { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: center; margin-bottom: 4px; }
+  .head h1 { margin: 0; }
+  .btn { display: inline-block; padding: 7px 16px; border-radius: 6px; background: var(--accent); color: var(--card); font-weight: 600; font-size: 14px; text-decoration: none; }
+  .btn:hover { opacity: .85; }
   .bar { display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; }
   body.grid main { max-width: 1600px; }
   body.grid #charts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }
@@ -139,9 +143,10 @@ ${BASE_CSS}
 </head>
 <body>
 <main>
-  <h1>SE3 electricity data</h1>
+  <div class="head"><h1>SE3 electricity data</h1>
+    <nav><a class="btn" href="/data">CSV data</a> <a class="btn" href="/docs">API docs</a></nav></div>
   <p>Hourly spot price (elprisetjustnu.se), load forecast (ENTSO-E) and weather (SMHI). Updated every hour.
-     API: <a href="/api/hourly?format=csv">/api/hourly</a> · <a href="/api/latest">/api/latest</a> · <a href="/data">CSV view</a> · <a href="/docs">API docs</a></p>
+     API: <a href="/api/hourly?format=csv">/api/hourly</a> · <a href="/api/latest">/api/latest</a></p>
   <div class="info" tabindex="0">Current sources <b>?</b>
     <div class="tip">
       <p><strong>Price – elprisetjustnu.se</strong><br>SE3 spot price in SEK/kWh, excl. VAT and fees, from the Nord Pool day-ahead auction.
