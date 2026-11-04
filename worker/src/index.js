@@ -110,6 +110,7 @@ const PAGE = `<!doctype html>
   .muted { color: var(--muted); font-size: 14px; }
   .overflow { overflow-x: auto; }
   .scroll { max-height: 320px; overflow: auto; }
+  .scroll th { position: sticky; top: 0; background: var(--card); }
   tr.now td { font-weight: 600; }
   tr.future td { color: var(--muted); }
   .bar { display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; }
