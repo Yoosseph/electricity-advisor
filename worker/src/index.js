@@ -1,6 +1,7 @@
 // Dashboard + API for the hourly SE3 data in D1.
 //   GET  /                                     dashboard
-//   GET  /api/hourly?from=&to=&format=csv|json  rows with from <= time_utc < to (default: last 7 days onward)
+//   GET  /api/hourly?from=&to=&format=csv|json&resolution=day
+//                                               rows with from <= time_utc < to (default: last 7 days onward)
 //   GET  /api/latest                            first hour stored, last hour with data and missing hours (7 days) per column
 //   POST /api/ingest                            upsert rows, needs "Authorization: Bearer <INGEST_TOKEN>"
 
@@ -34,8 +35,14 @@ function daysAgo(n) {
 async function hourly(url, env) {
   const from = url.searchParams.get("from") || daysAgo(7);
   const to = url.searchParams.get("to") || "9999";
+  // resolution=day: one row per Swedish day with daily means (used by the dashboard for long ranges).
+  const daily = url.searchParams.get("resolution") === "day";
+  const cols = daily
+    ? `MIN(time_utc) AS time_utc, substr("Time", 1, 10) AS "Time", ${COLS.map((c) => `AVG(${q(c)}) AS ${q(c)}`).join(", ")}`
+    : ALL.map(q).join(", ");
   const { results } = await env.DB.prepare(
-    `SELECT ${ALL.map(q).join(", ")} FROM hourly WHERE time_utc >= ?1 AND time_utc < ?2 ORDER BY time_utc`
+    `SELECT ${cols} FROM hourly WHERE time_utc >= ?1 AND time_utc < ?2 ` +
+      `${daily ? `GROUP BY substr("Time", 1, 10) ` : ""}ORDER BY time_utc`
   ).bind(from, to).all();
   if (url.searchParams.get("format") !== "csv") return json(results);
   const csv = [ALL.join(","), ...results.map((r) => ALL.map((c) => r[c] ?? "").join(","))].join("\n");
@@ -98,7 +105,19 @@ const PAGE = `<!doctype html>
   td.warn { color: #d9822b; }
   .range button { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
   .range button.on { border-color: var(--accent); color: var(--accent); }
+  .range input { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 3px 6px; font: inherit; }
+  .range form { margin: 10px 0 6px; }
+  .muted { color: var(--muted); font-size: 14px; }
   .overflow { overflow-x: auto; }
+  .scroll { max-height: 320px; overflow: auto; }
+  tr.now td { font-weight: 600; }
+  tr.future td { color: var(--muted); }
+  .bar { display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; }
+  body.grid main { max-width: 1600px; }
+  body.grid #charts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }
+  body.grid #charts .card { margin: 0; }
+  body.grid .chart { height: max(200px, calc((100vh - 400px) / 2)); }
+  @media (max-width: 800px) { body.grid #charts { grid-template-columns: 1fr; } body.grid .chart { height: 260px; } }
 </style>
 </head>
 <body>
@@ -106,15 +125,22 @@ const PAGE = `<!doctype html>
   <h1>SE3 electricity data</h1>
   <p>Hourly spot price (elprisetjustnu.se), load forecast (ENTSO-E) and weather (SMHI). Updated every hour.
      API: <a href="/api/hourly?format=csv">/api/hourly</a> · <a href="/api/latest">/api/latest</a></p>
-  <div class="card overflow"><h2>Data status</h2><table id="status"></table></div>
-  <div class="range card">Show
-    <button data-d="2">2 days</button> <button data-d="7" class="on">7 days</button>
-    <button data-d="30">30 days</button> <button data-d="365">1 year</button>
+  <div class="range card">
+    <div class="bar"><div><button data-h="48">Latest 2 days</button> <button data-d="7" class="on">7 days</button>
+      <button data-d="30">30 days</button> <button data-d="365">1 year</button> <button data-d="all">All data</button></div>
+      <div>Layout <button data-layout="grid">Grid</button> <button data-layout="list">List</button></div></div>
+    <form id="custom">From <input type="date" id="from" required> to <input type="date" id="to" required> <button>Show</button></form>
+    <div id="shown" class="muted"></div>
   </div>
+  <div id="charts">
   <div class="card"><h2>Spot price (SEK/kWh, excl. VAT and fees)</h2><div class="chart"><canvas id="price"></canvas></div></div>
   <div class="card"><h2>Load forecast (MW)</h2><div class="chart"><canvas id="demand"></canvas></div></div>
   <div class="card"><h2>Temperature (°C) and wind speed (m/s)</h2><div class="chart"><canvas id="weather"></canvas></div></div>
   <div class="card"><h2>Radiation (W/m²) and cloud coverage (%)</h2><div class="chart"><canvas id="sun"></canvas></div></div>
+  </div>
+  <div class="card"><h2>Latest hours</h2><p class="muted">Last 24 hours and every published hour ahead. Grey rows are upcoming: their price is the published day-ahead price, weather is not observed yet.</p>
+    <div class="scroll overflow"><table id="latest"></table></div></div>
+  <div class="card overflow"><h2>Data status</h2><table id="status"></table></div>
 </main>
 <script>
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
@@ -123,6 +149,9 @@ const charts = {};
 
 function draw(id, rows, series) {
   charts[id]?.destroy();
+  const daily = rows[0]?.Time.length === 10;  // daily averages: label by date only
+  const span = Date.parse(rows.at(-1)?.time_utc) - Date.parse(rows[0]?.time_utc);
+  const tick = (v) => (daily || span > 3 * 864e5 ? fmt(v).slice(0, 10) : fmt(v));
   charts[id] = new Chart(document.getElementById(id), {
     type: "line",
     data: { datasets: series.map(([col, color, axis]) => ({
@@ -132,9 +161,9 @@ function draw(id, rows, series) {
     options: {
       animation: false, maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
       plugins: { legend: { display: series.length > 1, labels: { color: css("--muted") } },
-                 tooltip: { callbacks: { title: (i) => fmt(i[0].parsed.x) } } },
+                 tooltip: { callbacks: { title: (i) => (daily ? fmt(i[0].parsed.x).slice(0, 10) : fmt(i[0].parsed.x)) } } },
       scales: {
-        x: { type: "linear", min: Date.parse(rows[0]?.time_utc), max: Date.parse(rows.at(-1)?.time_utc), ticks: { color: css("--muted"), maxTicksLimit: 8, callback: (v) => fmt(v) }, grid: { color: css("--line") } },
+        x: { type: "linear", min: Date.parse(rows[0]?.time_utc), max: Date.parse(rows.at(-1)?.time_utc), ticks: { color: css("--muted"), maxTicksLimit: 8, callback: tick }, grid: { color: css("--line") } },
         y: { ticks: { color: css("--muted") }, grid: { color: css("--line") } },
         y2: { display: series.some((s) => s[2]), position: "right", ticks: { color: css("--muted") }, grid: { display: false } },
       },
@@ -142,14 +171,33 @@ function draw(id, rows, series) {
   });
 }
 
-async function load(days) {
-  const from = new Date(Date.now() - days * 864e5).toISOString().slice(0, 10);
-  const rows = await (await fetch("/api/hourly?from=" + from)).json();
+// from/to are Date objects. Ranges over 60 days are shown as daily averages.
+async function load(from, to) {
+  const iso = (d) => d.toISOString().slice(0, 19) + "Z";
+  const daily = (to || Date.now()) - from > 60 * 864e5;
+  const rows = await (await fetch("/api/hourly?from=" + iso(from) + (to ? "&to=" + iso(to) : "") + (daily ? "&resolution=day" : ""))).json();
   const blue = css("--accent");
   draw("price", rows, [["SEK_per_kWh", blue]]);
   draw("demand", rows, [["Demand_MW", "#7a5cc7"]]);
   draw("weather", rows, [["Temperature", "#d9532b"], ["Wind Speed", "#2a9d8f", "y2"]]);
   draw("sun", rows, [["Radiation", "#e0a400"], ["Cloud Coverage", "#8a8a85", "y2"]]);
+  document.getElementById("shown").textContent = rows.length
+    ? "Showing " + fmt(rows[0].time_utc).slice(0, 10) + " – " + fmt(rows.at(-1).time_utc).slice(0, 10) + " · " +
+      rows.length + (daily ? " days (daily averages)" : " hours")
+    : "No data in this range.";
+}
+
+const LABELS = { SEK_per_kWh: "Price SEK/kWh", Demand_MW: "Load MW", Temperature: "Temp °C", "Wind Speed": "Wind m/s",
+                 "Cloud Coverage": "Cloud %", Radiation: "Radiation W/m²", Sunshine: "Sunshine s" };
+async function latestTable() {
+  const since = new Date(Date.now() - 24 * 36e5).toISOString().slice(0, 13) + ":00:00Z";
+  const rows = (await (await fetch("/api/hourly?from=" + since)).json()).reverse();
+  const now = new Date().toISOString().slice(0, 13) + ":00:00Z";
+  const cell = (c, v) => v == null ? "–" : c === "SEK_per_kWh" ? v.toFixed(3) : Math.round(v * 10) / 10;
+  document.getElementById("latest").innerHTML =
+    "<tr><th>Time (Swedish)</th>" + Object.values(LABELS).map((l) => "<th>" + l + "</th>").join("") + "</tr>" +
+    rows.map((r) => "<tr class=" + (r.time_utc === now ? "now" : r.time_utc > now ? "future" : "") + "><td>" + fmt(r.time_utc) +
+      "</td>" + Object.keys(LABELS).map((c) => "<td>" + cell(c, r[c]) + "</td>").join("") + "</tr>").join("");
 }
 
 async function status() {
@@ -161,12 +209,32 @@ async function status() {
     "<tr><td colspan=3>Data from " + (s.first_hour ? fmt(s.first_hour) : "–") + ", last upload " + (s.updated_at ? fmt(s.updated_at) : "–") + "</td></tr>";
 }
 
-document.querySelectorAll(".range button").forEach((b) => b.onclick = () => {
-  document.querySelectorAll(".range button").forEach((x) => x.classList.toggle("on", x === b));
-  load(+b.dataset.d);
+const buttons = document.querySelectorAll(".range button[data-d], .range button[data-h]");
+const pick = (b) => buttons.forEach((x) => x.classList.toggle("on", x === b));
+buttons.forEach((b) => b.onclick = () => {
+  pick(b);
+  const d = b.dataset.d, h = b.dataset.h;
+  load(d === "all" ? new Date("2000-01-01") : new Date(Date.now() - (h ? h * 36e5 : d * 864e5)));
 });
+document.getElementById("custom").onsubmit = (e) => {
+  e.preventDefault();
+  pick(null);
+  const to = new Date(document.getElementById("to").value + "T00:00");
+  load(new Date(document.getElementById("from").value + "T00:00"), new Date(to.getTime() + 864e5));
+};
+// Grid (2x2 charts, default) or list layout, remembered per browser.
+const setLayout = (l) => {
+  document.body.classList.toggle("grid", l === "grid");
+  document.querySelectorAll("[data-layout]").forEach((b) => b.classList.toggle("on", b.dataset.layout === l));
+  try { localStorage.layout = l; } catch {}
+};
+document.querySelectorAll("[data-layout]").forEach((b) => b.onclick = () => setLayout(b.dataset.layout));
+let saved;
+try { saved = localStorage.layout; } catch {}
+setLayout(saved || "grid");
 status();
-load(7);
+latestTable();
+load(new Date(Date.now() - 7 * 864e5));
 </script>
 </body>
 </html>`;
