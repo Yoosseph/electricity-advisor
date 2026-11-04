@@ -281,6 +281,9 @@ const DATA_PAGE = `<!doctype html>
 <style>
 ${BASE_CSS}
   .muted { color: var(--muted); font-size: 14px; margin-top: 8px; }
+  .range select { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 3px 6px; font: inherit; }
+  .filters { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
+  .filters label { white-space: nowrap; }
   pre { margin: 0; max-height: 70vh; overflow: auto; font: 12px/1.5 ui-monospace, Consolas, monospace; }
 </style>
 </head>
@@ -292,12 +295,21 @@ ${BASE_CSS}
   <div class="card range">
     <form id="f">Last <input type="number" id="days" min="1" value="30" required placeholder="X" style="width: 6em"> days <button>Show</button>
       <button type="button" id="all">All data</button> · <a id="dl" download>Download CSV</a></form>
+    <div class="filters">
+      <label>Order <select id="order"><option value="old">Oldest first</option><option value="new">Newest first</option></select></label>
+      <span>Hide rows missing:</span>
+      <label><input type="checkbox" id="any"> any column (complete rows only)</label>
+      <span id="cols" class="filters" style="margin: 0"></span>
+    </div>
     <div id="info" class="muted"></div>
   </div>
   <div class="card"><pre id="csv">Loading…</pre></div>
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
+const colBoxes = () => [...document.querySelectorAll("#cols input")];
+let lines = [], label = "";
+
 async function show(days) {
   history.replaceState(null, "", "?days=" + days);
   // Last X days = X whole days up to and including today (browser time, Sweden), plus tomorrow if published.
@@ -305,25 +317,44 @@ async function show(days) {
   start.setHours(0, 0, 0, 0);
   start.setDate(start.getDate() - (days - 1));
   const from = days === "all" ? "2000-01-01" : start.toISOString().slice(0, 19) + "Z";
-  const url = "/api/hourly?format=csv&from=" + from;
   if (days === "all") $("days").value = "";
-  const lines = (await (await fetch(url)).text()).trim().split("\\n");
-  const n = lines.length - 1;
-  const day = (i) => lines[i].split(",")[1].slice(0, 10);  // Swedish date from the Time column
-  $("csv").textContent = lines.join("\\n");
-  $("info").textContent = (days === "all" ? "All data" : "Last " + days + (days === 1 ? " day" : " days")) + ": " + n + " rows" +
-    (n ? ", " + counts(lines.slice(1).map((l, i) => day(i + 1))) + ", " + day(1) + " to " + day(n) : "");
-  $("dl").href = url;
+  label = days === "all" ? "All data" : "Last " + days + (days === 1 ? " day" : " days");
+  lines = (await (await fetch("/api/hourly?format=csv&from=" + from)).text()).trim().split("\\n");
+  if (!colBoxes().length)  // one checkbox per value column, built from the CSV header
+    $("cols").innerHTML = lines[0].split(",").slice(2).map((c) => '<label><input type="checkbox" value="' + c + '"> ' + c + "</label>").join("");
+  colBoxes().forEach((b) => b.onchange = () => { $("any").checked = colBoxes().every((x) => x.checked); render(); });
   $("dl").download = "se3_" + (days === "all" ? "all" : "last_" + days + "_days") + ".csv";
+  render();
 }
+
+// Apply order and missing-value filters to the loaded rows, without fetching again.
+function render() {
+  const header = lines[0].split(",");
+  const need = colBoxes().filter((b) => b.checked).map((b) => header.indexOf(b.value));
+  const rows = lines.slice(1);
+  const kept = rows.filter((r) => { const v = r.split(","); return need.every((i) => v[i] !== ""); });
+  if ($("order").value === "new") kept.reverse();
+  const text = [lines[0], ...kept].join("\\n");
+  $("csv").textContent = text;
+  const dates = kept.map((r) => r.split(",")[1].slice(0, 10)).sort();
+  const hidden = rows.length - kept.length;
+  $("info").textContent = label + ": " + kept.length + " rows" + (hidden ? " (" + hidden + " hidden by filters)" : "") +
+    (kept.length ? ", " + counts(dates) + ", " + dates[0] + " to " + dates.at(-1) : "");
+  if ($("dl").href) URL.revokeObjectURL($("dl").href);
+  $("dl").href = URL.createObjectURL(new Blob([text + "\\n"], { type: "text/csv" }));  // download matches what is shown
+}
+
 // "3 days + tomorrow": whole days up to today, and whether tomorrow's published hours are included.
 function counts(dates) {
   const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Stockholm" });
   const all = new Set(dates), past = [...all].filter((d) => d <= today).length;
   return past + (past === 1 ? " day" : " days") + (all.size > past ? " + tomorrow" : "");
 }
+
 $("f").onsubmit = (e) => { e.preventDefault(); show(+$("days").value); };
 $("all").onclick = () => show("all");
+$("order").onchange = render;
+$("any").onchange = () => { colBoxes().forEach((b) => b.checked = $("any").checked); render(); };
 const q = new URLSearchParams(location.search).get("days");
 if (q && q !== "all") $("days").value = q;
 show(q === "all" ? "all" : +$("days").value);
