@@ -112,6 +112,12 @@ const PAGE = `<!doctype html>
   .scroll { max-height: 320px; overflow: auto; }
   tr.now td { font-weight: 600; }
   tr.future td { color: var(--muted); }
+  .bar { display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; }
+  body.grid main { max-width: 1600px; }
+  body.grid #charts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }
+  body.grid #charts .card { margin: 0; }
+  body.grid .chart { height: max(200px, calc((100vh - 400px) / 2)); }
+  @media (max-width: 800px) { body.grid #charts { grid-template-columns: 1fr; } body.grid .chart { height: 260px; } }
 </style>
 </head>
 <body>
@@ -119,19 +125,22 @@ const PAGE = `<!doctype html>
   <h1>SE3 electricity data</h1>
   <p>Hourly spot price (elprisetjustnu.se), load forecast (ENTSO-E) and weather (SMHI). Updated every hour.
      API: <a href="/api/hourly?format=csv">/api/hourly</a> · <a href="/api/latest">/api/latest</a></p>
-  <div class="card overflow"><h2>Data status</h2><table id="status"></table></div>
-  <div class="card"><h2>Latest hours</h2><p class="muted">Last 24 hours and every published hour ahead. Grey rows are upcoming: their price is the published day-ahead price, weather is not observed yet.</p>
-    <div class="scroll overflow"><table id="latest"></table></div></div>
   <div class="range card">
-    <div><button data-h="48">Latest 2 days</button> <button data-d="7" class="on">7 days</button>
+    <div class="bar"><div><button data-h="48">Latest 2 days</button> <button data-d="7" class="on">7 days</button>
       <button data-d="30">30 days</button> <button data-d="365">1 year</button> <button data-d="all">All data</button></div>
+      <div>Layout <button data-layout="grid">Grid</button> <button data-layout="list">List</button></div></div>
     <form id="custom">From <input type="date" id="from" required> to <input type="date" id="to" required> <button>Show</button></form>
     <div id="shown" class="muted"></div>
   </div>
+  <div id="charts">
   <div class="card"><h2>Spot price (SEK/kWh, excl. VAT and fees)</h2><div class="chart"><canvas id="price"></canvas></div></div>
   <div class="card"><h2>Load forecast (MW)</h2><div class="chart"><canvas id="demand"></canvas></div></div>
   <div class="card"><h2>Temperature (°C) and wind speed (m/s)</h2><div class="chart"><canvas id="weather"></canvas></div></div>
   <div class="card"><h2>Radiation (W/m²) and cloud coverage (%)</h2><div class="chart"><canvas id="sun"></canvas></div></div>
+  </div>
+  <div class="card"><h2>Latest hours</h2><p class="muted">Last 24 hours and every published hour ahead. Grey rows are upcoming: their price is the published day-ahead price, weather is not observed yet.</p>
+    <div class="scroll overflow"><table id="latest"></table></div></div>
+  <div class="card overflow"><h2>Data status</h2><table id="status"></table></div>
 </main>
 <script>
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
@@ -213,6 +222,16 @@ document.getElementById("custom").onsubmit = (e) => {
   const to = new Date(document.getElementById("to").value + "T00:00");
   load(new Date(document.getElementById("from").value + "T00:00"), new Date(to.getTime() + 864e5));
 };
+// Grid (2x2 charts, default) or list layout, remembered per browser.
+const setLayout = (l) => {
+  document.body.classList.toggle("grid", l === "grid");
+  document.querySelectorAll("[data-layout]").forEach((b) => b.classList.toggle("on", b.dataset.layout === l));
+  try { localStorage.layout = l; } catch {}
+};
+document.querySelectorAll("[data-layout]").forEach((b) => b.onclick = () => setLayout(b.dataset.layout));
+let saved;
+try { saved = localStorage.layout; } catch {}
+setLayout(saved || "grid");
 status();
 latestTable();
 load(new Date(Date.now() - 7 * 864e5));
