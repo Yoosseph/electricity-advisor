@@ -306,10 +306,9 @@ async function show(days) {
   const lines = (await (await fetch(url)).text()).trim().split("\\n");
   const n = lines.length - 1;
   const day = (i) => lines[i].split(",")[1].slice(0, 10);  // Swedish date from the Time column
-  // Preview the newest 500 rows; the download has all of them.
-  $("csv").textContent = lines[0] + "\\n" + (n > 500 ? "…\\n" : "") + lines.slice(Math.max(1, n - 499)).join("\\n");
+  $("csv").textContent = lines.join("\\n");
   $("info").textContent = (days === "all" ? "All data" : "Last " + days + " days") + ": " + n + " rows" +
-    (n ? ", " + day(1) + " to " + day(n) : "") + (n > 500 ? " · showing the newest 500, download the file for all rows" : "");
+    (n ? ", " + day(1) + " to " + day(n) : "");
   $("dl").href = url;
   $("dl").download = "se3_" + (days === "all" ? "all" : "last_" + days + "_days") + ".csv";
 }
