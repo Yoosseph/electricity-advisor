@@ -290,7 +290,7 @@ ${BASE_CSS}
   <h1>Data as CSV</h1>
   <p>All columns, one row per hour. <code>time_utc</code> is UTC, <code>Time</code> is Swedish time. The newest rows are tomorrow's published prices and load.</p>
   <div class="card range">
-    <form id="f">Last <input type="number" id="days" min="1" value="30" style="width: 6em"> days <button>Show</button>
+    <form id="f">Last <input type="number" id="days" min="1" value="30" required placeholder="X" style="width: 6em"> days <button>Show</button>
       <button type="button" id="all">All data</button> · <a id="dl" download>Download CSV</a></form>
     <div id="info" class="muted"></div>
   </div>
@@ -302,11 +302,14 @@ async function show(days) {
   history.replaceState(null, "", "?days=" + days);
   const from = days === "all" ? "2000-01-01" : new Date(Date.now() - days * 864e5).toISOString().slice(0, 10);
   const url = "/api/hourly?format=csv&from=" + from;
+  if (days === "all") $("days").value = "";
   const lines = (await (await fetch(url)).text()).trim().split("\\n");
   const n = lines.length - 1;
-  $("csv").textContent = lines.slice(0, 501).join("\\n") + (n > 500 ? "\\n…" : "");
-  $("info").textContent = n + " rows" + (n ? " (" + lines[1].slice(0, 10) + " to " + lines[n].slice(0, 10) + ", UTC)" : "") +
-    (n > 500 ? " · showing the first 500, download the file for all rows" : "");
+  const day = (i) => lines[i].split(",")[1].slice(0, 10);  // Swedish date from the Time column
+  // Preview the newest 500 rows; the download has all of them.
+  $("csv").textContent = lines[0] + "\\n" + (n > 500 ? "…\\n" : "") + lines.slice(Math.max(1, n - 499)).join("\\n");
+  $("info").textContent = (days === "all" ? "All data" : "Last " + days + " days") + ": " + n + " rows" +
+    (n ? ", " + day(1) + " to " + day(n) : "") + (n > 500 ? " · showing the newest 500, download the file for all rows" : "");
   $("dl").href = url;
   $("dl").download = "se3_" + (days === "all" ? "all" : "last_" + days + "_days") + ".csv";
 }
