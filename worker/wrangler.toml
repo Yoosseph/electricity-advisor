@@ -1,0 +1,8 @@
+name = "electricity-advisor"
+main = "src/index.js"
+compatibility_date = "2025-10-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "electricity-advisor"
+database_id = "d82d81a0-bf10-4809-bd41-c7840e4f1b79"
