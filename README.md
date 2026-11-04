@@ -309,3 +309,32 @@ There are two separate processes:
 2. **User-facing inference and planning:** The assistant receives questions, calls MCP tools, retrieves confirmed prices or forecasts, calculates recommendations, checks the result, and answers the user.
 
 The GitHub Actions data pipeline does **not** need to run every time someone asks a question. The running application uses the latest validated data and approved model.
+
+---
+
+## Live data pipeline and dashboard
+
+The KNIME workflow `XGboost 1.knwf` is converted to Python in `pipeline/`. A GitHub Actions job (`.github/workflows/ingest.yml`) runs it every hour and uploads the result to a Cloudflare Worker (`worker/`) that stores it in D1 and serves a dashboard and an API.
+
+- `pipeline/sources.py`: fetches elprisetjustnu.se (SE3 prices), ENTSO-E (day-ahead load forecast) and SMHI (weather).
+- `pipeline/build.py`: one row per UTC hour, same columns as the KNIME `data.csv` plus `time_utc`. Missing values stay empty instead of dropping the hour.
+- `worker/src/index.js`: dashboard at `/`, `GET /api/hourly?from=YYYY-MM-DD&to=YYYY-MM-DD&format=csv|json`, `GET /api/latest`, and `POST /api/ingest` for the pipeline.
+
+Fixes compared with the KNIME output: no hours lost in joins, timestamps carry a UTC offset (no duplicates on DST days), SMHI `latest-months` is included so recent weather is present, cloud code 113 is set to 100, and sunshine/radiation are labelled with the hour they cover.
+
+### Setup
+
+```bash
+cd worker
+npx wrangler login
+npx wrangler d1 create electricity-advisor          # paste the database_id into wrangler.toml
+npx wrangler d1 execute electricity-advisor --remote --file schema.sql
+npx wrangler secret put INGEST_TOKEN                # any long random string
+npx wrangler deploy                                 # prints the site URL
+```
+
+In GitHub, add the repository secrets `ENTSOE_API_KEY`, `SITE_URL` (the URL from deploy) and `INGEST_TOKEN` (same value as above). Then run the `ingest` workflow manually with start `2022-11-01` once to backfill. After that it runs every hour.
+
+Local run without the site: `pip install -r pipeline/requirements.txt` and `python -m pipeline.build --start 2026-10-01 --csv data.csv` (needs `ENTSOE_API_KEY`).
+
+Training data: `pd.read_csv("<SITE_URL>/api/hourly?from=2022-11-01&format=csv")`.
