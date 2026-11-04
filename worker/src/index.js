@@ -1,5 +1,7 @@
 // Dashboard + API for the hourly SE3 data in D1.
 //   GET  /                                     dashboard
+//   GET  /data?days=N|all                      CSV view of the data
+//   GET  /docs                                 how to use the API
 //   GET  /api/hourly?from=&to=&format=csv|json&resolution=day
 //                                               rows with from <= time_utc < to (default: last 7 days onward)
 //   GET  /api/latest                            first hour stored, last hour with data and missing hours (7 days) per column
@@ -14,6 +16,8 @@ export default {
     const url = new URL(req.url);
     try {
       if (url.pathname === "/") return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
+      if (url.pathname === "/docs") return new Response(DOCS_PAGE.replaceAll("{SITE}", url.origin), { headers: { "content-type": "text/html; charset=utf-8" } });
+      if (url.pathname === "/data") return new Response(DATA_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/api/hourly") return hourly(url, env);
       if (url.pathname === "/api/latest") return latest(env);
       if (url.pathname === "/api/ingest" && req.method === "POST") return ingest(req, env);
@@ -82,14 +86,8 @@ async function ingest(req, env) {
   return json({ upserted: rows.length });
 }
 
-const PAGE = `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SE3 Electricity Data</title>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-<style>
+// Shared by the dashboard and the /data page.
+const BASE_CSS = `
   :root { --bg: #f7f7f5; --card: #fff; --text: #1d1d1b; --muted: #6b6b66; --line: #e3e3de; --accent: #2a6fdb; }
   @media (prefers-color-scheme: dark) { :root { --bg: #161615; --card: #1f1f1d; --text: #ececea; --muted: #9a9a94; --line: #33332f; --accent: #6ea0ff; } }
   body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
@@ -99,19 +97,42 @@ const PAGE = `<!doctype html>
   a { color: var(--accent); }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
   .card h2 { font-size: 15px; margin: 0 0 8px; }
+  .range button { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+  .range button.on { border-color: var(--accent); color: var(--accent); }
+  .range input { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 3px 6px; font: inherit; }
+`;
+
+const PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SE3 Electricity Data</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+${BASE_CSS}
   .chart { position: relative; height: 260px; }
   table { width: 100%; border-collapse: collapse; font-size: 14px; }
   th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
   td.warn { color: #d9822b; }
-  .range button { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
-  .range button.on { border-color: var(--accent); color: var(--accent); }
-  .range input { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 3px 6px; font: inherit; }
   .range form { margin: 10px 0 6px; }
   .muted { color: var(--muted); font-size: 14px; }
   .overflow { overflow-x: auto; }
   .scroll { max-height: 320px; overflow: auto; }
+  .scroll th { position: sticky; top: 0; background: var(--card); }
   tr.now td { font-weight: 600; }
   tr.future td { color: var(--muted); }
+  .info { position: relative; display: inline-block; margin: -12px 0 20px; color: var(--muted); cursor: help; outline: none; }
+  .info b { display: inline-block; width: 18px; height: 18px; line-height: 18px; text-align: center; border-radius: 50%; border: 1px solid var(--muted); font-size: 12px; }
+  .info .tip { display: none; box-sizing: border-box; position: absolute; left: 0; top: 26px; z-index: 10; width: min(480px, calc(100vw - 32px)); padding: 12px 14px;
+    background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.25); font-size: 13px; cursor: auto; }
+  .info:hover .tip, .info:focus .tip { display: block; }
+  .tip p { color: var(--text); margin: 0 0 8px; }
+  .tip p:last-child { margin: 0; color: var(--muted); }
+  .head { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: center; margin-bottom: 4px; }
+  .head h1 { margin: 0; }
+  .btn { display: inline-block; padding: 7px 16px; border-radius: 6px; background: var(--accent); color: var(--card); font-weight: 600; font-size: 14px; text-decoration: none; }
+  .btn:hover { opacity: .85; }
   .bar { display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; }
   body.grid main { max-width: 1600px; }
   body.grid #charts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }
@@ -122,9 +143,21 @@ const PAGE = `<!doctype html>
 </head>
 <body>
 <main>
-  <h1>SE3 electricity data</h1>
+  <div class="head"><h1>SE3 electricity data</h1>
+    <nav><a class="btn" href="/data">CSV data</a> <a class="btn" href="/docs">API docs</a></nav></div>
   <p>Hourly spot price (elprisetjustnu.se), load forecast (ENTSO-E) and weather (SMHI). Updated every hour.
      API: <a href="/api/hourly?format=csv">/api/hourly</a> · <a href="/api/latest">/api/latest</a></p>
+  <div class="info" tabindex="0">Current sources <b>?</b>
+    <div class="tip">
+      <p><strong>Price – elprisetjustnu.se</strong><br>SE3 spot price in SEK/kWh, excl. VAT and fees, from the Nord Pool day-ahead auction.
+        All of tomorrow's prices are published once a day, around 13:00. Quarter-hour prices are averaged per hour.</p>
+      <p><strong>Load forecast – ENTSO-E</strong><br>Day-ahead total load forecast for SE3 in MW, sent in by Svenska kraftnät.
+        Published once a day, before noon, for the next day.</p>
+      <p><strong>Weather – SMHI</strong><br>Hourly observations: temperature (station 84050), wind (64510 Växjö A), cloud cover (52240),
+        radiation and sunshine (64565 Växjö Sol). Published every hour, about 1–2 hours behind. Radiation and sunshine are totals for the hour and arrive after it ends.</p>
+      <p>The site fetches the last 3 days and tomorrow every hour, at about :17.</p>
+    </div>
+  </div>
   <div class="range card">
     <div class="bar"><div><button data-h="48">Latest 2 days</button> <button data-d="7" class="on">7 days</button>
       <button data-d="30">30 days</button> <button data-d="365">1 year</button> <button data-d="all">All data</button></div>
@@ -236,5 +269,173 @@ status();
 latestTable();
 load(new Date(Date.now() - 7 * 864e5));
 </script>
+</body>
+</html>`;
+
+const DATA_PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SE3 Data CSV</title>
+<style>
+${BASE_CSS}
+  .muted { color: var(--muted); font-size: 14px; margin-top: 8px; }
+  .range select { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 3px 6px; font: inherit; }
+  .filters { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
+  .filters label { white-space: nowrap; }
+  pre { margin: 0; max-height: 70vh; overflow: auto; font: 12px/1.5 ui-monospace, Consolas, monospace; }
+</style>
+</head>
+<body>
+<main>
+  <p><a href="/">← Dashboard</a></p>
+  <h1>Data as CSV</h1>
+  <p>All columns, one row per hour. <code>time_utc</code> is UTC, <code>Time</code> is Swedish time. The newest rows are tomorrow's published prices and load.</p>
+  <div class="card range">
+    <form id="f">Last <input type="number" id="days" min="1" value="30" required placeholder="X" style="width: 6em"> days <button>Show</button>
+      <button type="button" id="all">All data</button> · <a id="dl" download>Download CSV</a></form>
+    <div class="filters">
+      <label>Order <select id="order"><option value="old">Oldest first</option><option value="new">Newest first</option></select></label>
+      <span>Hide rows missing:</span>
+      <label><input type="checkbox" id="any"> any column (complete rows only)</label>
+      <span id="cols" class="filters" style="margin: 0"></span>
+    </div>
+    <div id="info" class="muted"></div>
+  </div>
+  <div class="card"><pre id="csv">Loading…</pre></div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const colBoxes = () => [...document.querySelectorAll("#cols input")];
+let lines = [], label = "";
+
+async function show(days) {
+  history.replaceState(null, "", "?days=" + days);
+  // Last X days = X whole days up to and including today (browser time, Sweden), plus tomorrow if published.
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  start.setDate(start.getDate() - (days - 1));
+  const from = days === "all" ? "2000-01-01" : start.toISOString().slice(0, 19) + "Z";
+  if (days === "all") $("days").value = "";
+  label = days === "all" ? "All data" : "Last " + days + (days === 1 ? " day" : " days");
+  lines = (await (await fetch("/api/hourly?format=csv&from=" + from)).text()).trim().split("\\n");
+  if (!colBoxes().length)  // one checkbox per value column, built from the CSV header
+    $("cols").innerHTML = lines[0].split(",").slice(2).map((c) => '<label><input type="checkbox" value="' + c + '"> ' + c + "</label>").join("");
+  colBoxes().forEach((b) => b.onchange = () => { $("any").checked = colBoxes().every((x) => x.checked); render(); });
+  $("dl").download = "se3_" + (days === "all" ? "all" : "last_" + days + "_days") + ".csv";
+  render();
+}
+
+// Apply order and missing-value filters to the loaded rows, without fetching again.
+function render() {
+  const header = lines[0].split(",");
+  const need = colBoxes().filter((b) => b.checked).map((b) => header.indexOf(b.value));
+  const rows = lines.slice(1);
+  const kept = rows.filter((r) => { const v = r.split(","); return need.every((i) => v[i] !== ""); });
+  if ($("order").value === "new") kept.reverse();
+  const text = [lines[0], ...kept].join("\\n");
+  $("csv").textContent = text;
+  const dates = kept.map((r) => r.split(",")[1].slice(0, 10)).sort();
+  const hidden = rows.length - kept.length;
+  $("info").textContent = label + ": " + kept.length + " rows" + (hidden ? " (" + hidden + " hidden by filters)" : "") +
+    (kept.length ? ", " + counts(dates) + ", " + dates[0] + " to " + dates.at(-1) : "");
+  if ($("dl").href) URL.revokeObjectURL($("dl").href);
+  $("dl").href = URL.createObjectURL(new Blob([text + "\\n"], { type: "text/csv" }));  // download matches what is shown
+}
+
+// "3 days + tomorrow": whole days up to today, and whether tomorrow's published hours are included.
+function counts(dates) {
+  const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Stockholm" });
+  const all = new Set(dates), past = [...all].filter((d) => d <= today).length;
+  return past + (past === 1 ? " day" : " days") + (all.size > past ? " + tomorrow" : "");
+}
+
+$("f").onsubmit = (e) => { e.preventDefault(); show(+$("days").value); };
+$("all").onclick = () => show("all");
+$("order").onchange = render;
+$("any").onchange = () => { colBoxes().forEach((b) => b.checked = $("any").checked); render(); };
+const q = new URLSearchParams(location.search).get("days");
+if (q && q !== "all") $("days").value = q;
+show(q === "all" ? "all" : +$("days").value);
+</script>
+</body>
+</html>`;
+
+const DOCS_PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SE3 Data API</title>
+<style>
+${BASE_CSS}
+  main { max-width: 820px; }
+  h2 { font-size: 17px; margin: 0 0 8px; }
+  li { margin-bottom: 6px; }
+  pre { margin: 8px 0 0; padding: 12px; overflow: auto; background: var(--bg); border-radius: 6px; font: 13px/1.5 ui-monospace, Consolas, monospace; }
+  code { font: 13px ui-monospace, Consolas, monospace; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+</style>
+</head>
+<body>
+<main>
+  <p><a href="/">← Dashboard</a></p>
+  <h1>Using the API</h1>
+  <p>Reading is public, no key needed. One row per hour, from 2022-11-01 until tomorrow.</p>
+
+  <div class="card"><h2>Endpoint</h2>
+    <code>GET {SITE}/api/hourly</code>
+    <table>
+      <tr><th>Parameter</th><th>Meaning</th></tr>
+      <tr><td><code>from</code></td><td>Start, a UTC date or time, e.g. <code>2026-10-01</code>. Default: 7 days ago.</td></tr>
+      <tr><td><code>to</code></td><td>End, exclusive. Default: everything after <code>from</code>, including tomorrow.</td></tr>
+      <tr><td><code>format</code></td><td><code>csv</code> or <code>json</code> (default).</td></tr>
+      <tr><td><code>resolution</code></td><td><code>day</code> gives daily averages instead of hours.</td></tr>
+    </table>
+    <p style="margin: 10px 0 0">Example: <a href="/api/hourly?format=csv&from=2026-10-01&to=2026-11-01">/api/hourly?format=csv&amp;from=2026-10-01&amp;to=2026-11-01</a>.
+      <code>/api/latest</code> shows the newest hour per column.</p>
+  </div>
+
+  <div class="card"><h2>Python</h2>
+<pre>import pandas as pd
+
+URL = "{SITE}/api/hourly"
+
+def load(start, end=None, daily=False):
+    q = f"{URL}?format=csv&amp;from={start}" + (f"&amp;to={end}" if end else "") + ("&amp;resolution=day" if daily else "")
+    return pd.read_csv(q, parse_dates=["time_utc"], index_col="time_utc")
+
+all_data = load("2022-11-01")                                        # everything
+last_30  = load((pd.Timestamp.now("UTC") - pd.Timedelta(days=30)).date())
+october  = load("2026-10-01", "2026-11-01")                          # to is exclusive
+daily    = load("2022-11-01", daily=True)                            # one row per day
+
+# If one big request fails, fetch a year at a time:
+all_data = pd.concat(load(f"{y}-01-01", f"{y + 1}-01-01") for y in range(2022, 2027))</pre>
+  </div>
+
+  <div class="card"><h2>Columns</h2>
+    <table>
+      <tr><th>Column</th><th>Source</th><th>Meaning</th></tr>
+      <tr><td><code>time_utc</code></td><td></td><td>Start of the hour, UTC. Use as the time index.</td></tr>
+      <tr><td><code>Time</code></td><td></td><td>The same hour in Swedish time, with offset.</td></tr>
+      <tr><td><code>SEK_per_kWh</code></td><td>elprisetjustnu.se</td><td>SE3 spot price excl. VAT and fees. Tomorrow's prices are published about 13:00.</td></tr>
+      <tr><td><code>Demand_MW</code></td><td>ENTSO-E</td><td>Day-ahead load forecast for SE3, published before noon for the next day.</td></tr>
+      <tr><td><code>Temperature</code>, <code>Wind Speed</code>, <code>Cloud Coverage</code></td><td>SMHI</td><td>Hourly observations, °C, m/s and %.</td></tr>
+      <tr><td><code>Radiation</code>, <code>Sunshine</code></td><td>SMHI</td><td>Mean W/m² and seconds of sun over the hour.</td></tr>
+    </table>
+  </div>
+
+  <div class="card"><h2>Things to know</h2>
+    <ul>
+      <li>The newest rows are tomorrow: price and load are filled in, weather is empty. Cut at the present before training, e.g. <code>df[df.index &lt; pd.Timestamp.now("UTC")]</code>.</li>
+      <li>Weather columns are observations. Use them only as past inputs, or the model sees the future. <code>Demand_MW</code> is a forecast and fine as a known future input.</li>
+      <li>Weather lags 1–2 hours behind the clock. New data arrives every hour at about :17.</li>
+      <li>Dates in <code>from</code> and <code>to</code> are UTC, so a day starts 1–2 hours before Swedish midnight.</li>
+    </ul>
+  </div>
+</main>
 </body>
 </html>`;
