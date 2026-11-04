@@ -1,5 +1,7 @@
 // Dashboard + API for the hourly SE3 data in D1.
 //   GET  /                                     dashboard
+//   GET  /data?days=N|all                      CSV view of the data
+//   GET  /docs                                 how to use the API
 //   GET  /api/hourly?from=&to=&format=csv|json&resolution=day
 //                                               rows with from <= time_utc < to (default: last 7 days onward)
 //   GET  /api/latest                            first hour stored, last hour with data and missing hours (7 days) per column
@@ -14,6 +16,8 @@ export default {
     const url = new URL(req.url);
     try {
       if (url.pathname === "/") return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
+      if (url.pathname === "/docs") return new Response(DOCS_PAGE.replaceAll("{SITE}", url.origin), { headers: { "content-type": "text/html; charset=utf-8" } });
+      if (url.pathname === "/data") return new Response(DATA_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/api/hourly") return hourly(url, env);
       if (url.pathname === "/api/latest") return latest(env);
       if (url.pathname === "/api/ingest" && req.method === "POST") return ingest(req, env);
@@ -82,14 +86,8 @@ async function ingest(req, env) {
   return json({ upserted: rows.length });
 }
 
-const PAGE = `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SE3 Electricity Data</title>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-<style>
+// Shared by the dashboard and the /data page.
+const BASE_CSS = `
   :root { --bg: #f7f7f5; --card: #fff; --text: #1d1d1b; --muted: #6b6b66; --line: #e3e3de; --accent: #2a6fdb; }
   @media (prefers-color-scheme: dark) { :root { --bg: #161615; --card: #1f1f1d; --text: #ececea; --muted: #9a9a94; --line: #33332f; --accent: #6ea0ff; } }
   body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
@@ -99,13 +97,24 @@ const PAGE = `<!doctype html>
   a { color: var(--accent); }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
   .card h2 { font-size: 15px; margin: 0 0 8px; }
+  .range button { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+  .range button.on { border-color: var(--accent); color: var(--accent); }
+  .range input { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 3px 6px; font: inherit; }
+`;
+
+const PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SE3 Electricity Data</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+${BASE_CSS}
   .chart { position: relative; height: 260px; }
   table { width: 100%; border-collapse: collapse; font-size: 14px; }
   th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
   td.warn { color: #d9822b; }
-  .range button { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
-  .range button.on { border-color: var(--accent); color: var(--accent); }
-  .range input { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 3px 6px; font: inherit; }
   .range form { margin: 10px 0 6px; }
   .muted { color: var(--muted); font-size: 14px; }
   .overflow { overflow-x: auto; }
@@ -132,7 +141,7 @@ const PAGE = `<!doctype html>
 <main>
   <h1>SE3 electricity data</h1>
   <p>Hourly spot price (elprisetjustnu.se), load forecast (ENTSO-E) and weather (SMHI). Updated every hour.
-     API: <a href="/api/hourly?format=csv">/api/hourly</a> · <a href="/api/latest">/api/latest</a></p>
+     API: <a href="/api/hourly?format=csv">/api/hourly</a> · <a href="/api/latest">/api/latest</a> · <a href="/data">CSV view</a> · <a href="/docs">API docs</a></p>
   <div class="info" tabindex="0">Current sources <b>?</b>
     <div class="tip">
       <p><strong>Price – elprisetjustnu.se</strong><br>SE3 spot price in SEK/kWh, excl. VAT and fees, from the Nord Pool day-ahead auction.
@@ -255,5 +264,130 @@ status();
 latestTable();
 load(new Date(Date.now() - 7 * 864e5));
 </script>
+</body>
+</html>`;
+
+const DATA_PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SE3 Data CSV</title>
+<style>
+${BASE_CSS}
+  .muted { color: var(--muted); font-size: 14px; margin-top: 8px; }
+  pre { margin: 0; max-height: 70vh; overflow: auto; font: 12px/1.5 ui-monospace, Consolas, monospace; }
+</style>
+</head>
+<body>
+<main>
+  <p><a href="/">← Dashboard</a></p>
+  <h1>Data as CSV</h1>
+  <p>All columns, one row per hour. <code>time_utc</code> is UTC, <code>Time</code> is Swedish time. The newest rows are tomorrow's published prices and load.</p>
+  <div class="card range">
+    <form id="f">Last <input type="number" id="days" min="1" value="30" style="width: 6em"> days <button>Show</button>
+      <button type="button" id="all">All data</button> · <a id="dl" download>Download CSV</a></form>
+    <div id="info" class="muted"></div>
+  </div>
+  <div class="card"><pre id="csv">Loading…</pre></div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+async function show(days) {
+  history.replaceState(null, "", "?days=" + days);
+  const from = days === "all" ? "2000-01-01" : new Date(Date.now() - days * 864e5).toISOString().slice(0, 10);
+  const url = "/api/hourly?format=csv&from=" + from;
+  const lines = (await (await fetch(url)).text()).trim().split("\\n");
+  const n = lines.length - 1;
+  $("csv").textContent = lines.slice(0, 501).join("\\n") + (n > 500 ? "\\n…" : "");
+  $("info").textContent = n + " rows" + (n ? " (" + lines[1].slice(0, 10) + " to " + lines[n].slice(0, 10) + ", UTC)" : "") +
+    (n > 500 ? " · showing the first 500, download the file for all rows" : "");
+  $("dl").href = url;
+  $("dl").download = "se3_" + (days === "all" ? "all" : "last_" + days + "_days") + ".csv";
+}
+$("f").onsubmit = (e) => { e.preventDefault(); show(+$("days").value); };
+$("all").onclick = () => show("all");
+const q = new URLSearchParams(location.search).get("days");
+if (q && q !== "all") $("days").value = q;
+show(q === "all" ? "all" : +$("days").value);
+</script>
+</body>
+</html>`;
+
+const DOCS_PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SE3 Data API</title>
+<style>
+${BASE_CSS}
+  main { max-width: 820px; }
+  h2 { font-size: 17px; margin: 0 0 8px; }
+  li { margin-bottom: 6px; }
+  pre { margin: 8px 0 0; padding: 12px; overflow: auto; background: var(--bg); border-radius: 6px; font: 13px/1.5 ui-monospace, Consolas, monospace; }
+  code { font: 13px ui-monospace, Consolas, monospace; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+</style>
+</head>
+<body>
+<main>
+  <p><a href="/">← Dashboard</a></p>
+  <h1>Using the API</h1>
+  <p>Reading is public, no key needed. One row per hour, from 2022-11-01 until tomorrow.</p>
+
+  <div class="card"><h2>Endpoint</h2>
+    <code>GET {SITE}/api/hourly</code>
+    <table>
+      <tr><th>Parameter</th><th>Meaning</th></tr>
+      <tr><td><code>from</code></td><td>Start, a UTC date or time, e.g. <code>2026-10-01</code>. Default: 7 days ago.</td></tr>
+      <tr><td><code>to</code></td><td>End, exclusive. Default: everything after <code>from</code>, including tomorrow.</td></tr>
+      <tr><td><code>format</code></td><td><code>csv</code> or <code>json</code> (default).</td></tr>
+      <tr><td><code>resolution</code></td><td><code>day</code> gives daily averages instead of hours.</td></tr>
+    </table>
+    <p style="margin: 10px 0 0">Example: <a href="/api/hourly?format=csv&from=2026-10-01&to=2026-11-01">/api/hourly?format=csv&amp;from=2026-10-01&amp;to=2026-11-01</a>.
+      <code>/api/latest</code> shows the newest hour per column.</p>
+  </div>
+
+  <div class="card"><h2>Python</h2>
+<pre>import pandas as pd
+
+URL = "{SITE}/api/hourly"
+
+def load(start, end=None, daily=False):
+    q = f"{URL}?format=csv&amp;from={start}" + (f"&amp;to={end}" if end else "") + ("&amp;resolution=day" if daily else "")
+    return pd.read_csv(q, parse_dates=["time_utc"], index_col="time_utc")
+
+all_data = load("2022-11-01")                                        # everything
+last_30  = load((pd.Timestamp.now("UTC") - pd.Timedelta(days=30)).date())
+october  = load("2026-10-01", "2026-11-01")                          # to is exclusive
+daily    = load("2022-11-01", daily=True)                            # one row per day
+
+# If one big request fails, fetch a year at a time:
+all_data = pd.concat(load(f"{y}-01-01", f"{y + 1}-01-01") for y in range(2022, 2027))</pre>
+  </div>
+
+  <div class="card"><h2>Columns</h2>
+    <table>
+      <tr><th>Column</th><th>Source</th><th>Meaning</th></tr>
+      <tr><td><code>time_utc</code></td><td></td><td>Start of the hour, UTC. Use as the time index.</td></tr>
+      <tr><td><code>Time</code></td><td></td><td>The same hour in Swedish time, with offset.</td></tr>
+      <tr><td><code>SEK_per_kWh</code></td><td>elprisetjustnu.se</td><td>SE3 spot price excl. VAT and fees. Tomorrow's prices are published about 13:00.</td></tr>
+      <tr><td><code>Demand_MW</code></td><td>ENTSO-E</td><td>Day-ahead load forecast for SE3, published before noon for the next day.</td></tr>
+      <tr><td><code>Temperature</code>, <code>Wind Speed</code>, <code>Cloud Coverage</code></td><td>SMHI</td><td>Hourly observations, °C, m/s and %.</td></tr>
+      <tr><td><code>Radiation</code>, <code>Sunshine</code></td><td>SMHI</td><td>Mean W/m² and seconds of sun over the hour.</td></tr>
+    </table>
+  </div>
+
+  <div class="card"><h2>Things to know</h2>
+    <ul>
+      <li>The newest rows are tomorrow: price and load are filled in, weather is empty. Cut at the present before training, e.g. <code>df[df.index &lt; pd.Timestamp.now("UTC")]</code>.</li>
+      <li>Weather columns are observations. Use them only as past inputs, or the model sees the future. <code>Demand_MW</code> is a forecast and fine as a known future input.</li>
+      <li>Weather lags 1–2 hours behind the clock. New data arrives every hour at about :17.</li>
+      <li>Dates in <code>from</code> and <code>to</code> are UTC, so a day starts 1–2 hours before Swedish midnight.</li>
+    </ul>
+  </div>
+</main>
 </body>
 </html>`;

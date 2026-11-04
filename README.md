@@ -318,7 +318,7 @@ The KNIME workflow `XGboost 1.knwf` is converted to Python in `pipeline/`. A Git
 
 - `pipeline/sources.py`: fetches elprisetjustnu.se (SE3 prices), ENTSO-E (day-ahead load forecast) and SMHI (weather).
 - `pipeline/build.py`: one row per UTC hour, same columns as the KNIME `data.csv` plus `time_utc`. Missing values stay empty instead of dropping the hour.
-- `worker/src/index.js`: dashboard at `/`, `GET /api/hourly?from=YYYY-MM-DD&to=YYYY-MM-DD&format=csv|json&resolution=day` (`resolution=day` gives daily averages), `GET /api/latest`, and `POST /api/ingest` for the pipeline.
+- `worker/src/index.js`: dashboard at `/`, CSV view at `/data`, API docs at `/docs`, `GET /api/hourly?from=YYYY-MM-DD&to=YYYY-MM-DD&format=csv|json&resolution=day` (`resolution=day` gives daily averages), `GET /api/latest`, and `POST /api/ingest` for the pipeline.
 
 Fixes compared with the KNIME output: no hours lost in joins, timestamps carry a UTC offset (no duplicates on DST days), SMHI `latest-months` is included so recent weather is present, cloud code 113 is set to 100, and sunshine/radiation are labelled with the hour they cover.
 
