@@ -1,10 +1,16 @@
 name: model-xgboost
 
-# Run workflow (manual): trains and evaluates XGBoost on the API data, result posted to /models.
-# No scheduled forecast yet: its weather features are same-hour observations (see models/xgboost_hourly_price.py).
+# Run workflow (manual, task "evaluate"): trains and scores both XGBoost variants (posted to /models),
+# then retrains the forecaster on all data and releases its forecast if it beats the baseline.
+# The Cloudflare Worker's cron starts it daily after tomorrow's prices with task "forecast" (retrain + forecast only).
 on:
   workflow_dispatch:
     inputs:
+      task:
+        description: "evaluate (score + forecast) or forecast (only retrain and release a new forecast)"
+        type: choice
+        options: [evaluate, forecast]
+        default: evaluate
       split:
         description: "Period to score: val, or test (use once, at the end)"
         type: choice
@@ -18,12 +24,15 @@ jobs:
       SITE_URL: ${{ secrets.SITE_URL }}
       INGEST_TOKEN: ${{ secrets.INGEST_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: models/requirements.txt
       - run: pip install -r models/requirements.txt
       - name: Evaluate
+        if: inputs.task != 'forecast'
         run: python models/xgboost_hourly_price.py ${{ inputs.split == 'test' && '--test' || '' }}
+      - name: Forecast
+        run: python models/xgboost_hourly_price.py --forecast
