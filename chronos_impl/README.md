@@ -76,7 +76,7 @@ with [Chronos-2](https://huggingface.co/amazon/chronos-2) as the forecasting mod
 ```
 validate -> process -> split by day -> forecast (Chronos-2) -> evaluate -> present (MLflow)
                             |                                     ^
-                            +--> test set Aug-Oct 2026, locked ---+ (once, final report only)
+                            +--> test set Feb-Jun 2026, locked ---+ (once, final report only)
 ```
 
 ## Set up the virtual environment (once)
@@ -121,7 +121,7 @@ are picked by column name in `chronos.past_covariates`.
 |---|---|---|
 | Validate | `workflow/data.py` | columns present, no gaps or duplicates, 24/23/25 hours (96/92/100 quarters) per local day, target complete, file hash vs `data/manifest.json` |
 | Process | `workflow/data.py` | `data/processed/model_input_SE3.csv` in SEK/kWh, whole local days, plus `.meta.json` with its hash and all check results |
-| Split by day | `workflow/split.py` | `data/splits/split_SE3_v1.json`: train <= 2026-04-30 < val <= 2026-07-31 < test, with an assignment hash |
+| Split by day | `workflow/split.py` | `data/splits/split_SE3_v2.json`: train 2022-11-01..2025-10-03, val 2025-10-04..2026-02-15, test 2026-02-16..2026-06-28 (same periods as the team's XGBoost/naive split), with an assignment hash |
 | Forecast | `workflow/chronos_model.py` | For each origin day K, Chronos-2 gets the last `context_days` of prices up to the end of K (published 13:00 on K-1) and forecasts days K+1..K+7. Day K+h is the horizon-h forecast. A timing check confirms no input reaches past day K |
 | Evaluate | `workflow/evaluate.py`, `workflow/compare.py`, `workflow/metrics.py` | MAE, RMSE (SEK/kWh) and R² per horizon. External forecasts (e.g. XGBoost) are scored on the same hours |
 | Present | `workflow/plots.py` + MLflow | forecast plot of the last validation week per horizon, metrics-by-horizon plot, results table |
@@ -151,8 +151,8 @@ per horizon, on the same hours: only hours where **every** model has a forecast 
 
   Columns: `time_utc` (hour start, UTC, as in `dataset_hourly_SE3.csv`), `horizon_days`
   (1, 2, 7; rows without it count as h=1) and `yhat` in SEK/kWh. For a fair comparison the
-  model must be trained on train days only (<= 2026-04-30), predict the validation days
-  (2026-05-01..2026-07-31), and a forecast for day T at horizon h may only use data up to
+  model must be trained on train days only (<= 2025-10-03), predict the validation days
+  (2025-10-04..2026-02-15), and a forecast for day T at horizon h may only use data up to
   the end of day T-h (what is known at 13:00 on T-h-1). The workflow cannot check that for
   external files, so `feature_timing.csv` marks them as not checked.
 

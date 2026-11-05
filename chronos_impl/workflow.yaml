@@ -14,20 +14,23 @@ data:
   frequency: 1h                            # step of the input file: 1h or 15min
   manifest: manifest.json                  # data contract inside data/; its build.sha256 is
                                            # compared with the file and logged ("" = skip)
-  start_date: "2024-10-01"                 # first local delivery day used (inclusive)
-  end_date: "2026-10-31"                   # last local delivery day used (inclusive)
+  start_date: "2022-11-01"                 # first local delivery day used (inclusive)
+  end_date: "2026-06-28"                   # last local delivery day used (inclusive)
 
 # Grid the model works on. "same" keeps the input step. "15min" repeats hourly values
 # into quarters (flagged is_upsampled) to match the 15-minute market from 2025-10-01.
 grid: same
 
 # Time-based split, grouped by delivery day (a day is never split across sets).
-# Test = every day after val_end (Aug-Oct 2026). It is locked: the default run never
+# Same periods as the team's XGBoost/naive split:
+#   train 2022-11-01 .. 2025-10-03, validation 2025-10-04 .. 2026-02-15, test 2026-02-16 .. 2026-06-28
+# (theirs cuts at hours, ours at whole local days, so the edges differ by a few hours).
+# Test = every day after val_end. It is locked: the default run never
 # reads it, and `--split test --final-test` is allowed exactly once per experiment.
 split:
-  version: v1
-  train_end: "2026-04-30"
-  val_end: "2026-07-31"
+  version: v2
+  train_end: "2025-10-03"
+  val_end: "2026-02-15"
 
 # Day-ahead prices for delivery day D are published about 13:00 local time on D-1.
 publication_hour_local: 13

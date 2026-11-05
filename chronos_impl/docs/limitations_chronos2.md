@@ -11,8 +11,8 @@
 4. **Covariates are past-only.** Weather columns are observations and Demand_MW is only published
    for the next day, so none of them are given as known future values. Weather forecasts would
    be needed for that.
-5. **One validation block.** May-July 2026 is summer; errors in winter will differ.
+5. **One validation block.** Oct 2025-Feb 2026 is autumn/winter; errors in summer will differ.
 6. **Long horizons.** h=7 asks the model for 169 hourly steps in one call. Chronos-2 handles this,
    but quality usually drops with the horizon (see `metrics_by_horizon.png`).
 7. **Spot price only.** Excludes VAT, energy tax, grid fees and supplier margin.
-8. **Test set used once.** Aug-Oct 2026 is evaluated only for the final report.
+8. **Test set used once.** Feb-Jun 2026 is evaluated only for the final report.
