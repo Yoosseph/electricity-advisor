@@ -20,7 +20,7 @@ def _color(name: str, names: list[str]) -> str:
 
 
 def forecast_last_week(frames: dict[str, pd.DataFrame], path: Path, h: int, tz: str,
-                       unit: str, factor: float) -> None:
+                       unit: str) -> None:
     """Actual price vs every model over the last 7 evaluated days (Chronos-2 with its band)."""
     names = list(frames)
     any_f = next(iter(frames.values()))
@@ -28,16 +28,16 @@ def forecast_last_week(frames: dict[str, pd.DataFrame], path: Path, h: int, tz: 
     fig, ax = plt.subplots(figsize=(12, 4.8))
     act = any_f[any_f["delivery_date"].isin(last_days)].sort_values("time_start_utc")
     ax.plot(pd.to_datetime(act["time_start_utc"], utc=True).dt.tz_convert(tz),
-            act["price_ore_kwh"] * factor, color="black", lw=1.6, label="actual")
+            act["price_sek_kwh"], color="black", lw=1.6, label="actual")
     for name, frame in frames.items():
         f = frame[frame["delivery_date"].isin(last_days)].sort_values("time_start_utc")
         t = pd.to_datetime(f["time_start_utc"], utc=True).dt.tz_convert(tz)
         c = _color(name, names)
         qs = sorted(col for col in f.columns if col.startswith("q_"))
         if len(qs) >= 2:
-            ax.fill_between(t, f[qs[0]] * factor, f[qs[-1]] * factor, alpha=0.15, color=c, lw=0,
+            ax.fill_between(t, f[qs[0]], f[qs[-1]], alpha=0.15, color=c, lw=0,
                             label=f"{name} {float(qs[0][2:]):.0%}-{float(qs[-1][2:]):.0%}")
-        ax.plot(t, f["yhat"] * factor, color=c, lw=1.6 if name == "chronos2" else 1.0,
+        ax.plot(t, f["yhat"], color=c, lw=1.6 if name == "chronos2" else 1.0,
                 ls="-" if name == "chronos2" else "--", label=name)
     ax.set_title(f"Last 7 evaluation days, forecast {h} day(s) beyond the published prices")
     ax.set_ylabel(unit)

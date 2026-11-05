@@ -110,7 +110,7 @@ The steps can also be run one at a time: `python -m workflow.data`, `python -m w
 ## Changing the data
 
 `workflow.yaml` -> `data:` is the only place that knows what the input file looks like:
-file name, time column, target column, unit factor to öre/kWh and step (1h or 15min). If the
+file name, time column, target column (SEK/kWh) and step (1h or 15min). If the
 data processing changes, update those lines; the split, model and evaluation code only see the
 standard table that `workflow.data` writes (`data/processed/model_input_SE3.csv`). Covariates
 are picked by column name in `chronos.past_covariates`.
@@ -120,10 +120,10 @@ are picked by column name in `chronos.past_covariates`.
 | Step | Module | Output |
 |---|---|---|
 | Validate | `workflow/data.py` | columns present, no gaps or duplicates, 24/23/25 hours (96/92/100 quarters) per local day, target complete, file hash vs `data/manifest.json` |
-| Process | `workflow/data.py` | `data/processed/model_input_SE3.csv` in öre/kWh, whole local days, plus `.meta.json` with its hash and all check results |
+| Process | `workflow/data.py` | `data/processed/model_input_SE3.csv` in SEK/kWh, whole local days, plus `.meta.json` with its hash and all check results |
 | Split by day | `workflow/split.py` | `data/splits/split_SE3_v1.json`: train <= 2026-04-30 < val <= 2026-07-31 < test, with an assignment hash |
 | Forecast | `workflow/chronos_model.py` | For each origin day K, Chronos-2 gets the last `context_days` of prices up to the end of K (published 13:00 on K-1) and forecasts days K+1..K+7. Day K+h is the horizon-h forecast. A timing check confirms no input reaches past day K |
-| Evaluate | `workflow/evaluate.py`, `workflow/compare.py`, `workflow/metrics.py` | MAE, RMSE (SEK/kWh by default) and R² per horizon. External forecasts (e.g. XGBoost) are scored on the same hours |
+| Evaluate | `workflow/evaluate.py`, `workflow/compare.py`, `workflow/metrics.py` | MAE, RMSE (SEK/kWh) and R² per horizon. External forecasts (e.g. XGBoost) are scored on the same hours |
 | Present | `workflow/plots.py` + MLflow | forecast plot of the last validation week per horizon, metrics-by-horizon plot, results table |
 
 ## What MLflow records
@@ -139,7 +139,7 @@ setting you tried in one table.
 ## Comparing with other models
 
 Settings in `workflow.yaml` -> `evaluation:`. Every model is scored by the same code
-(`workflow/metrics.py`), in the same unit (`unit`, default SEK/kWh), on the same split and,
+(`workflow/metrics.py`), in SEK/kWh, on the same split and,
 per horizon, on the same hours: only hours where **every** model has a forecast count.
 
 * **Other models** (e.g. XGBoost or the naive baseline) plug in as a predictions CSV under `external_forecasts`:

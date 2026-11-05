@@ -10,8 +10,7 @@ data:
   # point these settings at the new file/columns; nothing else needs to change.
   file: processed/dataset_hourly_SE3.csv   # path inside data/ (or an absolute path)
   time_column: time_utc                    # interval start, ISO 8601 in UTC
-  target_column: SEK_per_kWh               # the price to forecast
-  target_scale: 100                        # multiply to get öre/kWh (SEK/kWh * 100)
+  target_column: SEK_per_kWh               # the price to forecast (SEK/kWh, kept as is)
   frequency: 1h                            # step of the input file: 1h or 15min
   manifest: manifest.json                  # data contract inside data/; its build.sha256 is
                                            # compared with the file and logged ("" = skip)
@@ -43,10 +42,8 @@ quantiles: [0.1, 0.5, 0.9]
 # How results are scored. If external forecasts are added, every model is scored by the same
 # code, on the same rows (hours where every model has a forecast), per horizon.
 evaluation:
-  unit: SEK/kWh                 # SEK/kWh or öre/kWh for metrics and plots
   # Forecasts made outside this workflow (e.g. XGBoost), scored on the same rows.
-  # CSV columns: time_utc (hour start, UTC), horizon_days, yhat (in the unit of
-  # data.target_column, i.e. SEK/kWh). Rows without horizon_days count as h=1.
+  # CSV columns: time_utc (hour start, UTC), horizon_days, yhat (SEK/kWh). Rows without horizon_days count as h=1.
   # Paths are relative to chronos_impl/. Example:
   #   xgboost: predictions/xgboost_val.csv
   external_forecasts: {}

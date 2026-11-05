@@ -80,7 +80,7 @@ def build_inputs(df: pd.DataFrame, origins: list[str], max_h: int,
     n_ctx = int(ccfg["context_days"]) * (24 * 60 // m)
     covs = covariate_columns(cfg)
     t = df["time_start_utc"].reset_index(drop=True)
-    y = df["price_ore_kwh"].to_numpy(dtype="float32")
+    y = df["price_sek_kwh"].to_numpy(dtype="float32")
     day = df["delivery_date"].to_numpy()
     last_idx = pd.Series(np.arange(len(df))).groupby(day).max()
     inputs, meta = [], []

@@ -1,5 +1,5 @@
 """Steps 1 and 2 of the workflow: validate the input file, then process it into the
-model table (regular grid, öre/kWh).
+model table (regular grid, SEK/kWh).
 
 Usage:
     python -m workflow.data
@@ -19,11 +19,11 @@ Validate (blocking unless noted):
 
 Process:
   * cut to complete local delivery days in data.start_date .. data.end_date
-  * price_ore_kwh = target * target_scale
+  * price_sek_kwh = the target column (SEK/kWh, unchanged)
   * optionally repeat hourly steps into quarters (grid: 15min)
 
 Output (the standard model table): data/processed/model_input_<ZONE>.csv with columns
-time_start_utc, time_start_local, delivery_date, tod, price_ore_kwh, is_upsampled and
+time_start_utc, time_start_local, delivery_date, tod, price_sek_kwh, is_upsampled and
 any past covariates, plus a .meta.json with its sha256 and every check result.
 """
 from __future__ import annotations
@@ -40,7 +40,7 @@ from .common import (data_dir, load_config, processed_meta_path, processed_path,
                      read_json, sha256_file, write_json)
 
 BASE_COLUMNS = ["time_start_utc", "time_start_local", "delivery_date", "tod",
-                "price_ore_kwh", "is_upsampled"]
+                "price_sek_kwh", "is_upsampled"]
 STEP_MINUTES = {"1h": 60, "60min": 60, "h": 60, "15min": 15}
 MAX_COVARIATE_MISSING = 0.03   # share of empty values allowed in a covariate column
 
@@ -122,10 +122,9 @@ def validate(cfg: dict) -> tuple[dict, pd.DataFrame]:
 
     y = pd.to_numeric(raw[d["target_column"]], errors="coerce")
     add("target_complete", y.notna().all(), {"n_missing": int(y.isna().sum())})
-    ore = y * float(d.get("target_scale", 1))
-    add("target_range_plausible", ore.min() >= -200 and ore.max() <= 2000,
-        {"min_ore_kwh": float(ore.min()), "max_ore_kwh": float(ore.max()),
-         "rule": "-200..2000 öre/kWh"}, blocking=False)
+    add("target_range_plausible", y.min() >= -2 and y.max() <= 20,
+        {"min_sek_kwh": float(y.min()), "max_sek_kwh": float(y.max()),
+         "rule": "-2..20 SEK/kWh"}, blocking=False)
     for c in covs:
         share = float(pd.to_numeric(raw[c], errors="coerce").isna().mean())
         add(f"covariate_{c}_missing_share", share <= MAX_COVARIATE_MISSING,
@@ -155,7 +154,7 @@ def _report(cfg: dict, path: Path, checks: dict) -> dict:
 
 # ---------------------------------------------------------------- process
 def process(raw: pd.DataFrame, cfg: dict) -> pd.DataFrame:
-    """Validated input -> standard model table on the model grid, öre/kWh."""
+    """Validated input -> standard model table on the model grid, SEK/kWh."""
     d, tz = cfg["data"], cfg["timezone"]
     covs = covariate_columns(cfg)
     local_day = raw["ts"].dt.tz_convert(tz).dt.strftime("%Y-%m-%d")
@@ -173,7 +172,7 @@ def process(raw: pd.DataFrame, cfg: dict) -> pd.DataFrame:
         sys.exit("No complete delivery days left after applying data.start_date/end_date.")
 
     frame = pd.DataFrame({"ts": src["ts"],
-                          "price_ore_kwh": pd.to_numeric(src[d["target_column"]]) * float(d.get("target_scale", 1))})
+                          "price_sek_kwh": pd.to_numeric(src[d["target_column"]])})
     for c in covs:
         frame[c] = pd.to_numeric(src[c], errors="coerce")
     frame["is_upsampled"] = False
@@ -197,7 +196,7 @@ def process(raw: pd.DataFrame, cfg: dict) -> pd.DataFrame:
         "time_start_local": local.map(lambda x: x.isoformat()),
         "delivery_date": local.dt.strftime("%Y-%m-%d"),
         "tod": local.dt.strftime("%H:%M"),
-        "price_ore_kwh": frame["price_ore_kwh"].round(4),
+        "price_sek_kwh": frame["price_sek_kwh"].round(5),
         "is_upsampled": frame["is_upsampled"],
     })
     for c in covs:   # covariate gaps: carry the last known value forward (never backward)
@@ -213,8 +212,8 @@ def check_grid(df: pd.DataFrame, cfg: dict) -> dict:
     counts = df.groupby("delivery_date").size()
     bad = {k: int(n) for k, n in counts.items() if n != expected_intervals(k, tz, m)}
     checks = {
-        "no_missing_prices": {"passed": bool(df["price_ore_kwh"].notna().all()), "blocking": True,
-                              "detail": {"n_missing": int(df["price_ore_kwh"].isna().sum())}},
+        "no_missing_prices": {"passed": bool(df["price_sek_kwh"].notna().all()), "blocking": True,
+                              "detail": {"n_missing": int(df["price_sek_kwh"].isna().sum())}},
         "no_duplicate_timestamps": {"passed": bool(t.is_unique), "blocking": True,
                                     "detail": {"n_duplicates": int(t.duplicated().sum())}},
         "regular_grid": {"passed": bool((steps == pd.Timedelta(minutes=m)).all()), "blocking": True,
@@ -263,7 +262,7 @@ def main(argv=None):
     if not report["passed"]:
         sys.exit("Input data failed validation; nothing was processed.")
 
-    print(f"process to a {grid_minutes(cfg)}-minute grid in öre/kWh")
+    print(f"process to a {grid_minutes(cfg)}-minute grid in SEK/kWh")
     df = process(raw, cfg)
     grid_report = check_grid(df, cfg)
     print_checks(grid_report)
@@ -277,7 +276,7 @@ def main(argv=None):
         "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "file": path.name, "sha256": sha256_file(path),
         "input_file": report["file"], "input_sha256": report["sha256"],
-        "zone": cfg["zone"], "unit": "öre/kWh, excl. VAT and fees",
+        "zone": cfg["zone"], "unit": "SEK/kWh, excl. VAT and fees",
         "grid_minutes": grid_minutes(cfg), "covariates": covariate_columns(cfg),
         "range": [df["delivery_date"].min(), df["delivery_date"].max()],
         "n_days": int(df["delivery_date"].nunique()), "n_rows": int(len(df)),

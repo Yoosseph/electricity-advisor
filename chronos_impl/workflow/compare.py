@@ -31,8 +31,7 @@ def external_forecasts(name: str, path: str, eval_df: pd.DataFrame, horizons: li
     if "horizon_days" not in ext.columns:
         ext["horizon_days"] = 1
     ext["time_start_utc"] = pd.to_datetime(ext["time_utc"], utc=True)
-    # Same unit conversion as the target column (e.g. SEK/kWh -> öre/kWh).
-    ext["yhat"] = pd.to_numeric(ext["yhat"], errors="coerce") * float(cfg["data"].get("target_scale", 1))
+    ext["yhat"] = pd.to_numeric(ext["yhat"], errors="coerce")   # SEK/kWh, like the target
     if ext.duplicated(["time_start_utc", "horizon_days"]).any():
         sys.exit(f"{p.name} has more than one forecast for the same hour and horizon.")
     out = {}

@@ -1,5 +1,5 @@
 # From electricity-advisor/eladvisor/metrics.py (Milestone 1), plus r2.
-"""Forecast metrics. All prices in öre/kWh."""
+"""Forecast metrics. All prices in SEK/kWh."""
 from __future__ import annotations
 
 import numpy as np
