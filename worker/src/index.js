@@ -2,10 +2,12 @@
 //   GET  /                                     dashboard
 //   GET  /data?days=N|all                      CSV view of the data
 //   GET  /docs                                 how to use the API
+//   GET  /models                               model results page
 //   GET  /api/hourly?from=&to=&format=csv|json&resolution=day
 //                                               rows with from <= time_utc < to (default: last 7 days onward)
 //   GET  /api/latest                            first hour stored, last hour with data and missing hours (7 days) per column
 //   POST /api/ingest                            upsert rows, needs "Authorization: Bearer <INGEST_TOKEN>"
+//   GET  /api/results, POST /api/results        model runs (POST needs the same token)
 
 const COLS = ["SEK_per_kWh", "Temperature", "Wind Speed", "Cloud Coverage", "Demand_MW", "Radiation", "Sunshine"];
 const ALL = ["time_utc", "Time", ...COLS];
@@ -18,6 +20,8 @@ export default {
       if (url.pathname === "/") return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/docs") return new Response(DOCS_PAGE.replaceAll("{SITE}", url.origin), { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/data") return new Response(DATA_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
+      if (url.pathname === "/models") return new Response(MODELS_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
+      if (url.pathname === "/api/results") return req.method === "POST" ? addResult(req, env) : results(env);
       if (url.pathname === "/api/hourly") return hourly(url, env);
       if (url.pathname === "/api/latest") return latest(env);
       if (url.pathname === "/api/ingest" && req.method === "POST") return ingest(req, env);
@@ -69,9 +73,25 @@ async function latest(env) {
   return json({ first_hour: row.first_hour, updated_at: row.updated_at, columns });
 }
 
+const authorized = (req, env) => env.INGEST_TOKEN && req.headers.get("authorization") === `Bearer ${env.INGEST_TOKEN}`;
+
+async function results(env) {
+  const { results } = await env.DB.prepare("SELECT created_at, run FROM model_runs ORDER BY id DESC LIMIT 500").all();
+  return json(results.map((r) => ({ ...JSON.parse(r.run), created_at: r.created_at })));
+}
+
+async function addResult(req, env) {
+  if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
+  const run = await req.json();
+  if (typeof run?.model !== "string" || typeof run?.metrics !== "object")
+    return json({ error: "expected a run with model and metrics" }, 400);
+  await env.DB.prepare("INSERT INTO model_runs (created_at, run) VALUES (?1, ?2)")
+    .bind(new Date().toISOString(), JSON.stringify(run)).run();
+  return json({ saved: run.model });
+}
+
 async function ingest(req, env) {
-  if (!env.INGEST_TOKEN || req.headers.get("authorization") !== `Bearer ${env.INGEST_TOKEN}`)
-    return json({ error: "unauthorized" }, 401);
+  if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
   const rows = await req.json();
   if (!Array.isArray(rows) || rows.some((r) => !/^\d{4}-\d\d-\d\dT\d\d:00:00Z$/.test(r.time_utc) || !r.Time))
     return json({ error: "expected an array of rows with time_utc and Time" }, 400);
@@ -144,7 +164,7 @@ ${BASE_CSS}
 <body>
 <main>
   <div class="head"><h1>SE3 electricity data</h1>
-    <nav><a class="btn" href="/data">CSV data</a> <a class="btn" href="/docs">API docs</a></nav></div>
+    <nav><a class="btn" href="/data">CSV data</a> <a class="btn" href="/docs">API docs</a> <a class="btn" href="/models">Model results</a></nav></div>
   <p>Hourly spot price (elprisetjustnu.se), load forecast (ENTSO-E) and weather (SMHI). Updated every hour.
      API: <a href="/api/hourly?format=csv">/api/hourly</a> · <a href="/api/latest">/api/latest</a></p>
   <div class="info" tabindex="0">Current sources <b>?</b>
@@ -405,7 +425,9 @@ URL = "{SITE}/api/hourly"
 
 def load(start, end=None, daily=False):
     q = f"{URL}?format=csv&amp;from={start}" + (f"&amp;to={end}" if end else "") + ("&amp;resolution=day" if daily else "")
-    return pd.read_csv(q, parse_dates=["time_utc"], index_col="time_utc")
+    # Cloudflare blocks Python's default User-Agent, so send a name
+    return pd.read_csv(q, parse_dates=["time_utc"], index_col="time_utc",
+                       storage_options={"User-Agent": "electricity-advisor"})
 
 all_data = load("2022-11-01")                                        # everything
 last_30  = load((pd.Timestamp.now("UTC") - pd.Timedelta(days=30)).date())
@@ -437,5 +459,64 @@ all_data = pd.concat(load(f"{y}-01-01", f"{y + 1}-01-01") for y in range(2022, 2
     </ul>
   </div>
 </main>
+</body>
+</html>`;
+
+const MODELS_PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Model Results</title>
+<style>
+${BASE_CSS}
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .overflow { overflow-x: auto; }
+  .metrics { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 6px 0 12px; }
+  .metrics b { display: block; font-size: 22px; }
+  .metrics span { color: var(--muted); font-size: 13px; }
+  .meta { color: var(--muted); font-size: 14px; margin-bottom: 4px; }
+  code { font: 13px ui-monospace, Consolas, monospace; }
+  .kv th { width: 160px; white-space: nowrap; }
+</style>
+</head>
+<body>
+<main>
+  <p><a href="/">← Dashboard</a></p>
+  <h1>Model results</h1>
+  <p>Every run of a model workflow in GitHub Actions adds an entry here, newest first. To rerun one, open the repo's Actions tab,
+     pick the model's workflow and click Run workflow. Metrics are computed on the period in "Evaluated on".</p>
+  <div class="card overflow"><h2>Latest run per model</h2><table id="latest"></table></div>
+  <div id="runs"><p>Loading…</p></div>
+</main>
+<script>
+const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const when = (t) => new Date(t).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm", dateStyle: "short", timeStyle: "short" });
+const num = (v) => (typeof v === "number" ? v.toFixed(4) : "–");
+const span = (s) => s ? esc(s.from).replace("T", " ") + " → " + esc(s.to).replace("T", " ") + " (" + esc(s.hours) + " h)" : "–";
+
+async function load() {
+  const runs = await (await fetch("/api/results")).json();
+  if (!runs.length) { $runs.innerHTML = "<p>No runs yet. Run a model workflow in GitHub Actions.</p>"; $latest.innerHTML = ""; return; }
+  const seen = new Set(), latest = runs.filter((r) => !seen.has(r.model) && seen.add(r.model));
+  $latest.innerHTML = "<tr><th>Model</th><th>MAE</th><th>RMSE</th><th>R²</th><th>Evaluated on</th><th>Run</th></tr>" +
+    latest.map((r) => "<tr><td>" + esc(r.model) + "</td><td>" + num(r.metrics.MAE) + "</td><td>" + num(r.metrics.RMSE) + "</td><td>" +
+      num(r.metrics.R2) + "</td><td>" + esc(r.evaluated_on) + "</td><td>" + when(r.created_at) + "</td></tr>").join("");
+  $runs.innerHTML = runs.map((r) =>
+    '<div class="card"><h2>' + esc(r.model) + "</h2>" +
+    '<div class="meta">' + when(r.created_at) + " · runtime " + esc(r.runtime_s) + " s" +
+      (r.commit ? " · commit <code>" + esc(r.commit) + "</code>" : "") +
+      (/^https:\\/\\/github\\.com\\//.test(r.run_url) ? ' · <a href="' + esc(r.run_url) + '">GitHub run</a>' : "") + "</div>" +
+    '<div class="metrics">' + ["MAE", "RMSE", "R2"].map((m) => "<div><span>" + (m === "R2" ? "R²" : m) + "</span><b>" + num(r.metrics[m]) + "</b></div>").join("") +
+      "<div><span>Evaluated on</span><b>" + esc(r.evaluated_on) + "</b></div></div>" +
+    '<div class="overflow"><table class="kv">' +
+      Object.entries(r.params || {}).map(([k, v]) => "<tr><th>" + esc(k) + "</th><td>" + esc(typeof v === "object" ? JSON.stringify(v) : v) + "</td></tr>").join("") +
+      ["train", "val", "test"].map((p) => "<tr><th>" + p + " split</th><td>" + span((r.split || {})[p]) + "</td></tr>").join("") +
+    "</table></div></div>").join("");
+}
+const $runs = document.getElementById("runs"), $latest = document.getElementById("latest");
+load();
+</script>
 </body>
 </html>`;
