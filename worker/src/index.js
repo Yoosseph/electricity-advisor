@@ -11,7 +11,8 @@
 //   GET  /api/results, POST /api/results        model runs (POST needs the same token)
 //   GET  /api/forecasts                         the released forecasts for the hours after the last published price
 //   POST /api/forecasts                         release a model's forecast (same token)
-//   GET  /api/accuracy?days=                     released forecasts vs confirmed prices, per model
+//   GET  /live                                 live comparison: released forecasts vs real prices
+//   GET  /api/live?days=                        every released forecast hour since then, with the real price once published
 //   GET|POST|DELETE /api/keys?name=             list, create or revoke MCP API keys (same token)
 //   POST /mcp                                   MCP server for LLMs, needs "Authorization: Bearer <API key>" (see mcp.js)
 
@@ -41,7 +42,8 @@ export default {
       if (url.pathname === "/api/chat" && req.method === "POST") return chat(req, env);
       if (url.pathname === "/mcp") return handleMcp(req, env);
       if (url.pathname === "/api/forecasts") return req.method === "POST" ? addForecast(req, env) : forecasts(env);
-      if (url.pathname === "/api/accuracy") return accuracy(url, env);
+      if (url.pathname === "/live") return new Response(LIVE_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
+      if (url.pathname === "/api/live") return live(url, env);
       if (url.pathname === "/api/keys") return keys(req, url, env);
       if (url.pathname === "/api/results") return req.method === "POST" ? addResult(req, env) : results(env);
       if (url.pathname === "/api/hourly") return hourly(url, env);
@@ -125,7 +127,7 @@ async function respond(env, messages, send) {
   const history = [
     { role: "system", content: `You answer questions about electricity prices in the SE3 bidding zone of Sweden. Use the tools for prices
 and forecasts instead of guessing, and say when a number is a forecast. Confirmed prices for the next day are published around 13:00;
-forecasts cover the hours after the last confirmed price. Round prices to two decimals. Never use emojis. Answer briefly. Now it is ${now} Swedish time.` },
+forecasts cover the hours after the last confirmed price. Give prices exactly as the tools return them, never rounded. Never use emojis. Answer briefly. Now it is ${now} Swedish time.` },
     ...messages.slice(-20).map(({ role, content }) => ({ role: role === "user" ? "user" : "assistant", content: String(content) })),
   ];
   const tools = TOOLS.map(({ name, description, inputSchema }) => ({ type: "function", function: { name, description, parameters: inputSchema } }));
@@ -208,7 +210,7 @@ async function addResult(req, env) {
   return json({ saved: run.model });
 }
 
-// Keep the newest forecast per model and hour, for a year (used for live accuracy).
+// Keep the newest forecast per model and hour, for a year (used for the live comparison).
 async function addForecast(req, env) {
   if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
   const { model, version, forecast } = await req.json();
@@ -226,18 +228,16 @@ async function addForecast(req, env) {
   return json({ released: model, hours: forecast.length });
 }
 
-// Live accuracy: for each hour the stored forecast is the last one made before the real price was published,
-// so this measures the forecasts as they were actually served.
-async function accuracy(url, env) {
-  const days = Math.min(Math.max(parseInt(url.searchParams.get("days")) || 30, 1), 365);
+// Live comparison: every released forecast hour of the last `days` days and ahead, with the real price once published.
+// For each past hour the stored forecast is the last one made before its price was known, i.e. what /mcp served.
+async function live(url, env) {
+  const days = Math.min(Math.max(parseInt(url.searchParams.get("days")) || 1, 1), 365);
+  const from = new Date(Date.now() - days * 864e5).toISOString().slice(0, 13) + ":00:00Z";
   const { results } = await env.DB.prepare(
-    `SELECT f.model, COUNT(*) AS hours, AVG(ABS(f."SEK_per_kWh" - h."SEK_per_kWh")) AS MAE,
-            AVG((f."SEK_per_kWh" - h."SEK_per_kWh") * (f."SEK_per_kWh" - h."SEK_per_kWh")) AS MSE,
-            AVG(f."SEK_per_kWh" - h."SEK_per_kWh") AS bias, MIN(f.time_utc) AS first, MAX(f.time_utc) AS last
-     FROM forecasts f JOIN hourly h ON h.time_utc = f.time_utc
-     WHERE h."SEK_per_kWh" IS NOT NULL AND f.time_utc >= ?1 GROUP BY f.model ORDER BY MAE`
-  ).bind(daysAgo(days)).all();
-  return json(results.map(({ MSE, ...r }) => ({ ...r, RMSE: Math.sqrt(MSE) })));
+    `SELECT f.time_utc, f.model, f."SEK_per_kWh" AS forecast, h."SEK_per_kWh" AS actual
+     FROM forecasts f LEFT JOIN hourly h ON h.time_utc = f.time_utc WHERE f.time_utc >= ?1 ORDER BY f.time_utc`
+  ).bind(from).all();
+  return json(results);
 }
 
 // MCP API keys. Only a SHA-256 hash is stored; the key itself is shown once when created.
@@ -332,7 +332,7 @@ ${BASE_CSS}
 <body>
 <main>
   <div class="head"><h1>SE3 electricity data</h1>
-    <nav><a class="btn" href="/data">CSV data</a> <a class="btn" href="/docs">API docs</a> <a class="btn" href="/models">Model results</a> <a class="btn" href="/forecasts">Forecasts</a> <a class="btn" href="/chat">Chat</a></nav></div>
+    <nav><a class="btn" href="/data">CSV data</a> <a class="btn" href="/docs">API docs</a> <a class="btn" href="/models">Model results</a> <a class="btn" href="/forecasts">Forecasts</a> <a class="btn" href="/live">Live comparison</a> <a class="btn" href="/chat">Chat</a></nav></div>
   <p>Hourly spot price (elprisetjustnu.se), load forecast (ENTSO-E) and weather (SMHI). Updated every hour.
      API: <a href="/api/hourly?format=csv">/api/hourly</a> · <a href="/api/latest">/api/latest</a> · MCP for LLMs: <a href="/docs#mcp">/mcp</a></p>
   <div class="info" tabindex="0">Current sources <b>?</b>
@@ -675,11 +675,6 @@ ${BASE_CSS}
   <p>Every run of a model workflow in GitHub Actions adds a row here. To rerun one, open the repo's Actions tab, pick the model's
      workflow and click Run workflow. Metrics are computed on the period in "Evaluated on". Lower MAE and RMSE and higher R² are better.</p>
   <div class="card overflow"><h2>Latest run per model</h2><table id="latest"></table></div>
-  <div class="card overflow range"><div class="bar"><h2 style="margin: 0">Live accuracy</h2>
-      <div><button data-days="7">7 days</button> <button data-days="30" class="on">30 days</button> <button data-days="365">1 year</button></div></div>
-    <p class="muted" style="margin: 0 0 8px">Released forecasts compared with the real prices once they are published. For each hour this is the
-       last forecast made before its price was known, i.e. exactly what /mcp served.</p>
-    <table id="live"><tr><td>Loading…</td></tr></table></div>
   <div class="card range">
     <div class="bar"><div id="models"></div><span class="muted">Click a run to open it. Tick two or more to compare.</span></div>
     <div class="overflow"><table id="runs"><tr><td>Loading…</td></tr></table></div>
@@ -771,20 +766,6 @@ $("runs").onclick = (e) => {
   render();
 };
 $("clear").onclick = () => { picked.clear(); render(); };
-
-async function loadLive(days) {
-  document.querySelectorAll("[data-days]").forEach((b) => b.classList.toggle("on", +b.dataset.days === days));
-  const rows = await (await fetch("/api/accuracy?days=" + days)).json();
-  const best = bestOf(rows.map((r) => ({ metrics: r })));
-  const cell = (r, m) => '<td class="' + (r[m] === best[m] ? "best" : "") + '">' + num(r[m]) + "</td>";
-  $("live").innerHTML = rows.length
-    ? "<tr><th>Model</th><th>Hours</th><th>MAE</th><th>RMSE</th><th>Bias</th><th>Period</th></tr>" + rows.map((r) =>
-        "<tr><td>" + esc(r.model) + "</td><td>" + r.hours + "</td>" + cell(r, "MAE") + cell(r, "RMSE") +
-        "<td>" + (r.bias >= 0 ? "+" : "") + num(r.bias) + "</td><td>" + when(r.first) + " → " + when(r.last) + "</td></tr>").join("")
-    : "<tr><td>No forecast hours with a known price yet. They appear once released forecasts have been followed by real prices.</td></tr>";
-}
-document.querySelectorAll("[data-days]").forEach((b) => b.onclick = () => loadLive(+b.dataset.days));
-loadLive(30);
 
 (async () => {
   runs = await (await fetch("/api/results")).json();
@@ -1099,6 +1080,145 @@ async function main() {
   document.getElementById("chartcard").hidden = false;
 }
 main().catch((e) => { document.getElementById("models").innerHTML = "<tr><td>Could not load the forecasts: " + esc(e.message) + "</td></tr>"; });
+</script>
+</body>
+</html>`;
+
+const LIVE_PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live comparison</title>
+<style>
+${BASE_CSS}
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  .overflow { overflow-x: auto; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+  .chart { height: 340px; }
+  .best { font-weight: 700; color: var(--accent); }
+  .win { background: color-mix(in srgb, #2e9e5b 22%, transparent); font-weight: 600; }
+  .muted { color: var(--muted); }
+  .err { color: var(--muted); font-size: 12px; margin-left: 4px; }
+  #hours { max-height: 560px; overflow: auto; }
+  #hours th { position: sticky; top: 0; background: var(--card); }
+  tr.pending td { color: var(--muted); }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+</head>
+<body>
+<main>
+  <p><a href="/">← Dashboard</a></p>
+  <h1>Live comparison</h1>
+  <p>Every released forecast next to the real price once it is published. For each past hour this is the last forecast made before its
+     price was known, i.e. exactly what /mcp and the chat served. Upcoming hours show the forecasts until their prices arrive (around 13:00 the day before).</p>
+  <div class="bar range"><div>
+    <button data-days="1">24 hours</button> <button data-days="7">7 days</button> <button data-days="30">30 days</button>
+    <button data-days="90">3 months</button> <button data-days="365">1 year</button></div><span class="muted" id="period"></span></div>
+  <div class="card overflow"><h2>Scoreboard</h2><p id="verdict" style="margin: 0 0 8px"></p><table id="score"><tr><td>Loading…</td></tr></table></div>
+  <div class="card" id="chartcard" hidden><h2>Forecasts and real prices (SEK/kWh)</h2><div class="chart"><canvas id="chart"></canvas></div></div>
+  <div class="card" id="hours" hidden><h2>Hour by hour</h2>
+    <p class="muted" style="margin: 0 0 8px">Newest first. Green marks the model closest to the real price that hour; the small number is the error (forecast − real).</p>
+    <table id="table"></table></div>
+</main>
+<script>
+const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const TZ = "Europe/Stockholm";
+const when = (t) => new Date(t).toLocaleString("sv-SE", { timeZone: TZ, dateStyle: "short", timeStyle: "short" });
+const day = (t) => new Date(t).toLocaleDateString("sv-SE", { timeZone: TZ });
+const mean = (a) => (a.length ? a.reduce((s, v) => s + v, 0) / a.length : NaN);
+const num = (v, d = 4) => (Number.isFinite(v) ? v.toFixed(d) : "–");
+const COLORS = [css("--accent"), "#d9532b", "#2a9d8f", "#e0a400", "#7a5cc7"];
+let chart;
+
+async function load(days) {
+  document.querySelectorAll("[data-days]").forEach((b) => b.classList.toggle("on", +b.dataset.days === days));
+  const rows = await (await fetch("/api/live?days=" + days)).json();
+  const models = [...new Set(rows.map((r) => r.model))].sort();
+  const hours = new Map();
+  for (const r of rows) {
+    const h = hours.get(r.time_utc) || { time: r.time_utc, actual: r.actual, f: {} };
+    h.f[r.model] = r.forecast;
+    hours.set(r.time_utc, h);
+  }
+  const list = [...hours.values()], done = list.filter((h) => h.actual != null);
+  if (!list.length) {
+    $("score").innerHTML = "<tr><td>No released forecasts in this period yet.</td></tr>";
+    $("verdict").textContent = $("period").textContent = "";
+    $("chartcard").hidden = $("hours").hidden = true;
+    return;
+  }
+  $("period").textContent = when(list[0].time) + " → " + when(list.at(-1).time) + " · " + done.length + " hours with a real price, " + (list.length - done.length) + " upcoming";
+
+  // The closest model(s) each hour, and the model with the lowest MAE each Swedish day.
+  for (const h of done) {
+    const errors = models.filter((m) => m in h.f).map((m) => [m, Math.abs(h.f[m] - h.actual)]);
+    const min = Math.min(...errors.map((e) => e[1]));
+    h.best = errors.filter((e) => e[1] === min).map((e) => e[0]);
+  }
+  const stats = models.map((model) => {
+    const e = done.filter((h) => model in h.f).map((h) => h.f[model] - h.actual);
+    return { model, hours: e.length, MAE: mean(e.map(Math.abs)), RMSE: Math.sqrt(mean(e.map((x) => x * x))), bias: mean(e),
+             hoursWon: done.filter((h) => h.best.includes(model)).length, daysWon: 0 };
+  });
+  const byDay = new Map();
+  for (const h of done) byDay.set(day(h.time), [...(byDay.get(day(h.time)) || []), h]);
+  for (const hs of byDay.values()) {
+    const scored = stats.map((s) => [s, mean(hs.filter((h) => s.model in h.f).map((h) => Math.abs(h.f[s.model] - h.actual)))]).filter((x) => Number.isFinite(x[1]));
+    if (scored.length) scored.reduce((a, b) => (b[1] < a[1] ? b : a))[0].daysWon++;
+  }
+  stats.sort((a, b) => (Number.isFinite(a.MAE) ? a.MAE : Infinity) - (Number.isFinite(b.MAE) ? b.MAE : Infinity));
+
+  // Scoreboard.
+  const scored = stats.filter((s) => s.hours);
+  const top = (key, dir) => (scored.length ? Math.max(...scored.map((s) => dir * s[key])) * dir : NaN);
+  const best = { MAE: top("MAE", -1), RMSE: top("RMSE", -1), hoursWon: top("hoursWon", 1), daysWon: top("daysWon", 1) };
+  const cell = (s, key, text) => "<td" + (s.hours && s[key] === best[key] ? ' class="best"' : "") + ">" + text + "</td>";
+  $("score").innerHTML = "<tr><th>Model</th><th>Hours checked</th><th>MAE</th><th>RMSE</th><th>Bias</th><th>Closest hours</th><th>Best days</th></tr>" +
+    stats.map((s) => "<tr><td>" + esc(s.model) + "</td><td>" + s.hours + "</td>" + cell(s, "MAE", num(s.MAE)) + cell(s, "RMSE", num(s.RMSE)) +
+      "<td>" + (s.bias > 0 ? "+" : "") + num(s.bias) + "</td>" +
+      cell(s, "hoursWon", s.hoursWon + (done.length ? " (" + Math.round((100 * s.hoursWon) / done.length) + "%)" : "")) +
+      cell(s, "daysWon", s.daysWon + " of " + byDay.size) + "</tr>").join("");
+  $("verdict").innerHTML = scored.length
+    ? "Best so far: <b>" + esc(scored[0].model) + "</b>, with the lowest average error (MAE " + num(scored[0].MAE) + " SEK/kWh). " +
+      esc([...scored].sort((a, b) => b.hoursWon - a.hoursWon)[0].model) + " was closest most often (" + best.hoursWon + " of " + done.length + " hours)."
+    : "No real prices for these forecasts yet. They are compared as soon as the prices are published.";
+
+  // Chart.
+  chart?.destroy();
+  chart = new Chart($("chart"), {
+    type: "line",
+    data: { labels: list.map((h) => when(h.time)), datasets: [
+      { label: "Real price", data: list.map((h) => h.actual), borderColor: css("--text"), backgroundColor: css("--text"), borderWidth: 2.5, stepped: true },
+      ...models.map((m, i) => ({ label: m, data: list.map((h) => h.f[m] ?? null), borderColor: COLORS[i % COLORS.length], backgroundColor: COLORS[i % COLORS.length] })),
+    ] },
+    options: {
+      animation: false, maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
+      elements: { point: { radius: 0 }, line: { borderWidth: 1.5 } },
+      plugins: { legend: { labels: { color: css("--muted") } } },
+      scales: { x: { ticks: { color: css("--muted"), maxTicksLimit: 10 }, grid: { color: css("--line") } },
+                y: { ticks: { color: css("--muted") }, grid: { color: css("--line") } } },
+    },
+  });
+  $("chartcard").hidden = false;
+
+  // Hour-by-hour table, newest first.
+  $("table").innerHTML = "<tr><th>Time</th><th>Real price</th>" + models.map((m) => "<th>" + esc(m) + "</th>").join("") + "</tr>" +
+    [...list].reverse().map((h) => '<tr class="' + (h.actual == null ? "pending" : "") + '"><td>' + when(h.time) + "</td><td>" +
+      (h.actual == null ? "upcoming" : num(h.actual)) + "</td>" + models.map((m) => {
+        const v = h.f[m];
+        if (v == null) return "<td>–</td>";
+        const err = h.actual == null ? "" : '<span class="err">' + (v > h.actual ? "+" : "") + num(v - h.actual, 3) + "</span>";
+        return "<td" + (h.best?.includes(m) ? ' class="win"' : "") + ">" + num(v) + err + "</td>";
+      }).join("") + "</tr>").join("");
+  $("hours").hidden = false;
+}
+
+function $(id) { return document.getElementById(id); }
+document.querySelectorAll("[data-days]").forEach((b) => b.onclick = () => load(+b.dataset.days));
+load(1).catch((e) => { $("score").innerHTML = "<tr><td>Could not load the comparison: " + esc(e.message) + "</td></tr>"; });
 </script>
 </body>
 </html>`;
