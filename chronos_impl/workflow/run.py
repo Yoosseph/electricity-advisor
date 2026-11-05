@@ -19,7 +19,7 @@ def main(argv=None):
     ap.add_argument("--config", default=None)
     a = ap.parse_args(argv)
     base = ["--config", a.config] if a.config else []
-    print("== 1-2/4 validate + process"); data.main(base)
+    print("== 1-2/4 data: validate against the contract + process"); data.main(base)
     print("== 3/4 split by day");         split.main(base)
     print("== 4/4 forecast with Chronos-2, evaluate on validation, log to MLflow")
     evaluate.main(base)

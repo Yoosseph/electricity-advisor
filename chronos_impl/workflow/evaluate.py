@@ -14,9 +14,10 @@ Recorded:
   * params     the whole workflow.yaml, horizon, model id, resolved Hugging Face commit,
                chronos-forecasting and torch versions, device
   * metrics    MAE, RMSE (SEK/kWh) and R² per model and horizon
-  * tags       git commit + dirty flag, input-file / model-table / split hashes, eval split
+  * tags       git commit + dirty flag, input-file / data-contract / model-table / split
+               hashes, contract version, eval split
   * inputs     the evaluated data (MLflow dataset tracking, with its digest)
-  * artifacts  config, data checks, split file, timing check, results table, forecast plots,
+  * artifacts  config, data contract, data checks, split file, timing check, results table, forecast plots,
                metric-by-horizon plot, all forecasts (csv), limitations
 """
 from __future__ import annotations
@@ -137,10 +138,9 @@ def main(argv=None, pipeline=None):
             "input_file": Path(meta["input_file"]).name, "input_sha256": meta["input_sha256"],
             "data_sha256": meta["sha256"], "split_version": split.get("version", ""),
             "split_sha256": split["assignment_sha256"]}
-    contract = meta["checks"]["validate"]["checks"].get("file_matches_manifest", {}).get("detail", {})
-    if contract.get("manifest_sha256"):
-        tags["manifest_sha256"] = contract["manifest_sha256"]
-        tags["input_matches_manifest"] = str(bool(contract.get("matches"))).lower()
+    tags.update({"manifest_sha256": meta["contract"]["sha256"],
+                 "contract_version": meta["contract"]["version"],
+                 "input_source": meta["input_source"]})
 
     # ---- evaluate + record
     mlflow.set_experiment(cfg["mlflow"]["experiment"])
@@ -200,6 +200,7 @@ def main(argv=None, pipeline=None):
         mlflow.log_artifact(cfg["_config_path"], artifact_path="inputs")
         mlflow.log_artifact(str(processed_meta_path(cfg)), artifact_path="inputs")
         mlflow.log_artifact(str(split_path(cfg)), artifact_path="inputs")
+        mlflow.log_artifact(meta["contract"]["file"], artifact_path="inputs")
         if LIMITATIONS.exists():
             mlflow.log_artifact(str(LIMITATIONS), artifact_path="docs")
 

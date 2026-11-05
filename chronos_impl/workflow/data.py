@@ -1,21 +1,26 @@
-"""Steps 1 and 2 of the workflow: validate the input file, then process it into the
-model table (regular grid, SEK/kWh).
+"""Steps 1 and 2 of the workflow: validate the input against the data contract, then
+process it into the model table (regular grid, SEK/kWh).
 
 Usage:
     python -m workflow.data
 
-Input: any CSV with one row per time step, described in the `data:` block of
-workflow.yaml (file, time column, target column, unit scale, step). By default that is
-data/processed/dataset_hourly_SE3.csv from `python -m dataprep.build`. If the data
-processing changes, only the `data:` block changes; the steps after this one only
-ever see the standard model table below.
+Input: `data.source` in workflow.yaml. By default that is the team's hourly SE3 dataset
+from the site API (built by pipeline/), downloaded and saved as data/input/<ZONE>.csv so
+the run can record exactly which file it used. A local CSV path works too.
 
-Validate (blocking unless noted):
-  * the time, target and covariate columns exist
-  * timestamps parse, are unique and exactly one step apart (no gaps)
+Data contract: data/manifest.json names every column, its unit, range, allowed missing
+share and role. The time column is the contract's primary key and the target is the field
+with role "target", so if the data changes, the contract changes; the steps after this one
+only ever see the standard model table below.
+
+Validate (blocking unless noted), the rules in manifest.json -> checks:
+  * every contract field is present; time_utc parses, is unique and one step apart
   * steps per local day: 24/23/25 hours or 96/92/100 quarters (DST days)
-  * the target has no empty values; covariates within their allowed missing share
-  * the file hash matches the data contract's build section (non-blocking, logged)
+  * the local time column matches time_utc
+  * the target has no empty values up to the last published hour
+  * values within range (non-blocking)
+  * missing share within limits, over the days used: blocking for the covariates the run
+    uses, a warning for the other columns
 
 Process:
   * cut to complete local delivery days in data.start_date .. data.end_date
@@ -36,13 +41,13 @@ from pathlib import Path
 
 import pandas as pd
 
-from .common import (data_dir, load_config, processed_meta_path, processed_path,
+from .common import (ROOT, data_dir, load_config, processed_meta_path, processed_path,
                      read_json, sha256_file, write_json)
 
 BASE_COLUMNS = ["time_start_utc", "time_start_local", "delivery_date", "tod",
                 "price_sek_kwh", "is_upsampled"]
 STEP_MINUTES = {"1h": 60, "60min": 60, "h": 60, "15min": 15}
-MAX_COVARIATE_MISSING = 0.03   # share of empty values allowed in a covariate column
+USER_AGENT = "electricity-advisor-course-project/0.1"   # the site API rejects Python's default
 
 
 def step_minutes(freq: str) -> int:
@@ -69,22 +74,67 @@ def expected_intervals(day: str, tz: str, minutes: int) -> int:
     return int((d1 - d0).total_seconds() // (60 * minutes))
 
 
-def input_path(cfg: dict) -> Path:
-    p = Path(cfg["data"]["file"])
-    return p if p.is_absolute() else data_dir() / p
-
-
 def covariate_columns(cfg: dict) -> list[str]:
     return list((cfg.get("chronos") or {}).get("past_covariates") or [])
 
 
-# ---------------------------------------------------------------- validate
-def validate(cfg: dict) -> tuple[dict, pd.DataFrame]:
-    """Check the input file. Returns (report, frame with a parsed UTC 'ts' column)."""
-    d, tz = cfg["data"], cfg["timezone"]
-    path = input_path(cfg)
+# ---------------------------------------------------------------- contract + input
+def manifest_path(cfg: dict) -> Path:
+    p = Path(cfg["data"].get("manifest") or "data/manifest.json")
+    return p if p.is_absolute() else ROOT / p
+
+
+def load_contract(cfg: dict) -> dict:
+    """manifest.json plus the roles the workflow needs: time, target and local-time column."""
+    path = manifest_path(cfg)
     if not path.exists():
-        sys.exit(f"Input file {path} not found. Run `python -m dataprep.build` or fix data.file.")
+        sys.exit(f"Data contract {path} not found (data.manifest in workflow.yaml).")
+    m = read_json(path)
+    fields = m["fields"]
+    targets = [k for k, f in fields.items() if f.get("role") == "target"]
+    if len(targets) != 1:
+        sys.exit(f"{path.name} must have exactly one field with role 'target' (found {targets}).")
+    time_col = m["dataset"]["primary_key"]
+    local = [k for k, f in fields.items() if k != time_col and "local time" in f.get("type", "")]
+    return {"path": path, "sha256": sha256_file(path), "version": m["contract"]["version"],
+            "fields": fields, "time_column": time_col, "target_column": targets[0],
+            "local_column": local[0] if local else None}
+
+
+def is_url(source: str) -> bool:
+    return str(source).startswith(("http://", "https://"))
+
+
+def input_path(cfg: dict) -> Path:
+    """The file that is validated: the saved download for a URL source, else the CSV itself."""
+    src = str(cfg["data"]["source"])
+    if is_url(src):
+        return data_dir() / "input" / f"{cfg['zone']}.csv"
+    p = Path(src)
+    return p if p.is_absolute() else ROOT / p
+
+
+def fetch_input(cfg: dict) -> Path:
+    """Download a URL source to data/input/ (a fresh copy every run); return the file to read."""
+    src, path = str(cfg["data"]["source"]), input_path(cfg)
+    if is_url(src):
+        print(f"download {src}")
+        df = pd.read_csv(src, dtype=str, keep_default_na=False,
+                         storage_options={"User-Agent": USER_AGENT})
+        path.parent.mkdir(parents=True, exist_ok=True)
+        df.to_csv(path, index=False)
+    if not path.exists():
+        sys.exit(f"Input file {path} not found. Fix data.source in workflow.yaml.")
+    return path
+
+
+# ---------------------------------------------------------------- validate
+def validate(cfg: dict, path: Path | None = None) -> tuple[dict, pd.DataFrame]:
+    """Check the input file against the contract. Returns (report, frame with a UTC 'ts' column)."""
+    d, tz = cfg["data"], cfg["timezone"]
+    path = path or input_path(cfg)
+    contract = load_contract(cfg)
+    time_col, target = contract["time_column"], contract["target_column"]
     raw = pd.read_csv(path)
     checks: dict[str, dict] = {}
 
@@ -92,22 +142,30 @@ def validate(cfg: dict) -> tuple[dict, pd.DataFrame]:
         checks[name] = {"passed": bool(ok), "blocking": blocking, "detail": detail}
 
     covs = covariate_columns(cfg)
-    need = [d["time_column"], d["target_column"], *covs]
-    missing_cols = [c for c in need if c not in raw.columns]
-    add("required_columns_present", not missing_cols, {"required": need, "missing": missing_cols})
+    fields = list(contract["fields"])
+    missing_cols = [c for c in dict.fromkeys(fields + covs) if c not in raw.columns]
+    add("columns_match_contract", not missing_cols,
+        {"missing": missing_cols, "extra": [c for c in raw.columns if c not in fields]})
     if missing_cols:
-        return _report(cfg, path, checks), raw
+        return _report(cfg, path, contract, checks), raw
 
-    ts = pd.to_datetime(raw[d["time_column"]], utc=True, errors="coerce")
+    ts = pd.to_datetime(raw[time_col], utc=True, errors="coerce")
     add("timestamps_parse", ts.notna().all(), {"n_unparsable": int(ts.isna().sum())})
     raw = raw.assign(ts=ts).dropna(subset=["ts"]).sort_values("ts").reset_index(drop=True)
+
+    # The source may already hold hours whose price is not published yet (empty target at
+    # the end). They are not data yet: drop them before checking.
+    y = pd.to_numeric(raw[target], errors="coerce")
+    n_future = int(len(raw) - (y.notna()[::-1].cummax()[::-1]).sum())
+    if n_future:
+        raw, y = raw.iloc[:-n_future].reset_index(drop=True), y.iloc[:-n_future]
     ts = raw["ts"]
 
     step = pd.Timedelta(minutes=step_minutes(d["frequency"]))
-    add("no_duplicate_timestamps", ts.is_unique, {"n_duplicates": int(ts.duplicated().sum())})
+    add("primary_key_unique", ts.is_unique, {"n_duplicates": int(ts.duplicated().sum())})
     diffs = ts.diff().dropna()
     irregular = diffs[diffs != step]
-    add("regular_grid_no_gaps", irregular.empty,
+    add("regular_grid", irregular.empty,
         {"step": str(step), "n_irregular_steps": int(len(irregular)),
          "examples": [str(ts.iloc[i]) for i in irregular.index[:5]]})
 
@@ -120,35 +178,41 @@ def validate(cfg: dict) -> tuple[dict, pd.DataFrame]:
         {"rule": "24 h (96 quarters) per day, 23 (92) on the spring DST day, 25 (100) in autumn",
          "n_bad_days": len(bad), "examples": dict(list(bad.items())[:10])})
 
-    y = pd.to_numeric(raw[d["target_column"]], errors="coerce")
-    add("target_complete", y.notna().all(), {"n_missing": int(y.isna().sum())})
-    add("target_range_plausible", y.min() >= -2 and y.max() <= 20,
-        {"min_sek_kwh": float(y.min()), "max_sek_kwh": float(y.max()),
-         "rule": "-2..20 SEK/kWh"}, blocking=False)
-    for c in covs:
-        share = float(pd.to_numeric(raw[c], errors="coerce").isna().mean())
-        add(f"covariate_{c}_missing_share", share <= MAX_COVARIATE_MISSING,
-            {"share": round(share, 5), "limit": MAX_COVARIATE_MISSING})
-    return _report(cfg, path, checks), raw
+    if contract["local_column"]:
+        local = pd.to_datetime(raw[contract["local_column"]], utc=True, errors="coerce")
+        n_bad = int((local != ts).sum())
+        add("local_matches_utc", n_bad == 0, {"column": contract["local_column"], "n_mismatch": n_bad})
+
+    add("target_complete", y.notna().all(),
+        {"n_missing": int(y.isna().sum()), "n_unpublished_hours_dropped": n_future})
+
+    out_of_range, used = {}, day.between(str(d.get("start_date") or "0000"), str(d.get("end_date") or "9999"))
+    for c, f in contract["fields"].items():
+        if "range" not in f or c not in raw.columns:
+            continue
+        v = pd.to_numeric(raw[c], errors="coerce")
+        lo, hi = f["range"]
+        n = int(((v < lo) | (v > hi)).sum())
+        if n:
+            out_of_range[c] = {"n": n, "range": [lo, hi], "min": float(v.min()), "max": float(v.max())}
+        if c == target:
+            continue
+        share = float(v[used].isna().mean()) if used.any() else 0.0
+        limit = float(f.get("max_missing_share", 1.0))
+        add(f"missing_share_{c}", share <= limit,
+            {"share": round(share, 5), "limit": limit, "over": "data.start_date .. data.end_date",
+             "used_by_run": c in covs}, blocking=c in covs)
+    add("values_in_range", not out_of_range, out_of_range, blocking=False)
+    return _report(cfg, path, contract, checks), raw
 
 
-def _report(cfg: dict, path: Path, checks: dict) -> dict:
-    file_hash = sha256_file(path)
-    contract = {"manifest": None, "manifest_sha256": None, "matches": None}
-    mname = (cfg["data"].get("manifest") or "").strip()
-    if mname:
-        mp = Path(mname) if Path(mname).is_absolute() else data_dir() / mname
-        if mp.exists():
-            build = (read_json(mp).get("build") or {})
-            contract = {"manifest": str(mp), "manifest_sha256": build.get("sha256"),
-                        "matches": build.get("sha256") == file_hash,
-                        "contract_checks_passed": build.get("contract_checks_passed")}
-    checks["file_matches_manifest"] = {
-        "passed": bool(contract["matches"]) if mname else True, "blocking": False,
-        "detail": {**contract, "file_sha256": file_hash,
-                   "note": "the manifest's build section is rewritten by `python -m dataprep.build`"}}
+def _report(cfg: dict, path: Path, contract: dict, checks: dict) -> dict:
     passed = all(c["passed"] for c in checks.values() if c["blocking"])
-    return {"step": "validate", "file": str(path), "sha256": file_hash, "passed": passed,
+    return {"step": "validate", "file": str(path), "source": str(cfg["data"]["source"]),
+            "sha256": sha256_file(path), "passed": passed,
+            "contract": {"file": str(contract["path"]), "version": contract["version"],
+                         "sha256": contract["sha256"], "time_column": contract["time_column"],
+                         "target_column": contract["target_column"]},
             "checks": checks}
 
 
@@ -156,6 +220,7 @@ def _report(cfg: dict, path: Path, checks: dict) -> dict:
 def process(raw: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     """Validated input -> standard model table on the model grid, SEK/kWh."""
     d, tz = cfg["data"], cfg["timezone"]
+    target = load_contract(cfg)["target_column"]
     covs = covariate_columns(cfg)
     local_day = raw["ts"].dt.tz_convert(tz).dt.strftime("%Y-%m-%d")
     # Keep only complete local days inside the configured range.
@@ -172,7 +237,7 @@ def process(raw: pd.DataFrame, cfg: dict) -> pd.DataFrame:
         sys.exit("No complete delivery days left after applying data.start_date/end_date.")
 
     frame = pd.DataFrame({"ts": src["ts"],
-                          "price_sek_kwh": pd.to_numeric(src[d["target_column"]])})
+                          "price_sek_kwh": pd.to_numeric(src[target])})
     for c in covs:
         frame[c] = pd.to_numeric(src[c], errors="coerce")
     frame["is_upsampled"] = False
@@ -256,8 +321,9 @@ def main(argv=None):
     args = ap.parse_args(argv)
     cfg = load_config(args.config)
 
-    print(f"validate {input_path(cfg)}")
-    report, raw = validate(cfg)
+    path = fetch_input(cfg)
+    print(f"validate {path} against {manifest_path(cfg).name}")
+    report, raw = validate(cfg, path)
     print_checks(report)
     if not report["passed"]:
         sys.exit("Input data failed validation; nothing was processed.")
@@ -275,7 +341,8 @@ def main(argv=None):
     meta = {
         "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "file": path.name, "sha256": sha256_file(path),
-        "input_file": report["file"], "input_sha256": report["sha256"],
+        "input_file": report["file"], "input_source": report["source"],
+        "input_sha256": report["sha256"], "contract": report["contract"],
         "zone": cfg["zone"], "unit": "SEK/kWh, excl. VAT and fees",
         "grid_minutes": grid_minutes(cfg), "covariates": covariate_columns(cfg),
         "range": [df["delivery_date"].min(), df["delivery_date"].max()],

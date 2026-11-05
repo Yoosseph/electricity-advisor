@@ -6,16 +6,15 @@ zone: SE3
 timezone: Europe/Stockholm
 
 data:
-  # The only place that knows how the input file looks. If the data processing changes,
-  # point these settings at the new file/columns; nothing else needs to change.
-  file: processed/dataset_hourly_SE3.csv   # path inside data/ (or an absolute path)
-  time_column: time_utc                    # interval start, ISO 8601 in UTC
-  target_column: SEK_per_kWh               # the price to forecast (SEK/kWh, kept as is)
-  frequency: 1h                            # step of the input file: 1h or 15min
-  manifest: manifest.json                  # data contract inside data/; its build.sha256 is
-                                           # compared with the file and logged ("" = skip)
-  start_date: "2022-11-01"                 # first local delivery day used (inclusive)
-  end_date: "2026-06-28"                   # last local delivery day used (inclusive)
+  # Where the hourly data comes from. Default: the team's dataset on the site (built by
+  # pipeline/), downloaded fresh every run to data/input/SE3.csv and hashed. A local CSV
+  # path (relative to chronos_impl/) works too, e.g. data/my_export.csv.
+  source: https://electricity-advisor.electricityadvisor.workers.dev/api/hourly?format=csv&from=2022-10-31
+  manifest: data/manifest.json   # data contract: columns, units, ranges, roles; the input is
+                                 # checked against it and its sha256 is logged with every run
+  frequency: 1h                  # step of the input: 1h or 15min
+  start_date: "2022-11-01"       # first local delivery day used (inclusive)
+  end_date: "2026-06-28"         # last local delivery day used (inclusive, end of the test set)
 
 # Grid the model works on. "same" keeps the input step. "15min" repeats hourly values
 # into quarters (flagged is_upsampled) to match the 15-minute market from 2025-10-01.
@@ -59,8 +58,8 @@ chronos:
   batch_size: 16                # forecasts per model call; lower it if you run out of memory
   # Past-only covariates: other columns of the input file. They are cut at the forecast
   # issue time like the prices, so they never leak. Leave empty for a price-only model.
-  # With dataset_hourly_SE3.csv: Demand_MW, temperature_C, wind_speed_ms, cloud_cover_pct,
-  # radiation_Wm2, sunshine_s
+  # Column names as in data/manifest.json: Demand_MW, Temperature, Wind Speed,
+  # Cloud Coverage, Radiation, Sunshine
   past_covariates: []
 
 mlflow:

@@ -2,7 +2,7 @@
 
 1. **Zero-shot model.** Chronos-2 is used as published (amazon/chronos-2), not fine-tuned on
    SE3 prices. The training days only serve as history (context) for the forecasts.
-2. **Hourly prices.** The default input is `dataset_hourly_SE3.csv`, so from 2025-10-01 the
+2. **Hourly prices.** The default input is the team's hourly dataset (site API), so from 2025-10-01 the
    four 15-minute prices of each hour are averaged. Errors are per hour, not per quarter.
    `grid: 15min` only repeats hourly values; for true 15-minute forecasts the input must be a
    15-minute file (`data.frequency: 15min`).

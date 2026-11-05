@@ -6,7 +6,6 @@ Usage:
 Writes data/splits/split_<ZONE>_<version>.json listing every delivery day per set and a
 hash of the assignment, so every run can prove which split it used. With the default
 config: train <= 2025-10-03 < validation <= 2026-02-15 < test (to 2026-06-28, locked).
-`make_split` is the Milestone 1 function (electricity-advisor/eladvisor/split.py).
 """
 from __future__ import annotations
 

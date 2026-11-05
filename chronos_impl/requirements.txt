@@ -1,12 +1,7 @@
 # Exact versions the workflow was tested with (Python 3.13, CPU).
-# Data pipeline (python -m dataprep.build)
 pandas==3.1.1
 numpy==2.5.4
-requests==2.34.2
 PyYAML==6.0.3
-python-dotenv==1.2.4
-pytest==9.2.0
-# Model workflow (python -m workflow.run)
 chronos-forecasting==2.3.2
 torch==2.15.0
 transformers==5.22.1

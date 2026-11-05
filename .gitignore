@@ -1,10 +1,7 @@
-# Secrets: API keys live in .env (copy .env.example and fill it in). Never commit it.
+# Secrets: API keys live in .env. Never commit it.
 .env
 *.env
 !.env.example
-
-# Downloaded raw API responses (re-creatable with `python -m dataprep.build`)
-chronos_impl/data/raw/
 
 # Python / tooling
 __pycache__/
@@ -16,8 +13,10 @@ venv/
 mlflow.db
 mlruns/
 
-# Model workflow outputs (re-creatable with python -m workflow.run)
-chronos_impl/data/processed/model_input_*
+# Model workflow outputs (re-created by python -m workflow.run); only the data contract is committed
+chronos_impl/data/*
+!chronos_impl/data/manifest.json
+chronos_impl/reports/
 .wrangler/
 node_modules/
 .dev.vars

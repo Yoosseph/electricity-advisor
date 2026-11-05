@@ -17,12 +17,12 @@ LIMITATIONS = ROOT / "docs" / "limitations_chronos2.md"
 
 # Paths are read from the environment on every call so tests can point them at a temp folder.
 def data_dir() -> Path:
-    """Same data folder as dataprep (DATAPREP_DATA_DIR overrides it)."""
-    return Path(os.environ.get("DATAPREP_DATA_DIR", ROOT / "data")).resolve()
+    """Downloaded input, model table and split files (EA_DATA_DIR overrides it)."""
+    return Path(os.environ.get("EA_DATA_DIR", ROOT / "data")).resolve()
 
 
 def work_dir() -> Path:
-    """Where reports/ and the MLflow store live (EA_WORKDIR overrides it)."""
+    """Where reports/ (latest results) and the MLflow store live (EA_WORKDIR overrides it)."""
     return Path(os.environ.get("EA_WORKDIR", ROOT)).resolve()
 
 
