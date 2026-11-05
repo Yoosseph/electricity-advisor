@@ -331,6 +331,7 @@ npx wrangler d1 create electricity-advisor          # paste the database_id into
 npx wrangler d1 execute electricity-advisor --remote --file schema.sql
 npx wrangler secret put INGEST_TOKEN                # any long random string
 npx wrangler secret put GITHUB_TOKEN                # lets the Worker's cron start the GitHub workflows, see below
+npx wrangler secret put NVIDIA_API_KEY              # optional, for /chat: a free key from build.nvidia.com
 npx wrangler deploy                                 # prints the site URL
 ```
 
@@ -355,6 +356,8 @@ Run a workflow from the Actions tab with Run workflow: task `evaluate` scores th
 ### MCP server and forecasts
 
 `POST /mcp` on the site is an MCP server (Streamable HTTP) for LLMs with the tools `get_prices(date)` and `forecast_prices(hours, model)`. Each model's workflow releases a forecast for the 24 hours after the last known price. A model other than the baseline is only released if its latest validation MAE is at least as good as the baseline's (`models/report.py`), and `forecast_prices` defaults to the released model with the lowest validation MAE.
+
+`/chat` is a chat page where an NVIDIA Nemotron model (`NVIDIA_MODEL` in `worker/wrangler.toml`) answers with the same tools.
 
 Keys are made with the INGEST_TOKEN and shown once; `-X DELETE` revokes one and a plain GET lists them:
 

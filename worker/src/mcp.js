@@ -5,7 +5,7 @@ const TZ = "Europe/Stockholm";
 const UNIT = "SEK/kWh, SE3 spot price excl. VAT and fees, times in Swedish time";
 const local = (t) => new Date(t).toLocaleString("sv-SE", { timeZone: TZ }).slice(0, 16);
 
-const TOOLS = [
+export const TOOLS = [
   {
     name: "get_prices",
     description: "Confirmed SE3 electricity spot prices for one Swedish calendar day, one value per hour. " +
@@ -59,10 +59,9 @@ export async function handleMcp(req, env) {
     case "tools/list":
       return reply({ tools: TOOLS });
     case "tools/call": {
-      const tool = { get_prices: getPrices, forecast_prices: forecastPrices }[msg.params?.name];
-      if (!tool) return fail(-32602, "Unknown tool: " + msg.params?.name);
+      if (!(msg.params?.name in TOOL_FUNCTIONS)) return fail(-32602, "Unknown tool: " + msg.params?.name);
       try {
-        const data = await tool(env, msg.params.arguments || {});
+        const data = await callTool(env, msg.params.name, msg.params.arguments || {});
         return reply({ content: [{ type: "text", text: JSON.stringify(data) }] });
       } catch (e) {
         return reply({ content: [{ type: "text", text: e.message }], isError: true });
@@ -71,6 +70,12 @@ export async function handleMcp(req, env) {
     default:
       return fail(-32601, "Method not found: " + msg.method);
   }
+}
+
+const TOOL_FUNCTIONS = { get_prices: getPrices, forecast_prices: forecastPrices };
+
+export function callTool(env, name, args) {
+  return TOOL_FUNCTIONS[name](env, args);
 }
 
 async function getPrices(env, { date }) {
