@@ -2,7 +2,7 @@ name: model-workflow
 
 # Run workflow (manual): runs the model workflow in model_workflow/ for the chosen models.
 # Data contract check -> validate -> process -> split -> forecast -> evaluate, every model on
-# the same data, split and hours. Results go to /models as "<model> (workflow, h=<h>)" and the
+# the same data, split and hours. h=1 results go to /models as "<model> (workflow)" and the
 # MLflow store, plots and results table are attached to the run as an artifact.
 on:
   workflow_dispatch:

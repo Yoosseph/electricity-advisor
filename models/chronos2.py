@@ -31,23 +31,24 @@ BATCH_SIZE = 16
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 
 
-def forecast_days(pipeline, price, days):
-    """Median forecast for every hour of each local day, from the prices before that day only."""
-    contexts, targets = [], []
+def forecast_days(pipeline, price, days, h=1):
+    """Median forecast for every hour of each local day D, from the prices up to the end of day D-h only."""
+    contexts, targets, lengths = [], [], []
     for day in days:
-        start = day.tz_localize(TZ)
-        hours = pd.date_range(start, (day + pd.Timedelta(days=1)).tz_localize(TZ), freq="h", inclusive="left")
-        history = price[price.index < start].tail(24 * CONTEXT_DAYS)  # nothing from day D itself
+        start, end = day.tz_localize(TZ), (day + pd.Timedelta(days=1)).tz_localize(TZ)
+        cutoff = (day - pd.Timedelta(days=h - 1)).tz_localize(TZ)
+        history = price[price.index < cutoff].tail(24 * CONTEXT_DAYS)  # nothing after day D-h
         contexts.append(history.to_numpy(dtype="float32"))
-        targets.append(hours.tz_convert("UTC"))
+        targets.append(pd.date_range(start, end, freq="h", inclusive="left").tz_convert("UTC"))
+        lengths.append(len(pd.date_range(cutoff, end, freq="h", inclusive="left")))
 
-    horizon = max(len(t) for t in targets)  # 23, 24 or 25 hours (DST)
+    horizon = max(lengths)  # hours from the cutoff to the end of day D (DST days differ by one)
     preds = []
     for i in range(0, len(contexts), BATCH_SIZE):
         quantiles, _ = pipeline.predict_quantiles(contexts[i:i + BATCH_SIZE], prediction_length=horizon,
                                                   quantile_levels=[0.5])
         preds += [q[0, :, 0].cpu().numpy() for q in quantiles]
-    return pd.concat([pd.Series(p[:len(t)], index=t) for p, t in zip(preds, targets)])
+    return pd.concat([pd.Series(p[n - len(t):n], index=t) for p, t, n in zip(preds, targets, lengths)])
 
 
 def main():

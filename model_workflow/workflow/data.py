@@ -1,5 +1,5 @@
 """Steps 1 and 2 of the workflow: validate the input against the data contract, then
-process it into the model table (regular grid, SEK/kWh).
+process it into the hourly model table (SEK/kWh).
 
 Usage:
     python -m workflow.data
@@ -14,22 +14,20 @@ with role "target", so if the data changes, the contract changes; the steps afte
 only ever see the standard model table below.
 
 Validate (blocking unless noted), the rules in manifest.json -> checks:
-  * every contract field is present; time_utc parses, is unique and one step apart
-  * steps per local day: 24/23/25 hours or 96/92/100 quarters (DST days)
+  * every contract field is present; time_utc parses, is unique and one hour apart
+  * hours per local day: 24, or 23/25 on DST days
   * the local time column matches time_utc
   * the target has no empty values up to the last published hour
   * values within range (non-blocking)
-  * missing share within limits, over the days used: blocking for the covariates the run
-    uses, a warning for the other columns
+  * missing share of the other columns within limits, over the days used (non-blocking)
 
 Process:
   * cut to complete local delivery days in data.start_date .. data.end_date
   * price_sek_kwh = the target column (SEK/kWh, unchanged)
-  * optionally repeat hourly steps into quarters (grid: 15min)
 
 Output (the standard model table): data/processed/model_input_<ZONE>.csv with columns
-time_start_utc, time_start_local, delivery_date, tod, price_sek_kwh, is_upsampled and
-any past covariates, plus a .meta.json with its sha256 and every check result.
+time_start_utc, time_start_local, delivery_date, tod, price_sek_kwh, plus a .meta.json
+with its sha256 and every check result.
 """
 from __future__ import annotations
 
@@ -44,38 +42,14 @@ import pandas as pd
 from .common import (ROOT, data_dir, load_config, processed_meta_path, processed_path,
                      read_json, sha256_file, write_json)
 
-BASE_COLUMNS = ["time_start_utc", "time_start_local", "delivery_date", "tod",
-                "price_sek_kwh", "is_upsampled"]
-STEP_MINUTES = {"1h": 60, "60min": 60, "h": 60, "15min": 15}
 USER_AGENT = "electricity-advisor-course-project/0.1"   # the site API rejects Python's default
 
 
-def step_minutes(freq: str) -> int:
-    try:
-        return STEP_MINUTES[str(freq).lower()]
-    except KeyError:
-        raise SystemExit(f"Unsupported frequency '{freq}'. Use 1h or 15min.") from None
-
-
-def grid_minutes(cfg: dict) -> int:
-    """Step of the model table."""
-    g = str(cfg.get("grid", "same")).lower()
-    return step_minutes(cfg["data"]["frequency"]) if g == "same" else step_minutes(g)
-
-
-def steps_per_day(cfg: dict) -> int:
-    return 24 * 60 // grid_minutes(cfg)
-
-
-def expected_intervals(day: str, tz: str, minutes: int) -> int:
-    """Steps in a local day: 24/23/25 hours or 96/92/100 quarters."""
+def hours_in_day(day: str, tz: str) -> int:
+    """Hours in a local day: 24, or 23/25 on DST days."""
     d0 = pd.Timestamp(day).tz_localize(tz)
     d1 = (pd.Timestamp(day) + pd.Timedelta(days=1)).tz_localize(tz)
-    return int((d1 - d0).total_seconds() // (60 * minutes))
-
-
-def covariate_columns(cfg: dict) -> list[str]:
-    return list((cfg.get("chronos2") or {}).get("past_covariates") or [])
+    return int((d1 - d0).total_seconds() // 3600)
 
 
 # ---------------------------------------------------------------- contract + input
@@ -141,9 +115,8 @@ def validate(cfg: dict, path: Path | None = None) -> tuple[dict, pd.DataFrame]:
     def add(name, ok, detail, blocking=True):
         checks[name] = {"passed": bool(ok), "blocking": blocking, "detail": detail}
 
-    covs = covariate_columns(cfg)
     fields = list(contract["fields"])
-    missing_cols = [c for c in dict.fromkeys(fields + covs) if c not in raw.columns]
+    missing_cols = [c for c in fields if c not in raw.columns]
     add("columns_match_contract", not missing_cols,
         {"missing": missing_cols, "extra": [c for c in raw.columns if c not in fields]})
     if missing_cols:
@@ -161,7 +134,7 @@ def validate(cfg: dict, path: Path | None = None) -> tuple[dict, pd.DataFrame]:
         raw, y = raw.iloc[:-n_future].reset_index(drop=True), y.iloc[:-n_future]
     ts = raw["ts"]
 
-    step = pd.Timedelta(minutes=step_minutes(d["frequency"]))
+    step = pd.Timedelta(hours=1)
     add("primary_key_unique", ts.is_unique, {"n_duplicates": int(ts.duplicated().sum())})
     diffs = ts.diff().dropna()
     irregular = diffs[diffs != step]
@@ -172,10 +145,9 @@ def validate(cfg: dict, path: Path | None = None) -> tuple[dict, pd.DataFrame]:
     day = ts.dt.tz_convert(tz).dt.strftime("%Y-%m-%d")
     counts = day.value_counts().sort_index()
     inner = counts.iloc[1:-1] if len(counts) > 2 else counts.iloc[0:0]   # edge days may be partial
-    m = step_minutes(d["frequency"])
-    bad = {k: int(n) for k, n in inner.items() if n != expected_intervals(k, tz, m)}
-    add("steps_per_local_day", not bad,
-        {"rule": "24 h (96 quarters) per day, 23 (92) on the spring DST day, 25 (100) in autumn",
+    bad = {k: int(n) for k, n in inner.items() if n != hours_in_day(k, tz)}
+    add("hours_per_local_day", not bad,
+        {"rule": "24 h per day, 23 on the spring DST day, 25 in autumn",
          "n_bad_days": len(bad), "examples": dict(list(bad.items())[:10])})
 
     if contract["local_column"]:
@@ -200,8 +172,7 @@ def validate(cfg: dict, path: Path | None = None) -> tuple[dict, pd.DataFrame]:
         share = float(v[used].isna().mean()) if used.any() else 0.0
         limit = float(f.get("max_missing_share", 1.0))
         add(f"missing_share_{c}", share <= limit,
-            {"share": round(share, 5), "limit": limit, "over": "data.start_date .. data.end_date",
-             "used_by_run": c in covs}, blocking=c in covs)
+            {"share": round(share, 5), "limit": limit, "over": "data.start_date .. data.end_date"}, blocking=False)
     add("values_in_range", not out_of_range, out_of_range, blocking=False)
     return _report(cfg, path, contract, checks), raw
 
@@ -218,15 +189,13 @@ def _report(cfg: dict, path: Path, contract: dict, checks: dict) -> dict:
 
 # ---------------------------------------------------------------- process
 def process(raw: pd.DataFrame, cfg: dict) -> pd.DataFrame:
-    """Validated input -> standard model table on the model grid, SEK/kWh."""
+    """Validated input -> standard hourly model table, SEK/kWh."""
     d, tz = cfg["data"], cfg["timezone"]
     target = load_contract(cfg)["target_column"]
-    covs = covariate_columns(cfg)
     local_day = raw["ts"].dt.tz_convert(tz).dt.strftime("%Y-%m-%d")
     # Keep only complete local days inside the configured range.
-    m_in = step_minutes(d["frequency"])
     counts = local_day.value_counts()
-    complete = {k for k, n in counts.items() if n == expected_intervals(k, tz, m_in)}
+    complete = {k for k, n in counts.items() if n == hours_in_day(k, tz)}
     keep = local_day.isin(complete)
     if d.get("start_date"):
         keep &= local_day >= str(d["start_date"])
@@ -236,58 +205,32 @@ def process(raw: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     if src.empty:
         sys.exit("No complete delivery days left after applying data.start_date/end_date.")
 
-    frame = pd.DataFrame({"ts": src["ts"],
-                          "price_sek_kwh": pd.to_numeric(src[target])})
-    for c in covs:
-        frame[c] = pd.to_numeric(src[c], errors="coerce")
-    frame["is_upsampled"] = False
-
-    m_out = grid_minutes(cfg)
-    if m_out < m_in:      # repeat each input step into finer steps
-        reps = m_in // m_out
-        parts = []
-        for k in range(reps):
-            p = frame.copy()
-            p["ts"] = p["ts"] + pd.Timedelta(minutes=m_out * k)
-            p["is_upsampled"] = True
-            parts.append(p)
-        frame = pd.concat(parts).sort_values("ts").reset_index(drop=True)
-    elif m_out > m_in:
-        raise SystemExit("grid coarser than the input frequency is not supported; use grid: same.")
-
-    local = frame["ts"].dt.tz_convert(tz)
-    out = pd.DataFrame({
-        "time_start_utc": frame["ts"].dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    local = src["ts"].dt.tz_convert(tz)
+    return pd.DataFrame({
+        "time_start_utc": src["ts"].dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "time_start_local": local.map(lambda x: x.isoformat()),
         "delivery_date": local.dt.strftime("%Y-%m-%d"),
         "tod": local.dt.strftime("%H:%M"),
-        "price_sek_kwh": frame["price_sek_kwh"].round(5),
-        "is_upsampled": frame["is_upsampled"],
+        "price_sek_kwh": pd.to_numeric(src[target]).round(5),
     })
-    for c in covs:   # covariate gaps: carry the last known value forward (never backward)
-        out[c] = frame[c].ffill().to_numpy()
-    return out
 
 
 def check_grid(df: pd.DataFrame, cfg: dict) -> dict:
-    """The model table must be one regular UTC series of whole local days."""
-    tz, m = cfg["timezone"], grid_minutes(cfg)
+    """The model table must be one regular hourly UTC series of whole local days."""
+    tz, step = cfg["timezone"], pd.Timedelta(hours=1)
     t = pd.to_datetime(df["time_start_utc"], utc=True)
     steps = t.diff().dropna()
     counts = df.groupby("delivery_date").size()
-    bad = {k: int(n) for k, n in counts.items() if n != expected_intervals(k, tz, m)}
+    bad = {k: int(n) for k, n in counts.items() if n != hours_in_day(k, tz)}
     checks = {
         "no_missing_prices": {"passed": bool(df["price_sek_kwh"].notna().all()), "blocking": True,
                               "detail": {"n_missing": int(df["price_sek_kwh"].isna().sum())}},
         "no_duplicate_timestamps": {"passed": bool(t.is_unique), "blocking": True,
                                     "detail": {"n_duplicates": int(t.duplicated().sum())}},
-        "regular_grid": {"passed": bool((steps == pd.Timedelta(minutes=m)).all()), "blocking": True,
-                         "detail": {"step_minutes": m,
-                                    "n_irregular_steps": int((steps != pd.Timedelta(minutes=m)).sum())}},
+        "regular_grid": {"passed": bool((steps == step).all()), "blocking": True,
+                         "detail": {"n_irregular_steps": int((steps != step).sum())}},
         "whole_local_days": {"passed": not bad, "blocking": True,
                              "detail": {"n_bad_days": len(bad), "examples": dict(list(bad.items())[:10])}},
-        "upsampled_share": {"passed": True, "blocking": False,
-                            "detail": {"share_rows_upsampled": round(float(df["is_upsampled"].mean()), 4)}},
     }
     return {"step": "check_grid", "passed": all(c["passed"] for c in checks.values() if c["blocking"]),
             "n_rows": int(len(df)), "checks": checks}
@@ -304,7 +247,6 @@ def load_processed(cfg: dict) -> tuple[pd.DataFrame, dict]:
         sys.exit(f"{path.name} does not match its recorded hash. Re-run `python -m workflow.data`.")
     df = pd.read_csv(path, dtype={"delivery_date": str, "tod": str})
     df["time_start_utc"] = pd.to_datetime(df["time_start_utc"], utc=True)
-    df["is_upsampled"] = df["is_upsampled"].astype(str).str.lower() == "true"
     return df, meta
 
 
@@ -328,7 +270,7 @@ def main(argv=None):
     if not report["passed"]:
         sys.exit("Input data failed validation; nothing was processed.")
 
-    print(f"process to a {grid_minutes(cfg)}-minute grid in SEK/kWh")
+    print("process to the hourly model table in SEK/kWh")
     df = process(raw, cfg)
     grid_report = check_grid(df, cfg)
     print_checks(grid_report)
@@ -344,7 +286,6 @@ def main(argv=None):
         "input_file": report["file"], "input_source": report["source"],
         "input_sha256": report["sha256"], "contract": report["contract"],
         "zone": cfg["zone"], "unit": "SEK/kWh, excl. VAT and fees",
-        "grid_minutes": grid_minutes(cfg), "covariates": covariate_columns(cfg),
         "range": [df["delivery_date"].min(), df["delivery_date"].max()],
         "n_days": int(df["delivery_date"].nunique()), "n_rows": int(len(df)),
         "checks": {"validate": report, "check_grid": grid_report},

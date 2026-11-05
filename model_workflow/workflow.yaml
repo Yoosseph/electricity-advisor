@@ -22,13 +22,8 @@ data:
   source: https://electricity-advisor.electricityadvisor.workers.dev/api/hourly?format=csv&from=2022-10-31
   manifest: data/manifest.json   # data contract: columns, units, ranges, roles; the input is
                                  # checked against it and its sha256 is logged with every run
-  frequency: 1h                  # step of the input: 1h or 15min
   start_date: "2022-11-01"       # first local delivery day used (inclusive)
   end_date: "2026-06-28"         # last local delivery day used (inclusive, end of the test set)
-
-# Grid the models work on. "same" keeps the input step. "15min" repeats hourly values
-# into quarters (flagged is_upsampled) to match the 15-minute market from 2025-10-01.
-grid: same
 
 # Time-based split, grouped by delivery day (a day is never split across sets), with the
 # team's periods: train 2022-11-01 .. 2025-10-03, validation 2025-10-04 .. 2026-02-15,
@@ -48,19 +43,7 @@ xgboost:
   # [0, 1, 6] gives the script's 24/48/168 h lags at h=1.
   lag_days: [0, 1, 6]
 
-chronos2:
-  model_id: amazon/chronos-2    # Hugging Face model id (downloaded once, then cached)
-  revision: main                # pin a commit hash for a fully reproducible run
-  device: auto                  # auto | cpu | cuda | mps
-  context_days: 56              # history given to the model per forecast (56 d = 1344 hours)
-  batch_size: 16                # forecasts per model call; lower it if you run out of memory
-  # The median (0.5) is the point forecast that is scored; the outer two are drawn as a band.
-  quantiles: [0.1, 0.5, 0.9]
-  # Past-only covariates: other columns of the input. They are cut at the forecast issue
-  # time like the prices, so they never leak. Leave empty for a price-only model.
-  # Column names as in data/manifest.json: Demand_MW, Temperature, Wind Speed,
-  # Cloud Coverage, Radiation, Sunshine
-  past_covariates: []
+# chronos2: settings (model, context, batch size) come from models/chronos2.py.
 
 # ---------------------------------------------------------------- tracking
 mlflow:

@@ -52,15 +52,13 @@ UNIT = "SEK/kWh"
 
 # ---------------------------------------------------------------- test-set lock
 def guard_test_set(cfg: dict, split_name: str, keys: list[str], names: dict[str, str],
-                   final_test: bool, allow_repeat: bool, post: bool) -> None:
+                   final_test: bool, post: bool) -> None:
     """The test set is evaluated once per model: refused without --final-test, and refused
     for a model that already has a test run (in this MLflow store, or on the site)."""
     if split_name != "test":
         return
     if not final_test:
         sys.exit("The test set is locked. Pass --final-test only for the final, reported evaluation.")
-    if allow_repeat:
-        return
     done = set()
     exp = mlflow.get_experiment_by_name(cfg["mlflow"]["experiment"])
     if exp is not None:
@@ -69,12 +67,11 @@ def guard_test_set(cfg: dict, split_name: str, keys: list[str], names: dict[str,
             done |= set(prev["tags.model"].dropna()) & set(keys)
     if post:
         from .site import site_name, tested_on_site
-        posted = {site_name(names[k], h): k for k in keys for h in cfg["horizons_days"]}
+        posted = {site_name(names[k]): k for k in keys}
         done |= {posted[n] for n in tested_on_site(list(posted))}
     if done:
         sys.exit(f"The test set was already evaluated for {sorted(done)}. Re-using it for model "
-                 "selection would leak. Leave those models out, or pass --allow-repeat-test "
-                 "only if you understand why.")
+                 "selection would leak. Leave those models out.")
 
 
 def score(frame: pd.DataFrame) -> dict:
@@ -98,7 +95,6 @@ def main(argv=None):
     ap.add_argument("--models", default=None, help="comma separated, default: models in workflow.yaml")
     ap.add_argument("--split", choices=["val", "test"], default="val")
     ap.add_argument("--final-test", action="store_true")
-    ap.add_argument("--allow-repeat-test", action="store_true")
     ap.add_argument("--post", action="store_true", help="post the results to the site's /models page")
     args = ap.parse_args(argv)
     cfg = load_config(args.config)
@@ -108,16 +104,12 @@ def main(argv=None):
 
     os.chdir(work_dir())  # keep sqlite:///mlflow.db and artifacts inside the project
     mlflow.set_tracking_uri(cfg["mlflow"]["tracking_uri"])
-    guard_test_set(cfg, args.split, keys, names, args.final_test, args.allow_repeat_test, args.post)
+    guard_test_set(cfg, args.split, keys, names, args.final_test, args.post)
 
     df_all, meta = load_processed(cfg)
     split = load_split(cfg)
     if split.get("data_sha256") != meta["sha256"]:
         sys.exit("The split was made from a different model table. Re-run `python -m workflow.split`.")
-    missing = [c for c in (cfg["chronos2"].get("past_covariates") or []) if c not in df_all.columns]
-    if missing:
-        sys.exit(f"Covariates {missing} are not in the model table. Re-run `python -m workflow.data` "
-                 "(and `workflow.split`) after changing chronos2.past_covariates.")
 
     eval_days = sorted(split["days"][args.split])
     eval_df = df_all[df_all["delivery_date"].isin(set(eval_days))].copy()

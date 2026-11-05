@@ -2,8 +2,9 @@
 runs on /models. Uses models/report.py, like every model script.
 
 Needs SITE_URL and INGEST_TOKEN (the GitHub Action has them as secrets); without them the
-runs are only printed. Each model and horizon is posted as "<model> (workflow, h=<h>)", so
-these runs never mix with, or change the release gate of, the scripts' own runs.
+runs are only printed. Only h=1 is posted, one row per model as "<model> (workflow)", so
+these runs never mix with, or change the release gate of, the scripts' own runs. The other
+horizons are in MLflow and the reports.
 """
 from __future__ import annotations
 
@@ -17,8 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "models"))
 from report import report  # noqa: E402
 
 
-def site_name(name: str, h: int) -> str:
-    return f"{name} (workflow, h={h})"
+def site_name(name: str) -> str:
+    return f"{name} (workflow)"
 
 
 def tested_on_site(names: list[str]) -> list[str]:
@@ -42,8 +43,8 @@ def post(table: pd.DataFrame, names: dict[str, str], params: dict[str, dict], df
          split: dict, split_name: str, seconds: dict[str, float], tags: dict, cfg: dict) -> None:
     periods = {k: _period(df, split["days"][k], cfg["timezone"]) for k in ("train", "val", "test")
                if df["delivery_date"].isin(set(split["days"][k])).any()}
-    for r in table.itertuples():
-        report(model=site_name(names[r.model], r.horizon_days),
+    for r in table[table["horizon_days"] == 1].itertuples():
+        report(model=site_name(names[r.model]),
                params={**params[r.model], "horizon_days": int(r.horizon_days), "n_eval_hours": int(r.n_eval_rows),
                        "scored_on": "hours every model has a forecast for",
                        "input_sha256": tags["input_sha256"][:12], "split_sha256": tags["split_sha256"][:12]},

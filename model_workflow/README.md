@@ -31,7 +31,7 @@ mlflow ui --backend-store-uri sqlite:///mlflow.db      # open http://127.0.0.1:5
 ```
 
 The first Chronos-2 run downloads the model (about 0.5 GB) into the Hugging Face cache. It
-runs on CPU; a GPU is used automatically if there is one (`chronos2.device`). The steps can
+runs on CPU; a GPU is used automatically if there is one. The steps can
 also be run one at a time: `python -m workflow.data`, `python -m workflow.split`,
 `python -m workflow.evaluate`.
 
@@ -43,7 +43,7 @@ All settings are in `workflow.yaml`, which is logged with every run.
 |---|---|---|---|
 | `naive` | Naive baseline | `workflow/models/naive.py` | same hour on day T-h, the last published day (h=1 = same hour yesterday, as `models/baseline.py`) |
 | `xgboost` | XGBoost forecaster | `workflow/models/xgb.py` | one model per horizon, with the parameters, seeds and calendar features imported from `models/xgboost_hourly_price.py`; lagged prices counted from day T-h. Trained on train days, early stopping on validation |
-| `chronos2` | Chronos-2 | `workflow/models/chronos2.py` | zero-shot, the last `context_days` of prices up to the end of day T-h; a timing check confirms no input reaches past day T-h |
+| `chronos2` | Chronos-2 | `workflow/models/chronos2.py` | zero-shot, with the model, context and forecast code imported from `models/chronos2.py`; the last 56 days of prices up to the end of day T-h |
 
 The XGBoost script's other variant (same-hour weather and demand) is left out: those values
 are not known when the forecast is made.
@@ -72,7 +72,7 @@ the rest of the workflow keeps working.
 
 | Step | Module | Output |
 |---|---|---|
-| Validate | `workflow/data.py` | input checked against `manifest.json`: all fields present, no gaps or duplicates, 24/23/25 hours (96/92/100 quarters) per local day, local time matches UTC, target complete up to the last published hour, values in range, missing share within limits (blocking for the covariates a run uses) |
+| Validate | `workflow/data.py` | input checked against `manifest.json`: all fields present, no gaps or duplicates, 24/23/25 hours per local day, local time matches UTC, target complete up to the last published hour, values in range, missing share within limits |
 | Process | `workflow/data.py` | `data/processed/model_input_SE3.csv` in SEK/kWh, whole local days, plus `.meta.json` with its hash and every check result |
 | Split by day | `workflow/split.py` | `data/splits/split_SE3_v2.json`: train 2022-11-01..2025-10-03, val 2025-10-04..2026-02-15, test 2026-02-16..2026-06-28 (the team's periods), with an assignment hash |
 | Forecast | `workflow/models/` | every chosen model forecasts every evaluated day at h = 1, 2, 7 days beyond the published prices |
@@ -89,7 +89,7 @@ Stored locally in `model_workflow/mlflow.db` and `model_workflow/mlruns/`, exper
 horizon. Parent metrics such as `xgboost_h1_mae` or `chronos2_h7_rmse` let **Compare** show
 every model and setting in one table.
 
-* **Params**: all of `workflow.yaml`; per model its settings, chosen seeds/trees (XGBoost) or Hugging Face commit and package versions (Chronos-2)
+* **Params**: all of `workflow.yaml`; per model its settings, chosen seeds/trees (XGBoost) or model id, context and device (Chronos-2)
 * **Tags**: `git_commit`, `git_dirty`, `input_sha256` (downloaded data), `manifest_sha256` + `contract_version`, `data_sha256` (model table), `split_sha256`, `eval_split`, `model`
 * **Artifacts**: config, data contract, data checks, split file, timing per model, `results.csv/.md`, `forecasts.csv.gz` (every forecast), plots, limitations
 
@@ -98,8 +98,8 @@ The latest results are also written to `reports/<split>_SE3/` (results table, pl
 ## In the pipeline (GitHub Actions and /models)
 
 `.github/workflows/model-workflow.yml` (Actions -> model-workflow -> Run workflow) runs the
-workflow for the chosen models, posts each model and horizon to the site's `/models` page
-as `<model> (workflow, h=<h>)`, and attaches the MLflow store, plots and results to the run.
+workflow for the chosen models, posts the h=1 result of each model to the site's `/models`
+page as `<model> (workflow)`, and attaches the MLflow store, plots and results to the run.
 The scripts in `models/` and their forecast releases (`/mcp`) are not changed by this.
 
 Locally, `python -m workflow.run --post` does the same posting when `SITE_URL` and
