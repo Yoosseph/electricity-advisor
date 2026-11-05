@@ -18,7 +18,6 @@ mlruns/
 
 # Model workflow outputs (re-creatable with python -m workflow.run)
 chronos_impl/data/processed/model_input_*
-__pycache__/
 .wrangler/
 node_modules/
 .dev.vars
