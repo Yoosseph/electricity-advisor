@@ -1,7 +1,7 @@
 name: model-baseline
 
 # Run workflow (manual, task "evaluate"): scores the naive baseline (posted to /models) and releases a new forecast.
-# The Cloudflare Worker's cron starts it every 3 hours with task "forecast": only a new forecast, served by /mcp.
+# The Cloudflare Worker's cron starts it daily after tomorrow's prices with task "forecast": only a new forecast, served by /mcp.
 on:
   workflow_dispatch:
     inputs:
