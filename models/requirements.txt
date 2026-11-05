@@ -2,5 +2,3 @@ pandas>=2.0
 scikit-learn>=1.4
 requests>=2.31
 xgboost-cpu>=2.1
-chronos-forecasting>=2.1
-torch>=2.2

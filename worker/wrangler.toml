@@ -6,3 +6,10 @@ compatibility_date = "2025-10-01"
 binding = "DB"
 database_name = "electricity-advisor"
 database_id = "d82d81a0-bf10-4809-bd41-c7840e4f1b79"
+
+# Cloudflare starts the GitHub workflows on time (see SCHEDULE in src/index.js); GitHub's own schedule skips runs when busy.
+[triggers]
+crons = ["17 * * * *", "30 */3 * * *", "45 12 * * *"]
+
+[vars]
+GITHUB_REPO = "Yoosseph/electricity-advisor"

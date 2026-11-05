@@ -9,10 +9,18 @@
 //   POST /api/ingest                            upsert rows, needs "Authorization: Bearer <INGEST_TOKEN>"
 //   GET  /api/results, POST /api/results        model runs (POST needs the same token)
 //   POST /api/forecasts                         release a model's forecast (same token)
+//   GET  /api/accuracy?days=                     released forecasts vs confirmed prices, per model
 //   GET|POST|DELETE /api/keys?name=             list, create or revoke MCP API keys (same token)
 //   POST /mcp                                   MCP server for LLMs, needs "Authorization: Bearer <API key>" (see mcp.js)
 
 import { handleMcp, sha256 } from "./mcp.js";
+
+// Cloudflare cron (wrangler.toml) -> GitHub workflows to start, with their inputs. Times are UTC.
+const SCHEDULE = {
+  "17 * * * *": [["ingest.yml", {}]],                          // new data every hour
+  "30 */3 * * *": [["baseline.yml", { task: "forecast" }]],    // baseline forecast every 3 hours
+  "45 12 * * *": [["xgboost.yml", { task: "forecast" }], ["chronos.yml", { task: "forecast" }]],  // daily, after tomorrow's prices
+};
 
 const COLS = ["SEK_per_kWh", "Temperature", "Wind Speed", "Cloud Coverage", "Demand_MW", "Radiation", "Sunshine"];
 const ALL = ["time_utc", "Time", ...COLS];
@@ -28,6 +36,7 @@ export default {
       if (url.pathname === "/models") return new Response(MODELS_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/mcp") return handleMcp(req, env);
       if (url.pathname === "/api/forecasts" && req.method === "POST") return addForecast(req, env);
+      if (url.pathname === "/api/accuracy") return accuracy(url, env);
       if (url.pathname === "/api/keys") return keys(req, url, env);
       if (url.pathname === "/api/results") return req.method === "POST" ? addResult(req, env) : results(env);
       if (url.pathname === "/api/hourly") return hourly(url, env);
@@ -38,7 +47,22 @@ export default {
       return json({ error: String(e) }, 500);
     }
   },
+
+  scheduled(event, env, ctx) {
+    ctx.waitUntil(startWorkflows(SCHEDULE[event.cron] || [], env));
+  },
 };
+
+async function startWorkflows(list, env) {
+  for (const [file, inputs] of list) {
+    const r = await fetch(`https://api.github.com/repos/${env.GITHUB_REPO}/actions/workflows/${file}/dispatches`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${env.GITHUB_TOKEN}`, accept: "application/vnd.github+json", "user-agent": "electricity-advisor" },
+      body: JSON.stringify({ ref: "main", inputs }),
+    });
+    if (!r.ok) console.error(`could not start ${file}: ${r.status} ${await r.text()}`);
+  }
+}
 
 function json(data, status = 200) {
   return Response.json(data, { status, headers: { "access-control-allow-origin": "*" } });
@@ -98,7 +122,7 @@ async function addResult(req, env) {
   return json({ saved: run.model });
 }
 
-// Keep the newest forecast per model and hour; drop forecasts older than a week.
+// Keep the newest forecast per model and hour, for a year (used for live accuracy).
 async function addForecast(req, env) {
   if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
   const { model, version, forecast } = await req.json();
@@ -106,7 +130,7 @@ async function addForecast(req, env) {
       forecast.some((r) => !/^\d{4}-\d\d-\d\dT\d\d:00:00Z$/.test(r.time_utc) || typeof r.SEK_per_kWh !== "number"))
     return json({ error: "expected model and a forecast list of {time_utc, SEK_per_kWh}" }, 400);
   await env.DB.batch([
-    env.DB.prepare("DELETE FROM forecasts WHERE model = ?1 AND time_utc < ?2").bind(model, daysAgo(7)),
+    env.DB.prepare("DELETE FROM forecasts WHERE model = ?1 AND time_utc < ?2").bind(model, daysAgo(365)),
     env.DB.prepare(
       `INSERT INTO forecasts (model, time_utc, "SEK_per_kWh", version, created_at) ` +
         `SELECT ?1, json_extract(value, '$.time_utc'), json_extract(value, '$.SEK_per_kWh'), ?2, ?3 FROM json_each(?4) WHERE true ` +
@@ -114,6 +138,20 @@ async function addForecast(req, env) {
     ).bind(model, version || "", new Date().toISOString(), JSON.stringify(forecast)),
   ]);
   return json({ released: model, hours: forecast.length });
+}
+
+// Live accuracy: for each hour the stored forecast is the last one made before the real price was published,
+// so this measures the forecasts as they were actually served.
+async function accuracy(url, env) {
+  const days = Math.min(Math.max(parseInt(url.searchParams.get("days")) || 30, 1), 365);
+  const { results } = await env.DB.prepare(
+    `SELECT f.model, COUNT(*) AS hours, AVG(ABS(f."SEK_per_kWh" - h."SEK_per_kWh")) AS MAE,
+            AVG((f."SEK_per_kWh" - h."SEK_per_kWh") * (f."SEK_per_kWh" - h."SEK_per_kWh")) AS MSE,
+            AVG(f."SEK_per_kWh" - h."SEK_per_kWh") AS bias, MIN(f.time_utc) AS first, MAX(f.time_utc) AS last
+     FROM forecasts f JOIN hourly h ON h.time_utc = f.time_utc
+     WHERE h."SEK_per_kWh" IS NOT NULL AND f.time_utc >= ?1 GROUP BY f.model ORDER BY MAE`
+  ).bind(daysAgo(days)).all();
+  return json(results.map(({ MSE, ...r }) => ({ ...r, RMSE: Math.sqrt(MSE) })));
 }
 
 // MCP API keys. Only a SHA-256 hash is stored; the key itself is shown once when created.
@@ -487,7 +525,7 @@ all_data = pd.concat(load(f"{y}-01-01", f"{y + 1}-01-01") for y in range(2022, 2
     <table>
       <tr><th>Tool</th><th>Returns</th></tr>
       <tr><td><code>get_prices(date)</code></td><td>Confirmed hourly prices for a Swedish date (default today).</td></tr>
-      <tr><td><code>forecast_prices(hours, model)</code></td><td>Forecast for the hours after the last confirmed price (default 24 h, best released model). Refreshed every 3 hours.</td></tr>
+      <tr><td><code>forecast_prices(hours, model)</code></td><td>Forecast for the hours after the last confirmed price (default 24 h, released model with the best validation MAE). The baseline refreshes every 3 hours, XGBoost and Chronos daily.</td></tr>
     </table>
 <pre># Claude Code
 claude mcp add --transport http electricity-advisor {SITE}/mcp --header "Authorization: Bearer &lt;API key&gt;"</pre>
@@ -547,6 +585,11 @@ ${BASE_CSS}
   <p>Every run of a model workflow in GitHub Actions adds a row here. To rerun one, open the repo's Actions tab, pick the model's
      workflow and click Run workflow. Metrics are computed on the period in "Evaluated on". Lower MAE and RMSE and higher R² are better.</p>
   <div class="card overflow"><h2>Latest run per model</h2><table id="latest"></table></div>
+  <div class="card overflow range"><div class="bar"><h2 style="margin: 0">Live accuracy</h2>
+      <div><button data-days="7">7 days</button> <button data-days="30" class="on">30 days</button> <button data-days="365">1 year</button></div></div>
+    <p class="muted" style="margin: 0 0 8px">Released forecasts compared with the real prices once they are published. For each hour this is the
+       last forecast made before its price was known, i.e. exactly what /mcp served.</p>
+    <table id="live"><tr><td>Loading…</td></tr></table></div>
   <div class="card range">
     <div class="bar"><div id="models"></div><span class="muted">Click a run to open it. Tick two or more to compare.</span></div>
     <div class="overflow"><table id="runs"><tr><td>Loading…</td></tr></table></div>
@@ -638,6 +681,20 @@ $("runs").onclick = (e) => {
   render();
 };
 $("clear").onclick = () => { picked.clear(); render(); };
+
+async function loadLive(days) {
+  document.querySelectorAll("[data-days]").forEach((b) => b.classList.toggle("on", +b.dataset.days === days));
+  const rows = await (await fetch("/api/accuracy?days=" + days)).json();
+  const best = bestOf(rows.map((r) => ({ metrics: r })));
+  const cell = (r, m) => '<td class="' + (r[m] === best[m] ? "best" : "") + '">' + num(r[m]) + "</td>";
+  $("live").innerHTML = rows.length
+    ? "<tr><th>Model</th><th>Hours</th><th>MAE</th><th>RMSE</th><th>Bias</th><th>Period</th></tr>" + rows.map((r) =>
+        "<tr><td>" + esc(r.model) + "</td><td>" + r.hours + "</td>" + cell(r, "MAE") + cell(r, "RMSE") +
+        "<td>" + (r.bias >= 0 ? "+" : "") + num(r.bias) + "</td><td>" + when(r.first) + " → " + when(r.last) + "</td></tr>").join("")
+    : "<tr><td>No forecast hours with a known price yet. They appear once released forecasts have been followed by real prices.</td></tr>";
+}
+document.querySelectorAll("[data-days]").forEach((b) => b.onclick = () => loadLive(+b.dataset.days));
+loadLive(30);
 
 (async () => {
   runs = await (await fetch("/api/results")).json();

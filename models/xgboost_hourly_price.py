@@ -1,14 +1,19 @@
-"""XGBoost for hourly SE3 prices (from Deividas' Xgboost_hourly_price.py), scored on validation.
+"""XGBoost for hourly SE3 prices (from Deividas' Xgboost_hourly_price.py), in two variants.
 
-Uses the same API data and train/val/test split as baseline.py, so the results on /models compare directly.
-Trains RUNS seeds with early stopping on validation and keeps the one with the lowest validation RMSE.
+    XGBoost             Deividas' inputs (same-hour weather and demand, calendar) plus lagged prices.
+                        Weather of the same hour is not known in advance, so this one is evaluated only.
+    XGBoost forecaster  Only inputs known in advance: calendar and the price 1 day, 2 days and 1 week earlier.
+                        This one also forecasts the 24 hours after the last known price, served by /mcp.
 
-NOTE: the weather features are observations of the same hour, so this estimates the price from that hour's
-weather; it is not yet a forecast. It needs features known in advance before it can be released through /mcp.
+Both use the same API data and train/val/test split as baseline.py, so the results on /models compare directly.
+Each trains RUNS seeds with early stopping on validation and keeps the one with the lowest validation RMSE.
 
 Run from the project root:
-    python models/xgboost_hourly_price.py
+    python models/xgboost_hourly_price.py              # score both variants on validation
+    python models/xgboost_hourly_price.py --test       # score on the test period (use once, at the end)
+    python models/xgboost_hourly_price.py --forecast   # retrain the forecaster on all data and release a forecast
 """
+import sys
 import time
 
 import numpy as np
@@ -17,67 +22,105 @@ from sklearn.metrics import mean_absolute_error, root_mean_squared_error, r2_sco
 from xgboost import XGBRegressor
 
 from baseline import TEST_END, TEST_START, TZ, VAL_END, VAL_START, load
-from report import period, report
+from report import period, report, upload_forecast
 
 TARGET = "SEK_per_kWh"
 RAW_FEATURES = ["Temperature", "Wind Speed", "Cloud Coverage", "Demand_MW", "Radiation", "Sunshine"]
+VARIANTS = {"XGBoost": RAW_FEATURES, "XGBoost forecaster": []}
+FORECASTER = "XGBoost forecaster"
 PARAMS = dict(
     n_estimators=1000, learning_rate=0.035, max_depth=5, min_child_weight=5, subsample=0.85,
     colsample_bytree=0.85, reg_alpha=0.1, reg_lambda=3, early_stopping_rounds=50,
 )
 RUNS = 3
+LAGS = [24, 48, 168]  # hours back: same hour yesterday, two days ago and last week
 
 
-def features(data):
-    """Raw columns plus calendar features in Swedish time. XGBoost handles missing values itself."""
+def features(data, raw):
+    """The given raw columns, calendar features in Swedish time and lagged prices. XGBoost handles missing values."""
     t = data.index.tz_convert(TZ)
-    X = data[RAW_FEATURES].copy()
+    X = data[raw].copy()
     X["Hour"], X["DayOfWeek"], X["Month"] = t.hour, t.dayofweek, t.month
     X["IsWeekend"] = (t.dayofweek >= 5).astype(int)
     for name, value, cycle in [("Hour", t.hour, 24), ("Weekday", t.dayofweek, 7), ("YearDay", t.dayofyear - 1, 365.25)]:
         X[name + "Sin"] = np.sin(2 * np.pi * value / cycle)
         X[name + "Cos"] = np.cos(2 * np.pi * value / cycle)
+    for h in LAGS:
+        X[f"lag{h}"] = data[TARGET].shift(freq=f"{h}h").reindex(data.index)
     return X
 
 
-def main():
-    started = time.perf_counter()
-    data = load()
-    data = data[(data.index < pd.Timestamp.now("UTC")) & data[TARGET].notna()]  # the API also returns tomorrow
-    X, y = features(data), data[TARGET]
+def model(seed, **override):
+    return XGBRegressor(objective="reg:squarederror", eval_metric="rmse", tree_method="hist", n_jobs=4,
+                        random_state=seed, **{**PARAMS, **override})
 
+
+def fit(X, y):
+    """Train RUNS seeds on the train period with early stopping on validation; return the best (run, model)."""
     train_end = VAL_START - pd.Timedelta(hours=1)
-    X_train, y_train = X[:train_end], y[:train_end]
-    X_val, y_val = X[VAL_START:VAL_END], y[VAL_START:VAL_END]
-    test = y[TEST_START:TEST_END]  # use once, at the end
-    print(f"train {len(y_train)} hours, val {len(y_val)} hours, test {len(test)} hours")
-
     best = None
     for run in range(1, RUNS + 1):
-        model = XGBRegressor(objective="reg:squarederror", eval_metric="rmse", tree_method="hist", n_jobs=4,
-                             random_state=41 + run, **PARAMS)
-        model.fit(X_train, y_train, eval_set=[(X_val, y_val)], verbose=False)
-        rmse = root_mean_squared_error(y_val, model.predict(X_val))
-        print(f"run {run}: validation RMSE {rmse:.4f}, trees {model.best_iteration + 1}")
+        m = model(41 + run)
+        m.fit(X[:train_end], y[:train_end], eval_set=[(X[VAL_START:VAL_END], y[VAL_START:VAL_END])], verbose=False)
+        rmse = root_mean_squared_error(y[VAL_START:VAL_END], m.predict(X[VAL_START:VAL_END]))
+        print(f"  run {run}: validation RMSE {rmse:.4f}, trees {m.best_iteration + 1}")
         if best is None or rmse < best[0]:
-            best = (rmse, run, model)
-    _, run, model = best
+            best = (rmse, run, m)
+    return best[1], best[2]
 
-    pred = model.predict(X_val)
-    metrics = {"MAE": mean_absolute_error(y_val, pred), "RMSE": root_mean_squared_error(y_val, pred), "R2": r2_score(y_val, pred)}
-    print(f"Validation results (run {run})")
-    for name, value in metrics.items():
-        print(f"{name + ':':6}{value:.4f}")
+
+def known(data, raw):
+    """Features and target for the hours that already have a price."""
+    X = features(data, raw)  # before filtering, so the lags can look back across every hour
+    keep = (data.index < pd.Timestamp.now("UTC")) & data[TARGET].notna()  # the API also returns tomorrow
+    return X[keep], data.loc[keep, TARGET]
+
+
+def evaluate(name, raw, data, on):
+    started = time.perf_counter()
+    X, y = known(data, raw)
+    train, val, test = y[:VAL_START - pd.Timedelta(hours=1)], y[VAL_START:VAL_END], y[TEST_START:TEST_END]
+    print(f"{name}: train {len(train)} hours, val {len(val)} hours, test {len(test)} hours")
+    run, m = fit(X, y)
+
+    start, end = (TEST_START, TEST_END) if on == "test" else (VAL_START, VAL_END)
+    actual, pred = y[start:end], m.predict(X[start:end])
+    metrics = {"MAE": mean_absolute_error(actual, pred), "RMSE": root_mean_squared_error(actual, pred), "R2": r2_score(actual, pred)}
+    print(f"{'Test' if on == 'test' else 'Validation'} results (run {run})")
+    for metric, value in metrics.items():
+        print(f"{metric + ':':6}{value:.4f}")
 
     report(
-        model="XGBoost",
-        params={**PARAMS, "seed": 41 + run, "trees_used": model.best_iteration + 1, "runs": RUNS,
+        model=name,
+        params={**PARAMS, "seed": 41 + run, "trees_used": m.best_iteration + 1, "runs": RUNS,
                 "features": ", ".join(X.columns), "target": TARGET},
-        split={"train": period(y_train), "val": period(y_val), "test": period(test)},
-        evaluated_on="val",
+        split={"train": period(train), "val": period(val), "test": period(test)},
+        evaluated_on=on,
         metrics=metrics,
         seconds=time.perf_counter() - started,
     )
+
+
+def forecast(data):
+    """Pick the number of trees on validation, retrain on every known hour and predict the next 24 hours."""
+    last = data[TARGET].dropna().index[-1]  # includes tomorrow's published prices
+    future = pd.date_range(last + pd.Timedelta(hours=1), periods=24, freq="h")
+    frame = data.reindex(data.index.union(future))
+    X, y = known(frame, [])
+    run, m = fit(X, y)
+    final = model(41 + run, n_estimators=m.best_iteration + 1, early_stopping_rounds=None)
+    final.fit(X, y, verbose=False)
+    upload_forecast(FORECASTER, pd.Series(final.predict(features(frame, []).loc[future]), index=future))
+
+
+def main():
+    data = load()
+    if "--forecast" in sys.argv[1:]:
+        forecast(data)
+        return
+    on = "test" if "--test" in sys.argv[1:] else "val"
+    for name, raw in VARIANTS.items():
+        evaluate(name, raw, data, on)
 
 
 if __name__ == "__main__":
