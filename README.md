@@ -338,3 +338,7 @@ In GitHub, add the repository secrets `ENTSOE_API_KEY`, `SITE_URL` (the URL from
 Local run without the site: `pip install -r pipeline/requirements.txt` and `python -m pipeline.build --start 2026-10-01 --csv data.csv` (needs `ENTSOE_API_KEY`).
 
 Training data: `pd.read_csv("<SITE_URL>/api/hourly?from=2022-11-01&format=csv")`.
+
+### Model results
+
+Each model has its own workflow in `.github/workflows/` (for now `baseline.yml`). Run it from the Actions tab with Run workflow, or Re-run on a finished run. It evaluates the model on the API data and posts the parameters, split, runtime and MAE/RMSE/R² to `/models` on the site through `models/report.py`. After pulling this, run `npx wrangler d1 execute electricity-advisor --remote --file schema.sql` in `worker/` once to create the `model_runs` table.

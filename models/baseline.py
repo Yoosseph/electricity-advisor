@@ -3,8 +3,12 @@
 Run from the project root:
     python models/baseline.py
 """
+import time
+
 import pandas as pd
 from sklearn.metrics import mean_absolute_error, root_mean_squared_error, r2_score
+
+from report import period, report
 
 URL = "https://electricity-advisor.electricityadvisor.workers.dev/api/hourly"
 HEADERS = {"User-Agent": "electricity-advisor-course-project/0.1"}  # the API rejects Python's default
@@ -18,6 +22,7 @@ TEST_END = pd.Timestamp("2026-06-28 11:00", tz=TZ)
 
 
 def main():
+    started = time.perf_counter()
     # from is in UTC, and the first Swedish hour is 2022-10-31 23:00 UTC
     data = pd.read_csv(
         f"{URL}?format=csv&from=2022-10-31",
@@ -34,10 +39,19 @@ def main():
 
     pred = price.shift(freq="24h").reindex(val.index)
 
+    metrics = {"MAE": mean_absolute_error(val, pred), "RMSE": root_mean_squared_error(val, pred), "R2": r2_score(val, pred)}
     print('Validation results')
-    print(f"MAE:  {mean_absolute_error(val, pred):.4f}")
-    print(f"RMSE: {root_mean_squared_error(val, pred):.4f}")
-    print(f"R2:   {r2_score(val, pred):.4f}")
+    for name, value in metrics.items():
+        print(f"{name + ':':6}{value:.4f}")
+
+    report(
+        model="Naive baseline",
+        params={"method": "same hour yesterday", "lag_hours": 24, "target": "SEK_per_kWh"},
+        split={"train": period(train), "val": period(val), "test": period(test)},
+        evaluated_on="val",
+        metrics=metrics,
+        seconds=time.perf_counter() - started,
+    )
 
 
 if __name__ == "__main__":
