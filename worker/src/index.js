@@ -248,7 +248,7 @@ ${BASE_CSS}
   <div class="head"><h1>SE3 electricity data</h1>
     <nav><a class="btn" href="/data">CSV data</a> <a class="btn" href="/docs">API docs</a> <a class="btn" href="/models">Model results</a></nav></div>
   <p>Hourly spot price (elprisetjustnu.se), load forecast (ENTSO-E) and weather (SMHI). Updated every hour.
-     API: <a href="/api/hourly?format=csv">/api/hourly</a> · <a href="/api/latest">/api/latest</a></p>
+     API: <a href="/api/hourly?format=csv">/api/hourly</a> · <a href="/api/latest">/api/latest</a> · MCP for LLMs: <a href="/docs#mcp">/mcp</a></p>
   <div class="info" tabindex="0">Current sources <b>?</b>
     <div class="tip">
       <p><strong>Price – elprisetjustnu.se</strong><br>SE3 spot price in SEK/kWh, excl. VAT and fees, from the Nord Pool day-ahead auction.
@@ -520,7 +520,7 @@ daily    = load("2022-11-01", daily=True)                            # one row p
 all_data = pd.concat(load(f"{y}-01-01", f"{y + 1}-01-01") for y in range(2022, 2027))</pre>
   </div>
 
-  <div class="card"><h2>MCP server for LLMs</h2>
+  <div class="card" id="mcp"><h2>MCP server for LLMs</h2>
     <p style="margin: 0 0 8px">An LLM can call this data as tools through MCP (Streamable HTTP) at <code>{SITE}/mcp</code>. It needs an API key; ask the project owner for one.</p>
     <table>
       <tr><th>Tool</th><th>Returns</th></tr>
