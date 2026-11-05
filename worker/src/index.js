@@ -20,9 +20,9 @@ import { TOOLS, callTool, handleMcp, sha256 } from "./mcp.js";
 
 // Cloudflare cron (wrangler.toml) -> GitHub workflows to start, with their inputs. Times are UTC.
 const SCHEDULE = {
-  "17 * * * *": [["ingest.yml", {}]],                          // new data every hour
-  "30 */3 * * *": [["baseline.yml", { task: "forecast" }]],    // baseline forecast every 3 hours
-  "45 13 * * *": [["xgboost.yml", { task: "forecast" }], ["chronos.yml", { task: "forecast" }]],  // daily, after tomorrow's prices
+  "17 * * * *": [["ingest.yml", {}]],  // new data every hour
+  "45 13 * * *": [["baseline.yml", { task: "forecast" }], ["xgboost.yml", { task: "forecast" }],
+                  ["chronos.yml", { task: "forecast" }]],  // daily, after tomorrow's prices
 };
 
 const COLS = ["SEK_per_kWh", "Temperature", "Wind Speed", "Cloud Coverage", "Demand_MW", "Radiation", "Sunshine"];
@@ -616,7 +616,7 @@ all_data = pd.concat(load(f"{y}-01-01", f"{y + 1}-01-01") for y in range(2022, 2
     <table>
       <tr><th>Tool</th><th>Returns</th></tr>
       <tr><td><code>get_prices(date)</code></td><td>Confirmed hourly prices for a Swedish date (default today).</td></tr>
-      <tr><td><code>forecast_prices(hours, model)</code></td><td>Forecast for the hours after the last confirmed price (default 24 h, released model with the best validation MAE). The baseline refreshes every 3 hours, XGBoost and Chronos daily.</td></tr>
+      <tr><td><code>forecast_prices(hours, model)</code></td><td>Forecast for the hours after the last confirmed price (default 24 h, released model with the best validation MAE). All models refresh daily, after tomorrow's prices are published.</td></tr>
     </table>
 <pre># Claude Code
 claude mcp add --transport http electricity-advisor {SITE}/mcp --header "Authorization: Bearer &lt;API key&gt;"</pre>

@@ -337,7 +337,7 @@ npx wrangler deploy                                 # prints the site URL
 
 In GitHub, add the repository secrets `ENTSOE_API_KEY`, `SITE_URL` (the URL from deploy) and `INGEST_TOKEN` (same value as above). Then run the `ingest` workflow manually with start `2022-11-01` once to backfill. After that it runs every hour.
 
-GitHub's own schedule skips runs when GitHub is busy, so the Worker's Cron Triggers (`worker/wrangler.toml`, `SCHEDULE` in `worker/src/index.js`) start the workflows instead: `ingest` every hour, the baseline forecast every 3 hours, and the XGBoost and Chronos forecasts daily after tomorrow's prices are published. `GITHUB_TOKEN` is a fine-grained GitHub token for this repository only, with the permission Actions: Read and write.
+GitHub's own schedule skips runs when GitHub is busy, so the Worker's Cron Triggers (`worker/wrangler.toml`, `SCHEDULE` in `worker/src/index.js`) start the workflows instead: `ingest` every hour, and the baseline, XGBoost and Chronos forecasts daily after tomorrow's prices are published. `GITHUB_TOKEN` is a fine-grained GitHub token for this repository only, with the permission Actions: Read and write.
 
 Local run without the site: `pip install -r pipeline/requirements.txt` and `python -m pipeline.build --start 2026-10-01 --csv data.csv` (needs `ENTSOE_API_KEY`).
 
@@ -347,7 +347,7 @@ Training data: `pd.read_csv("<SITE_URL>/api/hourly?from=2022-11-01&format=csv")`
 
 | Workflow | Script | Model | Forecast |
 |---|---|---|---|
-| `model-baseline` | `models/baseline.py` | price at the same hour 24 h earlier | every 3 hours |
+| `model-baseline` | `models/baseline.py` | price at the same hour 24 h earlier | daily |
 | `model-xgboost` | `models/xgboost_hourly_price.py` | `XGBoost`: weather, demand, calendar and lagged prices (evaluation only, same-hour weather is not known in advance); `XGBoost forecaster`: calendar and lagged prices only | daily, retrained on all data |
 | `model-chronos` | `models/chronos2.py` | Chronos-2 (Zakariya), pretrained, zero-shot on the price history | daily |
 
