@@ -93,41 +93,74 @@ async function hourly(url, env) {
   });
 }
 
-// Chat on /chat: an NVIDIA Nemotron model (NVIDIA_MODEL in wrangler.toml, key in the NVIDIA_API_KEY secret)
-// answers with the same tools as /mcp.
+// Chat on /chat: an NVIDIA Nemotron model (NVIDIA_MODEL in wrangler.toml, key in the NVIDIA_API_KEY secret) answers
+// with the same tools as /mcp. The answer is streamed as lines of JSON while it is made:
+// {"think"} reasoning, {"tool", "args"} a tool call, {"text"} part of the answer, {"error"}.
 async function chat(req, env) {
-  if (!env.NVIDIA_API_KEY) return Response.json({ reply: "The assistant is not connected yet." });
-  const now = new Date().toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" }).slice(0, 16);
   const { messages } = await req.json();
+  const { readable, writable } = new TransformStream();
+  const writer = writable.getWriter(), encoder = new TextEncoder();
+  const send = (event) => writer.write(encoder.encode(JSON.stringify(event) + "\n")).catch(() => {});
+  respond(env, messages, send).catch((e) => send({ error: e.message })).finally(() => writer.close().catch(() => {}));
+  return new Response(readable, { headers: { "content-type": "application/x-ndjson" } });
+}
+
+async function respond(env, messages, send) {
+  if (!env.NVIDIA_API_KEY) return send({ text: "The assistant is not connected yet." });
+  const now = new Date().toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" }).slice(0, 16);
   const history = [
     { role: "system", content: `You answer questions about electricity prices in the SE3 bidding zone of Sweden. Use the tools for prices
 and forecasts instead of guessing, and say when a number is a forecast. Confirmed prices for the next day are published around 13:00;
-forecasts cover the hours after the last confirmed price. Round prices to two decimals. Answer briefly. Now it is ${now} Swedish time.` },
+forecasts cover the hours after the last confirmed price. Round prices to two decimals. Never use emojis. Answer briefly. Now it is ${now} Swedish time.` },
     ...messages.slice(-20).map(({ role, content }) => ({ role: role === "user" ? "user" : "assistant", content: String(content) })),
   ];
-  const thinking = [];  // the model's reasoning and tool calls, shown under "Thinking" on /chat
   const tools = TOOLS.map(({ name, description, inputSchema }) => ({ type: "function", function: { name, description, parameters: inputSchema } }));
   for (let step = 0; step < 5; step++) {
     const r = await fetch("https://integrate.api.nvidia.com/v1/chat/completions", {
       method: "POST",
       headers: { authorization: `Bearer ${env.NVIDIA_API_KEY}`, "content-type": "application/json" },
-      body: JSON.stringify({ model: env.NVIDIA_MODEL, messages: history, tools, max_tokens: 2048 }),
+      body: JSON.stringify({ model: env.NVIDIA_MODEL, messages: history, tools, max_tokens: 2048, stream: true }),
     });
-    if (!r.ok) return Response.json({ reply: `The model could not answer (${r.status}): ${(await r.text()).slice(0, 300)}` });
-    const answer = (await r.json()).choices[0].message;
-    const reasoning = answer.reasoning_content || answer.reasoning;
-    if (reasoning) thinking.push(reasoning.trim());
-    if (!answer.tool_calls?.length) return Response.json({ reply: answer.content || "(no answer)", thinking });
-    history.push({ role: "assistant", content: answer.content || "", tool_calls: answer.tool_calls });
-    for (const call of answer.tool_calls) {
-      thinking.push(`Calling ${call.function.name}(${call.function.arguments || ""})`);
+    if (!r.ok) return send({ error: `The model could not answer (${r.status}): ${(await r.text()).slice(0, 300)}` });
+    const { content, calls } = await readModelStream(r.body, send);
+    if (!calls.length) return;
+    history.push({ role: "assistant", content, tool_calls: calls });
+    for (const call of calls) {
+      send({ tool: call.function.name, args: call.function.arguments });
       let result;
       try { result = await callTool(env, call.function.name, JSON.parse(call.function.arguments || "{}")); }
       catch (e) { result = { error: e.message }; }
       history.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(result) });
     }
   }
-  return Response.json({ reply: "The model used too many steps. Try a simpler question." });
+  send({ error: "The model used too many steps. Try a simpler question." });
+}
+
+// Reads the model's streamed reply (server-sent events) and passes reasoning and text on as they arrive.
+async function readModelStream(body, send) {
+  const reader = body.pipeThrough(new TextDecoderStream()).getReader();
+  const calls = [];
+  let content = "", buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    const lines = (buffer + value).split("\n");
+    buffer = lines.pop();
+    for (const line of lines.map((l) => l.trim())) {
+      if (!line.startsWith("data: ") || line === "data: [DONE]") continue;
+      const delta = JSON.parse(line.slice(6)).choices?.[0]?.delta || {};
+      const think = delta.reasoning_content || delta.reasoning;
+      if (think) send({ think });
+      if (delta.content) { content += delta.content; send({ text: delta.content }); }
+      for (const part of delta.tool_calls || []) {
+        const call = (calls[part.index ?? 0] ||= { id: "", type: "function", function: { name: "", arguments: "" } });
+        if (part.id) call.id = part.id;
+        if (part.function?.name) call.function.name += part.function.name;
+        if (part.function?.arguments) call.function.arguments += part.function.arguments;
+      }
+    }
+  }
+  return { content, calls: calls.filter(Boolean) };
 }
 
 async function latest(env) {
@@ -753,112 +786,125 @@ const CHAT_PAGE = `<!doctype html>
 <title>Electricity Advisor</title>
 <style>
 ${BASE_CSS}
+  :root { --brand: #6366f1; --amber: #f59e0b; --green: #10b981; --violet: #8b5cf6; --cyan: #06b6d4; }
   body { display: flex; flex-direction: column; height: 100dvh; }
   .wrap { width: 100%; max-width: 760px; margin: 0 auto; padding: 0 16px; box-sizing: border-box; }
-  header { border-bottom: 1px solid var(--line); background: var(--card); }
+  header { border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--card) 70%, transparent); backdrop-filter: blur(10px); }
   header .wrap { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 56px; }
   header a, header button, .brand { white-space: nowrap; }
   header a { font-size: 14px; text-decoration: none; }
-  .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; }
-  .brand small { display: block; color: var(--muted); font-weight: 400; font-size: 12px; line-height: 1.2; }
-  .logo { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 50%;
-    background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); }
-  .ghost { border: 1px solid var(--line); background: none; color: var(--text); border-radius: 8px; padding: 6px 12px; font: inherit; font-size: 14px; cursor: pointer; }
-  .ghost:hover { border-color: var(--accent); color: var(--accent); }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; }
+  .logo { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 10px; background: var(--brand); color: #fde68a;
+    box-shadow: 0 4px 14px rgba(99,102,241,.35); }
+  .ghost { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 8px; padding: 6px 12px; font: inherit; font-size: 14px;
+    cursor: pointer; transition: border-color .15s, color .15s; }
+  .ghost:hover { border-color: var(--violet); color: var(--violet); }
   #log { flex: 1; overflow-y: auto; }
-  #thread { display: flex; flex-direction: column; gap: 20px; padding-top: 24px; padding-bottom: 24px; }
-  .user { align-self: flex-end; max-width: 80%; padding: 10px 14px; border-radius: 18px 18px 4px 18px; background: var(--accent); color: var(--card); white-space: pre-wrap; }
+  #thread { display: flex; flex-direction: column; gap: 22px; padding-top: 24px; padding-bottom: 24px; }
+  .user, .bot { animation: rise .25s ease-out; }
+  .user { align-self: flex-end; max-width: 80%; padding: 10px 16px; border-radius: 18px 18px 4px 18px; background: var(--brand); color: #fff;
+    white-space: pre-wrap; box-shadow: 0 4px 14px rgba(99,102,241,.25); }
   .bot { display: flex; gap: 12px; align-items: flex-start; }
-  .bot .body { flex: 1; min-width: 0; padding-top: 5px; }
-  .body p, .body ul, .body ol, .body table, .body pre { margin: 0 0 10px; color: var(--text); }
-  .body > :last-child { margin-bottom: 0; }
-  .body li { margin-bottom: 2px; }
-  .body table { border-collapse: collapse; font-size: 14px; display: block; overflow-x: auto; }
-  .body th, .body td { border-bottom: 1px solid var(--line); padding: 4px 12px 4px 0; text-align: left; }
-  .body code { font: 13px ui-monospace, Consolas, monospace; background: var(--card); padding: 1px 4px; border-radius: 4px; }
-  details { margin-bottom: 10px; font-size: 13px; color: var(--muted); }
-  summary { cursor: pointer; width: fit-content; }
-  details div { white-space: pre-wrap; margin-top: 6px; padding-left: 12px; border-left: 2px solid var(--line); }
-  .dots span { display: inline-block; width: 7px; height: 7px; margin-right: 4px; border-radius: 50%; background: var(--muted); animation: blink 1.2s infinite; }
-  .dots span:nth-child(2) { animation-delay: .2s; } .dots span:nth-child(3) { animation-delay: .4s; }
-  @keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
-  #welcome { text-align: center; padding: 8vh 0 24px; }
-  #welcome .logo { width: 56px; height: 56px; margin: 0 auto 16px; }
-  #welcome .logo svg { width: 28px; height: 28px; }
-  #welcome h1 { font-size: 24px; margin-bottom: 6px; }
-  .chips { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 24px; text-align: left; }
-  .chips button { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 12px; padding: 12px 14px; font: inherit; font-size: 14px; cursor: pointer; text-align: left; }
-  .chips button:hover { border-color: var(--accent); }
-  .chips small { display: block; color: var(--muted); font-size: 12px; }
-  footer { padding-bottom: 12px; }
-  form { display: flex; align-items: flex-end; gap: 8px; padding: 8px 8px 8px 16px; border: 1px solid var(--line); border-radius: 16px; background: var(--card); }
-  form:focus-within { border-color: var(--accent); }
+  .bot .body { flex: 1; min-width: 0; padding-top: 4px; }
+  .answer p, .answer ul, .answer ol, .answer table, .answer pre { margin: 0 0 10px; color: var(--text); }
+  .answer > :last-child { margin-bottom: 0; }
+  .answer strong { color: var(--violet); }
+  .answer li { margin-bottom: 2px; }
+  .answer table { border-collapse: collapse; font-size: 14px; display: block; overflow-x: auto; }
+  .answer th { text-align: left; padding: 6px 14px 6px 0; border-bottom: 2px solid var(--violet); }
+  .answer td { padding: 5px 14px 5px 0; border-bottom: 1px solid var(--line); }
+  .answer code { font: 13px ui-monospace, Consolas, monospace; background: var(--card); padding: 1px 4px; border-radius: 4px; }
+  .answer.error { color: #ef4444; }
+  details { margin-bottom: 8px; font-size: 13px; color: var(--muted); }
+  summary { cursor: pointer; width: fit-content; list-style: none; }
+  summary::before { content: "▸ "; } details[open] summary::before { content: "▾ "; }
+  details.live summary { color: var(--violet); animation: pulse 1.2s infinite; }
+  details div { white-space: pre-wrap; margin-top: 6px; padding-left: 12px; border-left: 2px solid var(--violet); max-height: 240px; overflow-y: auto; }
+  .steps { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .step { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    color: var(--c); background: color-mix(in srgb, var(--c) 14%, transparent); animation: rise .2s ease-out; }
+  .dots span { display: inline-block; width: 8px; height: 8px; margin-right: 4px; border-radius: 50%; background: var(--brand); animation: blink 1s infinite; }
+  .dots span:nth-child(2) { animation-delay: .15s; } .dots span:nth-child(3) { animation-delay: .3s; }
+  #welcome { text-align: center; padding: 6vh 0 16px; }
+  #welcome h1 { font-size: 28px; margin-bottom: 6px; }
+  #welcome h1 span { color: var(--brand); }
+  .chips { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 22px; text-align: left; }
+  .chips button { display: flex; align-items: center; gap: 12px; border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 14px;
+    padding: 12px 14px; font: inherit; font-size: 14px; text-align: left; cursor: pointer; transition: transform .15s, border-color .15s, box-shadow .15s; }
+  .chips button:hover { transform: translateY(-2px); border-color: var(--c); box-shadow: 0 6px 18px color-mix(in srgb, var(--c) 25%, transparent); }
+  .chips b { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 10px; color: var(--c);
+    background: color-mix(in srgb, var(--c) 15%, transparent); }
+  .prices { margin-top: 18px; padding: 14px 16px 10px; text-align: left; }
+  .prices h2 { display: flex; justify-content: space-between; font-size: 14px; }
+  .prices h2 span { color: var(--muted); font-weight: 400; }
+  .bars { display: flex; align-items: flex-end; gap: 2px; height: 70px; }
+  .bars i { flex: 1; min-height: 4px; border-radius: 3px 3px 0 0; background: var(--c); opacity: .85; cursor: pointer; transition: opacity .1s, transform .1s; transform-origin: bottom; }
+  .bars i:hover { opacity: 1; transform: scaleY(1.06); }
+  .bars i.cur { outline: 2px solid var(--text); outline-offset: 1px; opacity: 1; }
+  .bars i.day { margin-left: 6px; }
+  .axis { display: flex; justify-content: space-between; margin-top: 6px; font-size: 11px; color: var(--muted); }
+  footer { padding-bottom: 14px; }
+  form { display: flex; align-items: flex-end; gap: 8px; padding: 8px 8px 8px 16px; border: 1px solid var(--line); border-radius: 18px; background: var(--card);
+    transition: border-color .15s, box-shadow .15s; }
+  form:focus-within { border-color: var(--violet); box-shadow: 0 0 0 4px color-mix(in srgb, var(--violet) 18%, transparent); }
   textarea { flex: 1; resize: none; border: 0; outline: 0; background: none; color: var(--text); font: inherit; padding: 6px 0; max-height: 160px; box-sizing: border-box; }
-  #send { display: grid; place-items: center; width: 36px; height: 36px; flex: none; border: 0; border-radius: 50%; background: var(--accent); color: var(--card); cursor: pointer; }
-  #send:disabled { opacity: .4; cursor: default; }
-  .note { margin: 8px 0 0; text-align: center; font-size: 12px; }
-  @media (max-width: 560px) { .chips { grid-template-columns: 1fr; } .brand small, header .logo { display: none; } }
+  #send { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border: 0; border-radius: 12px; background: var(--brand); color: #fff;
+    cursor: pointer; transition: transform .1s, opacity .15s; }
+  #send:hover:not(:disabled) { transform: scale(1.06); }
+  #send:disabled { opacity: .35; cursor: default; }
+  @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
+  @keyframes blink { 0%, 80%, 100% { opacity: .25; transform: scale(.8); } 40% { opacity: 1; transform: scale(1); } }
+  @keyframes pulse { 50% { opacity: .35; } }
+  @media (max-width: 560px) { .chips { grid-template-columns: 1fr; } .brand { display: none; } #welcome h1 { font-size: 23px; } }
 </style>
 </head>
 <body>
 <header><div class="wrap">
   <a href="/">← Dashboard</a>
-  <div class="brand"><span class="logo">{BOLT}</span><div>Electricity Advisor<small>SE3 prices and forecasts</small></div></div>
+  <div class="brand"><span class="logo">{BOLT}</span>Electricity Advisor</div>
   <button class="ghost" id="new">New chat</button>
 </div></header>
 <div id="log"><div class="wrap" id="thread">
   <div id="welcome">
-    <div class="logo">{BOLT}</div>
-    <h1>How can I help with your electricity?</h1>
-    <p>Ask about today's prices, tomorrow's prices or the forecast, and when it is cheapest to use electricity.</p>
+    <h1>Save on your <span>electricity</span></h1>
+    <p>Ask about prices, the forecast and the cheapest time to use electricity.</p>
     <div class="chips">
-      <button>When is electricity cheapest tomorrow?<small>Uses published prices</small></button>
-      <button>What does electricity cost right now?<small>Today's hourly price</small></button>
-      <button>What is the price forecast for the next 24 hours?<small>Model estimate</small></button>
-      <button>When should I charge my car tonight?<small>Cheapest hours</small></button>
+      <button style="--c: var(--green)"><b>{MOON}</b>When is electricity cheapest tomorrow?</button>
+      <button style="--c: var(--amber)"><b>{BOLT}</b>What does electricity cost right now?</button>
+      <button style="--c: var(--violet)"><b>{CHART}</b>What is the price forecast for the next 24 hours?</button>
+      <button style="--c: var(--cyan)"><b>{PLUG}</b>When should I charge my car tonight?</button>
     </div>
+    <div class="card prices" id="prices" hidden><h2>Prices today and tomorrow <span id="hover">Click an hour to ask about it</span></h2>
+      <div class="bars" id="bars"></div><div class="axis" id="axis"></div></div>
   </div>
 </div></div>
 <footer><div class="wrap">
   <form id="form"><textarea id="text" rows="1" placeholder="Ask about electricity prices…"></textarea>
     <button id="send" aria-label="Send" disabled><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></form>
-  <p class="note">Spot prices for SE3, excluding VAT and fees. Forecasts are model estimates.</p>
 </div></footer>
 <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
 <script>
-const thread = document.getElementById("thread"), log = document.getElementById("log"), welcome = document.getElementById("welcome");
-const text = document.getElementById("text"), send = document.getElementById("send"), form = document.getElementById("form");
+const $ = (id) => document.getElementById(id);
+const thread = $("thread"), log = $("log"), welcome = $("welcome"), text = $("text"), send = $("send"), form = $("form");
 const BOLT = document.querySelector(".logo").innerHTML;
+const TZ = "Europe/Stockholm";
 let messages = [], busy = false;
 
 const scroll = () => { log.scrollTop = log.scrollHeight; };
 const grow = () => { text.style.height = "auto"; text.style.height = text.scrollHeight + "px"; send.disabled = busy || !text.value.trim(); };
+// Green for cheap hours, through amber to red for expensive ones (n from 0 to 1).
+const heat = (n) => "hsl(" + Math.round(140 * (1 - n)) + ", 70%, 48%)";
+const STEP = {
+  get_prices: (a) => ["Checked prices" + (a.date ? " for " + a.date : ""), "var(--green)"],
+  forecast_prices: (a) => ["Loaded the forecast" + (a.model ? " (" + a.model + ")" : ""), "var(--violet)"],
+};
 
-function addUser(content) {
-  const div = document.createElement("div");
-  div.className = "user";
-  div.textContent = content;
-  thread.append(div);
-}
-
-function addBot() {
-  const div = document.createElement("div");
-  div.className = "bot";
-  div.innerHTML = '<span class="logo">' + BOLT + '</span><div class="body"><span class="dots"><span></span><span></span><span></span></span></div>';
-  thread.append(div);
-  return div.lastChild;
-}
-
-// The answer as Markdown, with the model's thinking folded away above it.
-function show(body, reply, thinking) {
-  body.innerHTML = DOMPurify.sanitize(marked.parse(reply));
-  if (thinking && thinking.length) {
-    const details = document.createElement("details");
-    details.innerHTML = "<summary>Thinking</summary><div></div>";
-    details.lastChild.textContent = thinking.join("\\n\\n");
-    body.prepend(details);
-  }
+function el(tag, cls, html) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (html) e.innerHTML = html;
+  return e;
 }
 
 async function ask(content) {
@@ -868,33 +914,96 @@ async function ask(content) {
   text.value = "";
   grow();
   messages.push({ role: "user", content });
-  addUser(content);
-  const body = addBot();
+  const user = el("div", "user");
+  user.textContent = content;
+  const bot = el("div", "bot", '<span class="logo">' + BOLT + '</span><div class="body"><details hidden><summary>Thinking</summary><div></div></details>' +
+    '<div class="steps"></div><div class="answer"><span class="dots"><span></span><span></span><span></span></span></div></div>');
+  thread.append(user, bot);
   scroll();
+  const details = bot.querySelector("details"), thought = details.lastChild, steps = bot.querySelector(".steps"), answer = bot.querySelector(".answer");
+  const started = Date.now();
+  let reply = "";
+  const handle = (e) => {
+    if (e.think) { details.hidden = false; details.classList.add("live"); thought.textContent += e.think; thought.scrollTop = thought.scrollHeight; }
+    if (e.tool) {
+      let args = {};
+      try { args = JSON.parse(e.args || "{}"); } catch {}
+      const [label, color] = (STEP[e.tool] || (() => ["Used " + e.tool, "var(--cyan)"]))(args);
+      const step = el("span", "step", BOLT.replace(/width="18" height="18"/, 'width="12" height="12"'));
+      step.style.setProperty("--c", color);
+      step.append(label);
+      steps.append(step);
+    }
+    if (e.text) {
+      if (!reply) { details.classList.remove("live"); details.firstChild.textContent = "Thought for " + Math.max(1, Math.round((Date.now() - started) / 1000)) + " s"; }
+      reply += e.text;
+      answer.innerHTML = DOMPurify.sanitize(marked.parse(reply));
+    }
+    if (e.error) { answer.classList.add("error"); answer.textContent = e.error; }
+    scroll();
+  };
   try {
     const r = await fetch("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ messages }) });
-    const { reply, thinking } = await r.json();
-    messages.push({ role: "assistant", content: reply });
-    show(body, reply, thinking);
-  } catch { body.textContent = "Could not reach the server. Please try again."; }
+    const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const lines = (buffer + value).split("\\n");
+      buffer = lines.pop();
+      lines.filter(Boolean).forEach((line) => handle(JSON.parse(line)));
+    }
+  } catch { handle({ error: "Could not reach the server. Please try again." }); }
+  details.classList.remove("live");
+  if (!reply && !answer.classList.contains("error")) answer.textContent = "(no answer)";
+  messages.push({ role: "assistant", content: reply });
   busy = false;
   grow();
-  scroll();
   text.focus();
+}
+
+// Today's and tomorrow's prices as coloured bars.
+async function loadPrices() {
+  const from = new Date(Date.now() - 26 * 36e5).toISOString().slice(0, 13) + ":00:00Z";
+  const today = new Date().toLocaleDateString("sv-SE", { timeZone: TZ });
+  const hour = new Date().toISOString().slice(0, 13);
+  const rows = (await (await fetch("/api/hourly?from=" + from)).json())
+    .filter((r) => r.SEK_per_kWh != null && r.Time.slice(0, 10) >= today);
+  if (!rows.length) return;
+  const prices = rows.map((r) => r.SEK_per_kWh), lo = Math.min(...prices), hi = Math.max(...prices);
+  const n = (p) => (hi > lo ? (p - lo) / (hi - lo) : 0.5);
+  const bars = $("bars"), hover = $("hover"), hint = hover.textContent;
+  rows.forEach((r, i) => {
+    const bar = el("i", (r.time_utc.startsWith(hour) ? "cur " : "") + (i && r.Time.slice(0, 10) !== rows[i - 1].Time.slice(0, 10) ? "day" : ""));
+    const day = r.Time.slice(0, 10) === today ? "today" : "tomorrow", at = r.Time.slice(11, 16);
+    bar.style.height = 8 + 92 * n(r.SEK_per_kWh) + "%";
+    bar.style.setProperty("--c", heat(n(r.SEK_per_kWh)));
+    bar.onmouseenter = () => { hover.textContent = day + " " + at + " · " + r.SEK_per_kWh.toFixed(2) + " SEK/kWh"; };
+    bar.onmouseleave = () => { hover.textContent = hint; };
+    bar.onclick = () => ask("Is " + at + " " + day + " a good time to use electricity?");
+    bars.append(bar);
+  });
+  $("axis").innerHTML = "<span>Today 00:00</span>" + (rows.at(-1).Time.slice(0, 10) > today ? "<span>Tomorrow 00:00</span>" : "") + "<span>" + rows.at(-1).Time.slice(11, 16) + "</span>";
+  $("prices").hidden = false;
 }
 
 form.onsubmit = (e) => { e.preventDefault(); ask(text.value.trim()); };
 text.oninput = grow;
 text.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); } };
-document.querySelectorAll(".chips button").forEach((b) => b.onclick = () => ask(b.firstChild.textContent));
-document.getElementById("new").onclick = () => {
+document.querySelectorAll(".chips button").forEach((b) => b.onclick = () => ask(b.lastChild.textContent));
+$("new").onclick = () => {
   if (busy) return;
   messages = [];
-  thread.querySelectorAll(".user, .bot").forEach((el) => el.remove());
+  thread.querySelectorAll(".user, .bot").forEach((e) => e.remove());
   welcome.hidden = false;
   text.focus();
 };
+loadPrices().catch(() => {});
 text.focus();
 </script>
 </body>
-</html>`.replaceAll("{BOLT}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>');
+</html>`
+  .replaceAll("{BOLT}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>')
+  .replaceAll("{MOON}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>')
+  .replaceAll("{CHART}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"/></svg>')
+  .replaceAll("{PLUG}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0zM12 18v4"/></svg>');
