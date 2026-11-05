@@ -35,9 +35,9 @@ jobs:
           path: ~/.cache/huggingface
           key: chronos-2
       - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
-      - run: pip install -r models/requirements.txt chronos-forecasting
+      - run: pip install -r models/requirements.txt "chronos-forecasting>=2.1"
       - name: Evaluate
         if: inputs.task != 'forecast'
-        run: python models/chronos2_price.py ${{ inputs.split == 'test' && '--test' || '' }}
+        run: python models/chronos2.py ${{ inputs.split == 'test' && '--test' || '' }}
       - name: Forecast
-        run: python models/chronos2_price.py --forecast
+        run: python models/chronos2.py --forecast

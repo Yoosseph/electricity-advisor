@@ -348,7 +348,7 @@ Training data: `pd.read_csv("<SITE_URL>/api/hourly?from=2022-11-01&format=csv")`
 |---|---|---|---|
 | `model-baseline` | `models/baseline.py` | price at the same hour 24 h earlier | every 3 hours |
 | `model-xgboost` | `models/xgboost_hourly_price.py` | `XGBoost`: weather, demand, calendar and lagged prices (evaluation only, same-hour weather is not known in advance); `XGBoost forecaster`: calendar and lagged prices only | daily, retrained on all data |
-| `model-chronos` | `models/chronos2_price.py` | Chronos-2, pretrained, zero-shot on the price history | daily |
+| `model-chronos` | `models/chronos2.py` | Chronos-2 (Zakariya), pretrained, zero-shot on the price history | daily |
 
 Run a workflow from the Actions tab with Run workflow: task `evaluate` scores the model on the same validation period for every model (or `test` with the split option, once, at the end) and posts the parameters, split, runtime and MAE/RMSE/R² to `/models` through `models/report.py`. The Model results page also shows live accuracy: released forecasts compared with the real prices once they are published. After pulling this, run `npx wrangler d1 execute electricity-advisor --remote --file schema.sql` in `worker/` once to create the `model_runs` table.
 
