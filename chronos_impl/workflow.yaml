@@ -1,6 +1,6 @@
-# Model workflow: validate -> process -> split -> forecast -> evaluate -> present (Chronos-2).
-# Everything `python -m workflow.run` does is driven by this file, and the file is
-# logged to MLflow with every run.
+# Model workflow: data contract -> validate -> process -> split -> forecast -> evaluate ->
+# present, the same for every model. Everything `python -m workflow.run` does is driven by
+# this file, and the file is logged to MLflow with every run.
 
 zone: SE3
 timezone: Europe/Stockholm
@@ -41,14 +41,17 @@ horizons_days: [1, 2, 7]
 # the outer two are drawn as the band in the forecast plots.
 quantiles: [0.1, 0.5, 0.9]
 
-# How results are scored. If external forecasts are added, every model is scored by the same
-# code, on the same rows (hours where every model has a forecast), per horizon.
-evaluation:
-  # Forecasts made outside this workflow (e.g. XGBoost), scored on the same rows.
-  # CSV columns: time_utc (hour start, UTC), horizon_days, yhat (SEK/kWh). Rows without horizon_days count as h=1.
-  # Paths are relative to chronos_impl/. Example:
-  #   xgboost: predictions/xgboost_val.csv
-  external_forecasts: {}
+# Models that run (workflow/models/). All get the same data, split, days and horizons and
+# are scored on the same hours. Pick fewer with `--models naive,chronos2`.
+models: [naive, xgboost, chronos2]
+
+# Naive baseline: same hour on the last published day (T-h). No settings.
+
+xgboost:
+  # Parameters and features come from models/xgboost_hourly_price.py (the forecaster variant).
+  # Lags: the same hour on days T-h-o for each o, i.e. counted from the last published day.
+  # [0, 1, 6] gives the script's 24/48/168 h lags at h=1.
+  lag_days: [0, 1, 6]
 
 chronos:
   model_id: amazon/chronos-2    # Hugging Face model id (downloaded once, then cached)
@@ -64,4 +67,4 @@ chronos:
 
 mlflow:
   tracking_uri: sqlite:///mlflow.db
-  experiment: electricity-advisor-chronos2
+  experiment: electricity-advisor-models

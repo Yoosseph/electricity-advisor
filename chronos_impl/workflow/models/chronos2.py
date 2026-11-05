@@ -1,4 +1,4 @@
-"""Step 4 (model): rolling Chronos-2 forecasts with explicit information timing.
+"""Chronos-2 (amazon/chronos-2), zero-shot: rolling forecasts with explicit information timing.
 
 Setting (same as Milestone 1). Prices for delivery day K are published about 13:00 local
 time on K-1. A forecast with horizon h for target day T is issued when the last known day
@@ -18,7 +18,9 @@ from datetime import timedelta
 import numpy as np
 import pandas as pd
 
-from .data import covariate_columns, expected_intervals, grid_minutes
+from ..data import covariate_columns, expected_intervals, grid_minutes
+
+NAME = "Chronos-2"
 
 
 # ---------------------------------------------------------------- model loading
@@ -118,8 +120,8 @@ def predict_quantiles(pipeline, inputs: list[dict], prediction_length: int,
     return out
 
 
-def forecast(pipeline, df: pd.DataFrame, target_days: list[str],
-             cfg: dict) -> tuple[dict[int, pd.DataFrame], dict]:
+def rolling_forecast(pipeline, df: pd.DataFrame, target_days: list[str],
+                     cfg: dict) -> tuple[dict[int, pd.DataFrame], dict]:
     """Rolling forecasts for every target day and horizon.
 
     Returns ({h: DataFrame[time_start_utc, yhat, q_<level>...]}, timing/run info)."""
@@ -169,3 +171,21 @@ def check_context_timing(meta: list[dict], cfg: dict) -> dict:
             bad.append(m["origin"])
     return {"passed": not bad, "n_origins": len(meta), "bad_origins": bad[:10],
             "rule": "context (prices and covariates) ends with the last step of day K = T-h; forecast starts at day K+1"}
+
+
+# ---------------------------------------------------------------- workflow entry point
+def forecast(df: pd.DataFrame, split: dict, eval_days: list[str], cfg: dict) -> dict:
+    """No training: the train days only serve as context. See workflow/models/__init__.py."""
+    ccfg = cfg["chronos"]
+    print(f"  loading {ccfg['model_id']} (the first run downloads it from Hugging Face)")
+    pipeline = load_pipeline(ccfg)
+    info = model_info(ccfg, pipeline)
+    by_h, run = rolling_forecast(pipeline, df, eval_days, cfg)
+    covs = ccfg.get("past_covariates") or []
+    return {"forecasts": by_h,
+            "params": {**{f"chronos.{k}": v for k, v in ccfg.items()}, **info},
+            "metrics": {"inference_seconds": run["inference_seconds"],
+                        "seconds_per_forecast": run["seconds_per_forecast"]},
+            "timing": {**run["context_check"], "checked": "on the actual model inputs",
+                       "inputs": "prices" + "".join(f" + {c}" for c in covs) +
+                                 f", last {ccfg['context_days']} days up to the end of day T-h"}}

@@ -1,13 +1,14 @@
-# Model workflow: Chronos-2 + MLflow
+# Model workflow (all models) + MLflow
 
-Implements the workflow diagram (`docs/milestone1_workflow.png`) with
-[Chronos-2](https://huggingface.co/amazon/chronos-2) as the forecasting model, zero-shot
-(no training).
+Implements the workflow diagram (`docs/milestone1_workflow.png`) once, for every model:
+the naive baseline, the XGBoost forecaster and [Chronos-2](https://huggingface.co/amazon/chronos-2)
+(zero-shot). Each model gets the same data, split, days and horizons and is scored by the
+same code on the same hours, so the numbers compare directly.
 
 ```
 data (site API) -> manifest.json contract -> validate -> process -> split by day
-    -> forecast (Chronos-2) -> evaluate (MAE, RMSE, R²) -> present (MLflow + plots)
-                     test set Feb-Jun 2026: locked, used once for the final report
+    -> forecast (every model) -> evaluate (MAE, RMSE, R²) -> present (MLflow + plots, /models)
+                     test set Feb-Jun 2026: locked, used once per model for the final report
 ```
 
 ## Setup (once)
@@ -24,16 +25,35 @@ pip install -r chronos_impl/requirements.txt
 
 ```bash
 cd chronos_impl
-python -m workflow.run                                 # all steps, scored on validation
+python -m workflow.run                                 # all models, scored on validation
+python -m workflow.run --models naive,xgboost          # only some models (no torch needed)
 mlflow ui --backend-store-uri sqlite:///mlflow.db      # open http://127.0.0.1:5000
 ```
 
-The first run downloads Chronos-2 (about 0.5 GB) into the Hugging Face cache. It runs on
-CPU; a GPU is used automatically if there is one (`chronos.device`). The steps can also be
-run one at a time: `python -m workflow.data`, `python -m workflow.split`,
+The first Chronos-2 run downloads the model (about 0.5 GB) into the Hugging Face cache. It
+runs on CPU; a GPU is used automatically if there is one (`chronos.device`). The steps can
+also be run one at a time: `python -m workflow.data`, `python -m workflow.split`,
 `python -m workflow.evaluate`.
 
 All settings are in `workflow.yaml`, which is logged with every run.
+
+## The models
+
+| Key | Model | Module | How it forecasts day T at horizon h |
+|---|---|---|---|
+| `naive` | Naive baseline | `workflow/models/naive.py` | same hour on day T-h, the last published day (h=1 = same hour yesterday, as `models/baseline.py`) |
+| `xgboost` | XGBoost forecaster | `workflow/models/xgb.py` | one model per horizon, with the parameters, seeds and calendar features imported from `models/xgboost_hourly_price.py`; lagged prices counted from day T-h. Trained on train days, early stopping on validation |
+| `chronos2` | Chronos-2 | `workflow/models/chronos2.py` | zero-shot, the last `context_days` of prices up to the end of day T-h; a timing check confirms no input reaches past day T-h |
+
+The XGBoost script's other variant (same-hour weather and demand) is left out: those values
+are not known when the forecast is made.
+
+### Adding a model
+
+Add a module to `workflow/models/` with a `NAME` and a `forecast(df, split, eval_days, cfg)`
+function, and a line in `MODELS` in `workflow/models/__init__.py`. The contract (inputs,
+return value and the timing rule) is written at the top of that file. Evaluation, metrics,
+plots, MLflow and posting to the site come for free.
 
 ## Data and the data contract
 
@@ -52,54 +72,44 @@ the rest of the workflow keeps working.
 
 | Step | Module | Output |
 |---|---|---|
-| Validate | `workflow/data.py` | input checked against `manifest.json`: all fields present, no gaps or duplicates, 24/23/25 hours (96/92/100 quarters) per local day, local time matches UTC, target complete up to the last published hour, values in range, missing share within limits (blocking for the covariates the run uses) |
+| Validate | `workflow/data.py` | input checked against `manifest.json`: all fields present, no gaps or duplicates, 24/23/25 hours (96/92/100 quarters) per local day, local time matches UTC, target complete up to the last published hour, values in range, missing share within limits (blocking for the covariates a run uses) |
 | Process | `workflow/data.py` | `data/processed/model_input_SE3.csv` in SEK/kWh, whole local days, plus `.meta.json` with its hash and every check result |
 | Split by day | `workflow/split.py` | `data/splits/split_SE3_v2.json`: train 2022-11-01..2025-10-03, val 2025-10-04..2026-02-15, test 2026-02-16..2026-06-28 (the team's periods), with an assignment hash |
-| Forecast | `workflow/chronos_model.py` | for each origin day K, Chronos-2 gets the last `context_days` of prices up to the end of K (published 13:00 on K-1) and forecasts days K+1..K+7; day K+h is the horizon-h forecast. A timing check confirms no input reaches past day K |
-| Evaluate | `workflow/evaluate.py`, `compare.py`, `metrics.py` | MAE, RMSE (SEK/kWh) and R² per horizon; external forecasts (e.g. XGBoost) scored on the same hours |
-| Present | `workflow/plots.py` + MLflow | forecast plot of the last evaluated week per horizon, metrics-by-horizon plot, results table |
+| Forecast | `workflow/models/` | every chosen model forecasts every evaluated day at h = 1, 2, 7 days beyond the published prices |
+| Evaluate | `workflow/evaluate.py`, `metrics.py` | MAE, RMSE (SEK/kWh) and R² per model and horizon, each horizon on the hours every model has a forecast for |
+| Present | `workflow/plots.py`, MLflow, `workflow/site.py` | forecast plot of the last evaluated week per horizon, metrics-by-horizon plot, results table; optionally posted to `/models` |
 
 `data/input/`, `data/processed/`, `data/splits/`, `reports/`, `mlflow.db` and `mlruns/` are
 re-created by the workflow and git-ignored.
 
 ## What MLflow records
 
-Stored locally in `chronos_impl/mlflow.db` and `chronos_impl/mlruns/`. One parent run per
-evaluation and one child run per model and horizon (h = 1, 2, 7 days beyond the published
-prices). Parent metrics such as `chronos2_h1_mae` let **Compare** show every setting in one table.
+Stored locally in `chronos_impl/mlflow.db` and `chronos_impl/mlruns/`, experiment
+`electricity-advisor-models`. One parent run per evaluation and one child run per model and
+horizon. Parent metrics such as `xgboost_h1_mae` or `chronos2_h7_rmse` let **Compare** show
+every model and setting in one table.
 
-* **Params**: all of `workflow.yaml`, Hugging Face model id and resolved commit, chronos-forecasting and torch versions, device
-* **Tags**: `git_commit`, `git_dirty`, `input_sha256` (downloaded data), `manifest_sha256` + `contract_version`, `data_sha256` (model table), `split_sha256`, `eval_split`
-* **Artifacts**: config, data contract, data checks, split file, timing check, `results.csv/.md`, `forecasts.csv.gz` (every forecast with quantiles), plots, limitations
+* **Params**: all of `workflow.yaml`; per model its settings, chosen seeds/trees (XGBoost) or Hugging Face commit and package versions (Chronos-2)
+* **Tags**: `git_commit`, `git_dirty`, `input_sha256` (downloaded data), `manifest_sha256` + `contract_version`, `data_sha256` (model table), `split_sha256`, `eval_split`, `model`
+* **Artifacts**: config, data contract, data checks, split file, timing per model, `results.csv/.md`, `forecasts.csv.gz` (every forecast), plots, limitations
 
 The latest results are also written to `reports/<split>_SE3/` (results table, plots, run id).
 
-## Comparing with other models
+## In the pipeline (GitHub Actions and /models)
 
-Forecasts from other models plug in as a predictions CSV under
-`evaluation.external_forecasts` in `workflow.yaml`:
+`.github/workflows/model-workflow.yml` (Actions -> model-workflow -> Run workflow) runs the
+workflow for the chosen models, posts each model and horizon to the site's `/models` page
+as `<model> (workflow, h=<h>)`, and attaches the MLflow store, plots and results to the run.
+The scripts in `models/` and their forecast releases (`/mcp`) are not changed by this.
 
-```yaml
-external_forecasts:
-  xgboost: predictions/xgboost_val.csv
-```
-
-Columns: `time_utc` (hour start, UTC), `horizon_days` (rows without it count as h=1) and
-`yhat` in SEK/kWh. Every model is scored by the same code, on the same split and, per
-horizon, only on hours where every model has a forecast. The workflow cannot check the
-information timing of external files, so `feature_timing.csv` marks them as not checked.
-
-## Trying settings
-
-Edit `workflow.yaml` and re-run `python -m workflow.evaluate`; each run lands in the same
-experiment. Useful knobs: `chronos.context_days` (e.g. 28/56/112) and
-`chronos.past_covariates` (column names from the contract, e.g. `[Temperature, Wind Speed]`).
-Pick settings on validation only.
+Locally, `python -m workflow.run --post` does the same posting when `SITE_URL` and
+`INGEST_TOKEN` are set (otherwise the runs are only printed).
 
 ## The locked test set
 
-`python -m workflow.evaluate --split test --final-test` runs once for the final report.
-Without `--final-test` it refuses, and a second test run in the same experiment is refused
-too. The validation run never sees test days, not even as context.
+`python -m workflow.run --split test --final-test` runs once per model for the final report.
+Without `--final-test` it refuses, and a model that already has a test run (in this MLflow
+store, or on the site when posting) is refused too. The validation run never sees test days,
+not even as context.
 
 Known limitations: `docs/limitations_chronos2.md`.

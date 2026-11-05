@@ -8,8 +8,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
 
-COLORS = {"chronos2": "#2a6fdb"}
-OTHER = ["#e07b39", "#3a9d5d", "#9b59b6", "#c0392b"]
+COLORS = {"chronos2": "#2a6fdb", "xgboost": "#e07b39", "naive": "#7f8c8d"}
+OTHER = ["#3a9d5d", "#9b59b6", "#c0392b", "#d4ac0d"]
 
 
 def _color(name: str, names: list[str]) -> str:
@@ -20,9 +20,9 @@ def _color(name: str, names: list[str]) -> str:
 
 
 def forecast_last_week(frames: dict[str, pd.DataFrame], path: Path, h: int, tz: str,
-                       unit: str) -> None:
-    """Actual price vs every model over the last 7 evaluated days (Chronos-2 with its band)."""
-    names = list(frames)
+                       unit: str, labels: dict[str, str] | None = None) -> None:
+    """Actual price vs every model over the last 7 evaluated days (with quantile bands if any)."""
+    names, labels = list(frames), labels or {}
     any_f = next(iter(frames.values()))
     last_days = sorted(any_f["delivery_date"].unique())[-7:]
     fig, ax = plt.subplots(figsize=(12, 4.8))
@@ -36,9 +36,8 @@ def forecast_last_week(frames: dict[str, pd.DataFrame], path: Path, h: int, tz: 
         qs = sorted(col for col in f.columns if col.startswith("q_"))
         if len(qs) >= 2:
             ax.fill_between(t, f[qs[0]], f[qs[-1]], alpha=0.15, color=c, lw=0,
-                            label=f"{name} {float(qs[0][2:]):.0%}-{float(qs[-1][2:]):.0%}")
-        ax.plot(t, f["yhat"], color=c, lw=1.6 if name == "chronos2" else 1.0,
-                ls="-" if name == "chronos2" else "--", label=name)
+                            label=f"{labels.get(name, name)} {float(qs[0][2:]):.0%}-{float(qs[-1][2:]):.0%}")
+        ax.plot(t, f["yhat"], color=c, lw=1.2, label=labels.get(name, name))
     ax.set_title(f"Last 7 evaluation days, forecast {h} day(s) beyond the published prices")
     ax.set_ylabel(unit)
     ax.grid(alpha=0.3)

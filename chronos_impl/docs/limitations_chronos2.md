@@ -1,4 +1,4 @@
-# Limitations (Chronos-2 workflow)
+# Limitations (model workflow)
 
 1. **Zero-shot model.** Chronos-2 is used as published (amazon/chronos-2), not fine-tuned on
    SE3 prices. The training days only serve as history (context) for the forecasts.
@@ -16,3 +16,8 @@
    but quality usually drops with the horizon (see `metrics_by_horizon.png`).
 7. **Spot price only.** Excludes VAT, energy tax, grid fees and supplier margin.
 8. **Test set used once.** Feb-Jun 2026 is evaluated only for the final report.
+9. **XGBoost early stopping uses validation.** As in `models/xgboost_hourly_price.py`, the number
+   of trees and the seed are chosen on the validation days, so its validation score is slightly
+   optimistic. The test score is not affected.
+10. **No weather forecasts.** The naive baseline and XGBoost use prices and the calendar only;
+    the weather columns are observations and would leak if used for the forecast day.
