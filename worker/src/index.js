@@ -104,6 +104,7 @@ async function chat(req, env) {
 and forecasts instead of guessing, and say when a number is a forecast. Answer briefly. Now it is ${now} Swedish time.` },
     ...messages.slice(-20).map(({ role, content }) => ({ role: role === "user" ? "user" : "assistant", content: String(content) })),
   ];
+  const thinking = [];  // the model's reasoning and tool calls, shown under "Thinking" on /chat
   const tools = TOOLS.map(({ name, description, inputSchema }) => ({ type: "function", function: { name, description, parameters: inputSchema } }));
   for (let step = 0; step < 5; step++) {
     const r = await fetch("https://integrate.api.nvidia.com/v1/chat/completions", {
@@ -111,11 +112,14 @@ and forecasts instead of guessing, and say when a number is a forecast. Answer b
       headers: { authorization: `Bearer ${env.NVIDIA_API_KEY}`, "content-type": "application/json" },
       body: JSON.stringify({ model: env.NVIDIA_MODEL, messages: history, tools, max_tokens: 2048 }),
     });
-    if (!r.ok) return Response.json({ reply: `The model could not answer (${r.status}).` });
+    if (!r.ok) return Response.json({ reply: `The model could not answer (${r.status}): ${(await r.text()).slice(0, 300)}` });
     const answer = (await r.json()).choices[0].message;
-    if (!answer.tool_calls?.length) return Response.json({ reply: answer.content || "(no answer)" });
+    const reasoning = answer.reasoning_content || answer.reasoning;
+    if (reasoning) thinking.push(reasoning.trim());
+    if (!answer.tool_calls?.length) return Response.json({ reply: answer.content || "(no answer)", thinking });
     history.push({ role: "assistant", content: answer.content || "", tool_calls: answer.tool_calls });
     for (const call of answer.tool_calls) {
+      thinking.push(`Calling ${call.function.name}(${call.function.arguments || ""})`);
       let result;
       try { result = await callTool(env, call.function.name, JSON.parse(call.function.arguments || "{}")); }
       catch (e) { result = { error: e.message }; }
@@ -745,51 +749,151 @@ const CHAT_PAGE = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Chat</title>
+<title>Electricity Advisor</title>
 <style>
 ${BASE_CSS}
-  main { max-width: 820px; }
-  #log { display: flex; flex-direction: column; gap: 8px; min-height: 300px; max-height: calc(100vh - 300px); overflow-y: auto; }
-  .msg { max-width: 80%; padding: 8px 12px; border-radius: 10px; white-space: pre-wrap; }
-  .user { align-self: flex-end; background: var(--accent); color: var(--card); }
-  .bot { align-self: flex-start; background: var(--bg); }
-  form { display: flex; gap: 8px; }
-  textarea { flex: 1; resize: none; border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 8px; font: inherit; }
-  button { border: 0; border-radius: 6px; padding: 0 18px; background: var(--accent); color: var(--card); font-weight: 600; cursor: pointer; }
+  body { display: flex; flex-direction: column; height: 100dvh; }
+  .wrap { width: 100%; max-width: 760px; margin: 0 auto; padding: 0 16px; box-sizing: border-box; }
+  header { border-bottom: 1px solid var(--line); background: var(--card); }
+  header .wrap { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 56px; }
+  header a, header button, .brand { white-space: nowrap; }
+  header a { font-size: 14px; text-decoration: none; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; }
+  .brand small { display: block; color: var(--muted); font-weight: 400; font-size: 12px; line-height: 1.2; }
+  .logo { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 50%;
+    background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); }
+  .ghost { border: 1px solid var(--line); background: none; color: var(--text); border-radius: 8px; padding: 6px 12px; font: inherit; font-size: 14px; cursor: pointer; }
+  .ghost:hover { border-color: var(--accent); color: var(--accent); }
+  #log { flex: 1; overflow-y: auto; }
+  #thread { display: flex; flex-direction: column; gap: 20px; padding-top: 24px; padding-bottom: 24px; }
+  .user { align-self: flex-end; max-width: 80%; padding: 10px 14px; border-radius: 18px 18px 4px 18px; background: var(--accent); color: var(--card); white-space: pre-wrap; }
+  .bot { display: flex; gap: 12px; align-items: flex-start; }
+  .bot .body { flex: 1; min-width: 0; padding-top: 5px; }
+  .body p, .body ul, .body ol, .body table, .body pre { margin: 0 0 10px; color: var(--text); }
+  .body > :last-child { margin-bottom: 0; }
+  .body li { margin-bottom: 2px; }
+  .body table { border-collapse: collapse; font-size: 14px; display: block; overflow-x: auto; }
+  .body th, .body td { border-bottom: 1px solid var(--line); padding: 4px 12px 4px 0; text-align: left; }
+  .body code { font: 13px ui-monospace, Consolas, monospace; background: var(--card); padding: 1px 4px; border-radius: 4px; }
+  details { margin-bottom: 10px; font-size: 13px; color: var(--muted); }
+  summary { cursor: pointer; width: fit-content; }
+  details div { white-space: pre-wrap; margin-top: 6px; padding-left: 12px; border-left: 2px solid var(--line); }
+  .dots span { display: inline-block; width: 7px; height: 7px; margin-right: 4px; border-radius: 50%; background: var(--muted); animation: blink 1.2s infinite; }
+  .dots span:nth-child(2) { animation-delay: .2s; } .dots span:nth-child(3) { animation-delay: .4s; }
+  @keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
+  #welcome { text-align: center; padding: 8vh 0 24px; }
+  #welcome .logo { width: 56px; height: 56px; margin: 0 auto 16px; }
+  #welcome .logo svg { width: 28px; height: 28px; }
+  #welcome h1 { font-size: 24px; margin-bottom: 6px; }
+  .chips { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 24px; text-align: left; }
+  .chips button { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 12px; padding: 12px 14px; font: inherit; font-size: 14px; cursor: pointer; text-align: left; }
+  .chips button:hover { border-color: var(--accent); }
+  .chips small { display: block; color: var(--muted); font-size: 12px; }
+  footer { padding-bottom: 12px; }
+  form { display: flex; align-items: flex-end; gap: 8px; padding: 8px 8px 8px 16px; border: 1px solid var(--line); border-radius: 16px; background: var(--card); }
+  form:focus-within { border-color: var(--accent); }
+  textarea { flex: 1; resize: none; border: 0; outline: 0; background: none; color: var(--text); font: inherit; padding: 6px 0; max-height: 160px; box-sizing: border-box; }
+  #send { display: grid; place-items: center; width: 36px; height: 36px; flex: none; border: 0; border-radius: 50%; background: var(--accent); color: var(--card); cursor: pointer; }
+  #send:disabled { opacity: .4; cursor: default; }
+  .note { margin: 8px 0 0; text-align: center; font-size: 12px; }
+  @media (max-width: 560px) { .chips { grid-template-columns: 1fr; } .brand small, header .logo { display: none; } }
 </style>
 </head>
 <body>
-<main>
-  <p><a href="/">← Dashboard</a></p>
-  <h1>Chat</h1>
-  <p>Ask about SE3 electricity prices and forecasts.</p>
-  <div class="card" id="log"></div>
-  <form id="form"><textarea id="text" rows="2" placeholder="E.g. when is electricity cheapest tomorrow?"></textarea><button>Send</button></form>
-</main>
+<header><div class="wrap">
+  <a href="/">← Dashboard</a>
+  <div class="brand"><span class="logo">{BOLT}</span><div>Electricity Advisor<small>SE3 prices and forecasts</small></div></div>
+  <button class="ghost" id="new">New chat</button>
+</div></header>
+<div id="log"><div class="wrap" id="thread">
+  <div id="welcome">
+    <div class="logo">{BOLT}</div>
+    <h1>How can I help with your electricity?</h1>
+    <p>Ask about today's prices, tomorrow's prices or the forecast, and when it is cheapest to use electricity.</p>
+    <div class="chips">
+      <button>When is electricity cheapest tomorrow?<small>Uses published prices</small></button>
+      <button>What does electricity cost right now?<small>Today's hourly price</small></button>
+      <button>What is the price forecast for the next 24 hours?<small>Model estimate</small></button>
+      <button>When should I charge my car tonight?<small>Cheapest hours</small></button>
+    </div>
+  </div>
+</div></div>
+<footer><div class="wrap">
+  <form id="form"><textarea id="text" rows="1" placeholder="Ask about electricity prices…"></textarea>
+    <button id="send" aria-label="Send" disabled><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></form>
+  <p class="note">Spot prices for SE3, excluding VAT and fees. Forecasts are model estimates.</p>
+</div></footer>
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
 <script>
-const log = document.getElementById("log"), text = document.getElementById("text"), messages = [];
-const add = (role, content) => {
+const thread = document.getElementById("thread"), log = document.getElementById("log"), welcome = document.getElementById("welcome");
+const text = document.getElementById("text"), send = document.getElementById("send"), form = document.getElementById("form");
+const BOLT = document.querySelector(".logo").innerHTML;
+let messages = [], busy = false;
+
+const scroll = () => { log.scrollTop = log.scrollHeight; };
+const grow = () => { text.style.height = "auto"; text.style.height = text.scrollHeight + "px"; send.disabled = busy || !text.value.trim(); };
+
+function addUser(content) {
   const div = document.createElement("div");
-  div.className = "msg " + (role === "user" ? "user" : "bot");
+  div.className = "user";
   div.textContent = content;
-  log.append(div);
-  log.scrollTop = log.scrollHeight;
-};
-document.getElementById("form").onsubmit = async (e) => {
-  e.preventDefault();
-  const content = text.value.trim();
-  if (!content) return;
+  thread.append(div);
+}
+
+function addBot() {
+  const div = document.createElement("div");
+  div.className = "bot";
+  div.innerHTML = '<span class="logo">' + BOLT + '</span><div class="body"><span class="dots"><span></span><span></span><span></span></span></div>';
+  thread.append(div);
+  return div.lastChild;
+}
+
+// The answer as Markdown, with the model's thinking folded away above it.
+function show(body, reply, thinking) {
+  body.innerHTML = DOMPurify.sanitize(marked.parse(reply));
+  if (thinking && thinking.length) {
+    const details = document.createElement("details");
+    details.innerHTML = "<summary>Thinking</summary><div></div>";
+    details.lastChild.textContent = thinking.join("\\n\\n");
+    body.prepend(details);
+  }
+}
+
+async function ask(content) {
+  if (busy || !content) return;
+  busy = true;
+  welcome.hidden = true;
   text.value = "";
+  grow();
   messages.push({ role: "user", content });
-  add("user", content);
+  addUser(content);
+  const body = addBot();
+  scroll();
   try {
     const r = await fetch("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ messages }) });
-    const { reply } = await r.json();
+    const { reply, thinking } = await r.json();
     messages.push({ role: "assistant", content: reply });
-    add("assistant", reply);
-  } catch { add("assistant", "Could not reach the server."); }
+    show(body, reply, thinking);
+  } catch { body.textContent = "Could not reach the server. Please try again."; }
+  busy = false;
+  grow();
+  scroll();
+  text.focus();
+}
+
+form.onsubmit = (e) => { e.preventDefault(); ask(text.value.trim()); };
+text.oninput = grow;
+text.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); } };
+document.querySelectorAll(".chips button").forEach((b) => b.onclick = () => ask(b.firstChild.textContent));
+document.getElementById("new").onclick = () => {
+  if (busy) return;
+  messages = [];
+  thread.querySelectorAll(".user, .bot").forEach((el) => el.remove());
+  welcome.hidden = false;
+  text.focus();
 };
-text.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); document.getElementById("form").requestSubmit(); } };
+text.focus();
 </script>
 </body>
-</html>`;
+</html>`.replaceAll("{BOLT}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>');

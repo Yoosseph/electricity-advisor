@@ -13,4 +13,4 @@ crons = ["17 * * * *", "30 */3 * * *", "45 12 * * *"]
 
 [vars]
 GITHUB_REPO = "Yoosseph/electricity-advisor"
-NVIDIA_MODEL = "nvidia/nemotron-3-super-120b-a12b"  # used by /chat
+NVIDIA_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"  # used by /chat
