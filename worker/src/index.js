@@ -321,6 +321,7 @@ ${BASE_CSS}
   .head h1 { margin: 0; }
   .btn { display: inline-block; padding: 7px 16px; border-radius: 6px; background: var(--accent); color: var(--card); font-weight: 600; font-size: 14px; text-decoration: none; }
   .btn:hover { opacity: .85; }
+  .btn.extra { background: #1e3a8a; color: #fff; }
   .bar { display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; }
   body.grid main { max-width: 1600px; }
   body.grid #charts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }
@@ -332,7 +333,7 @@ ${BASE_CSS}
 <body>
 <main>
   <div class="head"><h1>SE3 electricity data</h1>
-    <nav><a class="btn" href="/data">CSV data</a> <a class="btn" href="/docs">API docs</a> <a class="btn" href="/models">Model results</a> <a class="btn" href="/forecasts">Forecasts</a> <a class="btn" href="/live">Live comparison</a> <a class="btn" href="/chat">Chat</a></nav></div>
+    <nav><a class="btn" href="/data">CSV data</a> <a class="btn" href="/docs">API docs</a> <a class="btn" href="/models">Model results</a> <a class="btn" href="/live">Live comparison</a> <a class="btn extra" href="/forecasts">Forecasts</a> <a class="btn extra" href="/chat">Chat</a></nav></div>
   <p>Hourly spot price (elprisetjustnu.se), load forecast (ENTSO-E) and weather (SMHI). Updated every hour.
      API: <a href="/api/hourly?format=csv">/api/hourly</a> · <a href="/api/latest">/api/latest</a> · MCP for LLMs: <a href="/docs#mcp">/mcp</a></p>
   <div class="info" tabindex="0">Current sources <b>?</b>
