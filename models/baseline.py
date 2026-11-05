@@ -1,14 +1,16 @@
 """Naive baseline for hourly SE3 prices: same hour yesterday, scored on validation.
 
 Run from the project root:
-    python models/baseline.py
+    python models/baseline.py              # evaluate, result shown on /models
+    python models/baseline.py --forecast   # release a forecast for the hours after the last known price (/mcp)
 """
+import sys
 import time
 
 import pandas as pd
 from sklearn.metrics import mean_absolute_error, root_mean_squared_error, r2_score
 
-from report import period, report
+from report import period, report, upload_forecast
 
 URL = "https://electricity-advisor.electricityadvisor.workers.dev/api/hourly"
 HEADERS = {"User-Agent": "electricity-advisor-course-project/0.1"}  # the API rejects Python's default
@@ -21,15 +23,19 @@ TEST_START = pd.Timestamp("2026-02-15 17:00", tz=TZ)
 TEST_END = pd.Timestamp("2026-06-28 11:00", tz=TZ)
 
 
-def main():
-    started = time.perf_counter()
+def load():
     # from is in UTC, and the first Swedish hour is 2022-10-31 23:00 UTC
-    data = pd.read_csv(
+    return pd.read_csv(
         f"{URL}?format=csv&from=2022-10-31",
         parse_dates=["time_utc"],
         index_col="time_utc",
         storage_options=HEADERS,
     )
+
+
+def main():
+    started = time.perf_counter()
+    data = load()
     price = data.loc[data.index < pd.Timestamp.now("UTC"), "SEK_per_kWh"]  # the API also returns tomorrow
 
     train = price[:VAL_START - pd.Timedelta(hours=1)]
@@ -54,5 +60,11 @@ def main():
     )
 
 
+def forecast():
+    known = load()["SEK_per_kWh"].dropna()  # includes tomorrow's published prices
+    pred = known.shift(freq="24h")
+    upload_forecast("Naive baseline", pred[pred.index > known.index[-1]])
+
+
 if __name__ == "__main__":
-    main()
+    forecast() if "--forecast" in sys.argv[1:] else main()

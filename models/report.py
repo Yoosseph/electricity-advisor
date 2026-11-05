@@ -1,4 +1,4 @@
-"""Send one model run to the site, where it is shown on /models. Used by every model script.
+"""Send model runs (shown on /models) and forecasts (served by /mcp) to the site. Used by every model script.
 
 Needs SITE_URL and INGEST_TOKEN to upload; without them the run is only printed.
 """
@@ -33,3 +33,31 @@ def report(model, params, split, evaluated_on, metrics, seconds):
                           headers={"Authorization": f"Bearer {env['INGEST_TOKEN']}"}, timeout=30)
         r.raise_for_status()
         print("uploaded to", env["SITE_URL"].rstrip("/") + "/models")
+
+
+BASELINE = "Naive baseline"
+
+
+def upload_forecast(model, forecast):
+    """Release a forecast (SEK/kWh series indexed by UTC hour) to the site, where /mcp serves it.
+
+    Gate: any model other than the baseline is only released if its latest validation MAE on
+    /models is at least as good as the baseline's.
+    """
+    env = os.environ
+    rows = [{"time_utc": t.strftime("%Y-%m-%dT%H:%M:%SZ"), "SEK_per_kWh": round(float(v), 5)} for t, v in forecast.items()]
+    print(f"{model} forecast: {len(rows)} hours" + (f", {rows[0]['time_utc']} to {rows[-1]['time_utc']}" if rows else ""))
+    if not rows or not (env.get("SITE_URL") and env.get("INGEST_TOKEN")):
+        return
+    site = env["SITE_URL"].rstrip("/")
+    if model != BASELINE:
+        mae = {}
+        for run in requests.get(site + "/api/results", timeout=30).json():  # newest first
+            mae.setdefault(run["model"], run["metrics"]["MAE"])
+        if model not in mae or mae[model] > mae.get(BASELINE, float("inf")):
+            print(f"gate: not released (validation MAE {mae.get(model)} vs baseline {mae.get(BASELINE)})")
+            return
+    r = requests.post(site + "/api/forecasts", json={"model": model, "version": env.get("GITHUB_SHA", "")[:7], "forecast": rows},
+                      headers={"Authorization": f"Bearer {env['INGEST_TOKEN']}"}, timeout=30)
+    r.raise_for_status()
+    print("released, served through", site + "/mcp")

@@ -342,3 +342,16 @@ Training data: `pd.read_csv("<SITE_URL>/api/hourly?from=2022-11-01&format=csv")`
 ### Model results
 
 Each model has its own workflow in `.github/workflows/` (for now `baseline.yml`). Run it from the Actions tab with Run workflow, or Re-run on a finished run. It evaluates the model on the API data and posts the parameters, split, runtime and MAE/RMSE/R² to `/models` on the site through `models/report.py`. After pulling this, run `npx wrangler d1 execute electricity-advisor --remote --file schema.sql` in `worker/` once to create the `model_runs` table.
+
+### MCP server and forecasts
+
+`POST /mcp` on the site is an MCP server (Streamable HTTP) for LLMs with the tools `get_prices(date)` and `forecast_prices(hours, model)`. Each model's workflow releases a forecast for the hours after the last known price (`model-baseline` every 3 hours). A model other than the baseline is only released if its latest validation MAE is at least as good as the baseline's (`models/report.py`). XGBoost (`model-xgboost`) is evaluation only for now, because its weather inputs are same-hour observations.
+
+Keys are made with the INGEST_TOKEN and shown once; `-X DELETE` revokes one and a plain GET lists them:
+
+```
+curl -X POST "<SITE_URL>/api/keys?name=yoseph" -H "Authorization: Bearer <INGEST_TOKEN>"
+claude mcp add --transport http electricity-advisor <SITE_URL>/mcp --header "Authorization: Bearer <API key>"
+```
+
+After pulling this, run `npx wrangler d1 execute electricity-advisor --remote --file schema.sql` in `worker/` once more to create the `forecasts` and `api_keys` tables.

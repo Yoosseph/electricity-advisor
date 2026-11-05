@@ -8,6 +8,11 @@
 //   GET  /api/latest                            first hour stored, last hour with data and missing hours (7 days) per column
 //   POST /api/ingest                            upsert rows, needs "Authorization: Bearer <INGEST_TOKEN>"
 //   GET  /api/results, POST /api/results        model runs (POST needs the same token)
+//   POST /api/forecasts                         release a model's forecast (same token)
+//   GET|POST|DELETE /api/keys?name=             list, create or revoke MCP API keys (same token)
+//   POST /mcp                                   MCP server for LLMs, needs "Authorization: Bearer <API key>" (see mcp.js)
+
+import { handleMcp, sha256 } from "./mcp.js";
 
 const COLS = ["SEK_per_kWh", "Temperature", "Wind Speed", "Cloud Coverage", "Demand_MW", "Radiation", "Sunshine"];
 const ALL = ["time_utc", "Time", ...COLS];
@@ -21,6 +26,9 @@ export default {
       if (url.pathname === "/docs") return new Response(DOCS_PAGE.replaceAll("{SITE}", url.origin), { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/data") return new Response(DATA_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/models") return new Response(MODELS_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
+      if (url.pathname === "/mcp") return handleMcp(req, env);
+      if (url.pathname === "/api/forecasts" && req.method === "POST") return addForecast(req, env);
+      if (url.pathname === "/api/keys") return keys(req, url, env);
       if (url.pathname === "/api/results") return req.method === "POST" ? addResult(req, env) : results(env);
       if (url.pathname === "/api/hourly") return hourly(url, env);
       if (url.pathname === "/api/latest") return latest(env);
@@ -88,6 +96,42 @@ async function addResult(req, env) {
   await env.DB.prepare("INSERT INTO model_runs (created_at, run) VALUES (?1, ?2)")
     .bind(new Date().toISOString(), JSON.stringify(run)).run();
   return json({ saved: run.model });
+}
+
+// Keep the newest forecast per model and hour; drop forecasts older than a week.
+async function addForecast(req, env) {
+  if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
+  const { model, version, forecast } = await req.json();
+  if (typeof model !== "string" || !Array.isArray(forecast) ||
+      forecast.some((r) => !/^\d{4}-\d\d-\d\dT\d\d:00:00Z$/.test(r.time_utc) || typeof r.SEK_per_kWh !== "number"))
+    return json({ error: "expected model and a forecast list of {time_utc, SEK_per_kWh}" }, 400);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM forecasts WHERE model = ?1 AND time_utc < ?2").bind(model, daysAgo(7)),
+    env.DB.prepare(
+      `INSERT INTO forecasts (model, time_utc, "SEK_per_kWh", version, created_at) ` +
+        `SELECT ?1, json_extract(value, '$.time_utc'), json_extract(value, '$.SEK_per_kWh'), ?2, ?3 FROM json_each(?4) WHERE true ` +
+        `ON CONFLICT(model, time_utc) DO UPDATE SET "SEK_per_kWh" = excluded."SEK_per_kWh", version = excluded.version, created_at = excluded.created_at`
+    ).bind(model, version || "", new Date().toISOString(), JSON.stringify(forecast)),
+  ]);
+  return json({ released: model, hours: forecast.length });
+}
+
+// MCP API keys. Only a SHA-256 hash is stored; the key itself is shown once when created.
+async function keys(req, url, env) {
+  if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
+  if (req.method === "GET") return json((await env.DB.prepare("SELECT name, created_at FROM api_keys ORDER BY name").all()).results);
+  const name = url.searchParams.get("name");
+  if (!name) return json({ error: "add ?name=" }, 400);
+  if (req.method === "DELETE") {
+    const { meta } = await env.DB.prepare("DELETE FROM api_keys WHERE name = ?1").bind(name).run();
+    return json({ revoked: meta.changes ? name : null });
+  }
+  if (req.method !== "POST") return json({ error: "use GET, POST or DELETE" }, 405);
+  const key = "ea_" + [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const added = await env.DB.prepare("INSERT OR IGNORE INTO api_keys (name, key_hash, created_at) VALUES (?1, ?2, ?3)")
+    .bind(name, await sha256(key), new Date().toISOString()).run();
+  if (!added.meta.changes) return json({ error: "a key with this name exists; DELETE it first" }, 409);
+  return json({ name, key, note: "Shown once. Send it as Authorization: Bearer <key> to /mcp." });
 }
 
 async function ingest(req, env) {
@@ -436,6 +480,17 @@ daily    = load("2022-11-01", daily=True)                            # one row p
 
 # If one big request fails, fetch a year at a time:
 all_data = pd.concat(load(f"{y}-01-01", f"{y + 1}-01-01") for y in range(2022, 2027))</pre>
+  </div>
+
+  <div class="card"><h2>MCP server for LLMs</h2>
+    <p style="margin: 0 0 8px">An LLM can call this data as tools through MCP (Streamable HTTP) at <code>{SITE}/mcp</code>. It needs an API key; ask the project owner for one.</p>
+    <table>
+      <tr><th>Tool</th><th>Returns</th></tr>
+      <tr><td><code>get_prices(date)</code></td><td>Confirmed hourly prices for a Swedish date (default today).</td></tr>
+      <tr><td><code>forecast_prices(hours, model)</code></td><td>Forecast for the hours after the last confirmed price (default 24 h, best released model). Refreshed every 3 hours.</td></tr>
+    </table>
+<pre># Claude Code
+claude mcp add --transport http electricity-advisor {SITE}/mcp --header "Authorization: Bearer &lt;API key&gt;"</pre>
   </div>
 
   <div class="card"><h2>Columns</h2>
