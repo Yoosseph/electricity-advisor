@@ -84,8 +84,8 @@ async function latest(env) {
 const authorized = (req, env) => env.INGEST_TOKEN && req.headers.get("authorization") === `Bearer ${env.INGEST_TOKEN}`;
 
 async function results(env) {
-  const { results } = await env.DB.prepare("SELECT created_at, run FROM model_runs ORDER BY id DESC LIMIT 500").all();
-  return json(results.map((r) => ({ ...JSON.parse(r.run), created_at: r.created_at })));
+  const { results } = await env.DB.prepare("SELECT id, created_at, run FROM model_runs ORDER BY id DESC LIMIT 500").all();
+  return json(results.map((r) => ({ ...JSON.parse(r.run), id: r.id, created_at: r.created_at })));
 }
 
 async function addResult(req, env) {
@@ -528,50 +528,123 @@ ${BASE_CSS}
   table { width: 100%; border-collapse: collapse; font-size: 14px; }
   th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
   .overflow { overflow-x: auto; }
-  .metrics { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 6px 0 12px; }
-  .metrics b { display: block; font-size: 22px; }
-  .metrics span { color: var(--muted); font-size: 13px; }
-  .meta { color: var(--muted); font-size: 14px; margin-bottom: 4px; }
+  .muted { color: var(--muted); font-size: 14px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: center; margin-bottom: 10px; }
   code { font: 13px ui-monospace, Consolas, monospace; }
-  .kv th { width: 160px; white-space: nowrap; }
+  tr.run { cursor: pointer; }
+  tr.run:hover td { background: var(--bg); }
+  tr.detail > td { background: var(--bg); padding: 10px 14px; }
+  .kv th { width: 160px; white-space: nowrap; font-weight: 600; }
+  .best { font-weight: 700; color: var(--accent); }
+  .diff { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+  #compare h2 { display: flex; justify-content: space-between; align-items: center; }
 </style>
 </head>
 <body>
 <main>
   <p><a href="/">← Dashboard</a></p>
   <h1>Model results</h1>
-  <p>Every run of a model workflow in GitHub Actions adds an entry here, newest first. To rerun one, open the repo's Actions tab,
-     pick the model's workflow and click Run workflow. Metrics are computed on the period in "Evaluated on".</p>
+  <p>Every run of a model workflow in GitHub Actions adds a row here. To rerun one, open the repo's Actions tab, pick the model's
+     workflow and click Run workflow. Metrics are computed on the period in "Evaluated on". Lower MAE and RMSE and higher R² are better.</p>
   <div class="card overflow"><h2>Latest run per model</h2><table id="latest"></table></div>
-  <div id="runs"><p>Loading…</p></div>
+  <div class="card range">
+    <div class="bar"><div id="models"></div><span class="muted">Click a run to open it. Tick two or more to compare.</span></div>
+    <div class="overflow"><table id="runs"><tr><td>Loading…</td></tr></table></div>
+  </div>
+  <div class="card overflow range" id="compare" hidden><h2>Comparison <button id="clear">Clear</button></h2><table id="cmp"></table></div>
 </main>
 <script>
 const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const when = (t) => new Date(t).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm", dateStyle: "short", timeStyle: "short" });
 const num = (v) => (typeof v === "number" ? v.toFixed(4) : "–");
 const span = (s) => s ? esc(s.from).replace("T", " ") + " → " + esc(s.to).replace("T", " ") + " (" + esc(s.hours) + " h)" : "–";
+const val = (v) => esc(typeof v === "object" && v !== null ? JSON.stringify(v) : v);
+const METRICS = [["MAE", "MAE", -1], ["RMSE", "RMSE", -1], ["R2", "R²", 1]];  // -1: lower is better
+const $ = (id) => document.getElementById(id);
+const query = new URLSearchParams(location.search);
+let runs = [], model = query.get("model") || "all";
+const picked = new Set((query.get("compare") || "").split(",").filter(Boolean).map(Number)), open = new Set();
 
-async function load() {
-  const runs = await (await fetch("/api/results")).json();
-  if (!runs.length) { $runs.innerHTML = "<p>No runs yet. Run a model workflow in GitHub Actions.</p>"; $latest.innerHTML = ""; return; }
-  const seen = new Set(), latest = runs.filter((r) => !seen.has(r.model) && seen.add(r.model));
-  $latest.innerHTML = "<tr><th>Model</th><th>MAE</th><th>RMSE</th><th>R²</th><th>Evaluated on</th><th>Run</th></tr>" +
-    latest.map((r) => "<tr><td>" + esc(r.model) + "</td><td>" + num(r.metrics.MAE) + "</td><td>" + num(r.metrics.RMSE) + "</td><td>" +
-      num(r.metrics.R2) + "</td><td>" + esc(r.evaluated_on) + "</td><td>" + when(r.created_at) + "</td></tr>").join("");
-  $runs.innerHTML = runs.map((r) =>
-    '<div class="card"><h2>' + esc(r.model) + "</h2>" +
-    '<div class="meta">' + when(r.created_at) + " · runtime " + esc(r.runtime_s) + " s" +
-      (r.commit ? " · commit <code>" + esc(r.commit) + "</code>" : "") +
-      (/^https:\\/\\/github\\.com\\//.test(r.run_url) ? ' · <a href="' + esc(r.run_url) + '">GitHub run</a>' : "") + "</div>" +
-    '<div class="metrics">' + ["MAE", "RMSE", "R2"].map((m) => "<div><span>" + (m === "R2" ? "R²" : m) + "</span><b>" + num(r.metrics[m]) + "</b></div>").join("") +
-      "<div><span>Evaluated on</span><b>" + esc(r.evaluated_on) + "</b></div></div>" +
-    '<div class="overflow"><table class="kv">' +
-      Object.entries(r.params || {}).map(([k, v]) => "<tr><th>" + esc(k) + "</th><td>" + esc(typeof v === "object" ? JSON.stringify(v) : v) + "</td></tr>").join("") +
-      ["train", "val", "test"].map((p) => "<tr><th>" + p + " split</th><td>" + span((r.split || {})[p]) + "</td></tr>").join("") +
-    "</table></div></div>").join("");
+// Index of the best value per metric among the given runs.
+const bestOf = (list) => Object.fromEntries(METRICS.map(([m, , dir]) => {
+  const vals = list.map((r) => r.metrics?.[m]).filter((v) => typeof v === "number");
+  return [m, vals.length ? (dir < 0 ? Math.min(...vals) : Math.max(...vals)) : null];
+}));
+const metricCells = (r, best) => METRICS.map(([m]) => '<td class="' + (r.metrics?.[m] === best[m] ? "best" : "") + '">' + num(r.metrics?.[m]) + "</td>").join("");
+
+function save() {
+  const p = new URLSearchParams();
+  if (model !== "all") p.set("model", model);
+  if (picked.size) p.set("compare", [...picked].join(","));
+  history.replaceState(null, "", p.toString() ? "?" + p : location.pathname);
 }
-const $runs = document.getElementById("runs"), $latest = document.getElementById("latest");
-load();
+
+function renderLatest() {
+  const seen = new Set(), latest = runs.filter((r) => !seen.has(r.model) && seen.add(r.model)), best = bestOf(latest);
+  $("latest").innerHTML = "<tr><th>Model</th><th>MAE</th><th>RMSE</th><th>R²</th><th>Evaluated on</th><th>Run</th></tr>" +
+    latest.map((r) => "<tr><td>" + esc(r.model) + "</td>" + metricCells(r, best) + "<td>" + esc(r.evaluated_on) + "</td><td>" + when(r.created_at) + "</td></tr>").join("");
+}
+
+function renderModels() {
+  const names = [...new Set(runs.map((r) => r.model))];
+  if (model !== "all" && !names.includes(model)) model = "all";
+  $("models").innerHTML = ["all", ...names].map((m) => '<button data-m="' + esc(m) + '" class="' + (m === model ? "on" : "") + '">' +
+    (m === "all" ? "All models" : esc(m)) + " (" + (m === "all" ? runs.length : runs.filter((r) => r.model === m).length) + ")</button>").join(" ");
+}
+
+function details(r) {
+  return '<table class="kv">' +
+    "<tr><th>Evaluated on</th><td>" + esc(r.evaluated_on) + "</td></tr>" +
+    Object.entries(r.params || {}).map(([k, v]) => "<tr><th>" + esc(k) + "</th><td>" + val(v) + "</td></tr>").join("") +
+    ["train", "val", "test"].map((p) => "<tr><th>" + p + " split</th><td>" + span((r.split || {})[p]) + "</td></tr>").join("") +
+    (/^https:\\/\\/github\\.com\\//.test(r.run_url) ? '<tr><th>GitHub run</th><td><a href="' + esc(r.run_url) + '">' + esc(r.run_url) + "</a></td></tr>" : "") +
+    "</table>";
+}
+
+function renderRuns() {
+  const list = runs.filter((r) => model === "all" || r.model === model), best = bestOf(list);
+  $("runs").innerHTML = "<tr><th></th><th>Run</th><th>Model</th><th>MAE</th><th>RMSE</th><th>R²</th><th>Runtime</th><th>Commit</th><th></th></tr>" +
+    list.map((r) => '<tr class="run" data-id="' + r.id + '"><td><input type="checkbox" data-id="' + r.id + '"' + (picked.has(r.id) ? " checked" : "") + "></td>" +
+      "<td>" + when(r.created_at) + "</td><td>" + esc(r.model) + "</td>" + metricCells(r, best) +
+      "<td>" + esc(r.runtime_s) + " s</td><td><code>" + esc(r.commit) + "</code></td><td>" + (open.has(r.id) ? "▾" : "▸") + "</td></tr>" +
+      (open.has(r.id) ? '<tr class="detail"><td colspan="9">' + details(r) + "</td></tr>" : "")).join("");
+}
+
+// Side by side: one column per ticked run; rows whose values differ are highlighted.
+function renderCompare() {
+  const sel = runs.filter((r) => picked.has(r.id));
+  $("compare").hidden = sel.length < 2;
+  if (sel.length < 2) return;
+  const best = bestOf(sel);
+  const row = (label, cells) => "<tr><th>" + label + "</th>" + cells.map((c) => '<td class="' + (new Set(cells).size > 1 ? "diff" : "") + '">' + c + "</td>").join("") + "</tr>";
+  const keys = [...new Set(sel.flatMap((r) => Object.keys(r.params || {})))];
+  $("cmp").innerHTML = "<tr><th></th>" + sel.map((r) => "<th>" + esc(r.model) + "<br><span class=\\"muted\\">" + when(r.created_at) + "</span></th>").join("") + "</tr>" +
+    METRICS.map(([m, label]) => "<tr><th>" + label + "</th>" + sel.map((r) => '<td class="' + (r.metrics?.[m] === best[m] ? "best" : "") + '">' + num(r.metrics?.[m]) + "</td>").join("") + "</tr>").join("") +
+    row("Evaluated on", sel.map((r) => esc(r.evaluated_on))) +
+    row("Runtime", sel.map((r) => esc(r.runtime_s) + " s")) +
+    row("Commit", sel.map((r) => "<code>" + esc(r.commit) + "</code>")) +
+    keys.map((k) => row(esc(k), sel.map((r) => (r.params && k in r.params ? val(r.params[k]) : "–")))).join("") +
+    ["train", "val", "test"].map((p) => row(p + " split", sel.map((r) => span((r.split || {})[p])))).join("");
+}
+
+function render() { renderModels(); renderRuns(); renderCompare(); save(); }
+
+$("models").onclick = (e) => { if (e.target.dataset.m) { model = e.target.dataset.m; render(); } };
+$("runs").onclick = (e) => {
+  const id = Number(e.target.closest("[data-id]")?.dataset.id);
+  if (!id) return;
+  if (e.target.type === "checkbox") picked.has(id) ? picked.delete(id) : picked.add(id);
+  else if (e.target.tagName !== "A") open.has(id) ? open.delete(id) : open.add(id);
+  render();
+};
+$("clear").onclick = () => { picked.clear(); render(); };
+
+(async () => {
+  runs = await (await fetch("/api/results")).json();
+  if (!runs.length) { $("runs").innerHTML = "<tr><td>No runs yet. Run a model workflow in GitHub Actions.</td></tr>"; return; }
+  renderLatest();
+  render();
+})();
 </script>
 </body>
 </html>`;
