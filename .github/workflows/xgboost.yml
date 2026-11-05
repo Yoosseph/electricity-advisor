@@ -4,6 +4,12 @@ name: model-xgboost
 # No scheduled forecast yet: its weather features are same-hour observations (see models/xgboost_hourly_price.py).
 on:
   workflow_dispatch:
+    inputs:
+      split:
+        description: "Period to score: val, or test (use once, at the end)"
+        type: choice
+        options: [val, test]
+        default: val
 
 jobs:
   xgboost:
@@ -20,4 +26,4 @@ jobs:
           cache-dependency-path: models/requirements.txt
       - run: pip install -r models/requirements.txt
       - name: Evaluate
-        run: python models/xgboost_hourly_price.py
+        run: python models/xgboost_hourly_price.py ${{ inputs.split == 'test' && '--test' || '' }}

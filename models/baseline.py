@@ -1,7 +1,8 @@
 """Naive baseline for hourly SE3 prices: same hour yesterday, scored on validation.
 
 Run from the project root:
-    python models/baseline.py              # evaluate, result shown on /models
+    python models/baseline.py              # evaluate on validation, result shown on /models
+    python models/baseline.py --test       # evaluate on the test period instead (use once, at the end)
     python models/baseline.py --forecast   # release a forecast for the hours after the last known price (/mcp)
 """
 import sys
@@ -43,10 +44,12 @@ def main():
     test = price[TEST_START:TEST_END]  # use once, at the end
     print(f"train {len(train)} hours, val {len(val)} hours, test {len(test)} hours")
 
-    pred = price.shift(freq="24h").reindex(val.index)
+    on = "test" if "--test" in sys.argv[1:] else "val"
+    actual = test if on == "test" else val
+    pred = price.shift(freq="24h").reindex(actual.index)
 
-    metrics = {"MAE": mean_absolute_error(val, pred), "RMSE": root_mean_squared_error(val, pred), "R2": r2_score(val, pred)}
-    print('Validation results')
+    metrics = {"MAE": mean_absolute_error(actual, pred), "RMSE": root_mean_squared_error(actual, pred), "R2": r2_score(actual, pred)}
+    print('Test results' if on == "test" else 'Validation results')
     for name, value in metrics.items():
         print(f"{name + ':':6}{value:.4f}")
 
@@ -54,7 +57,7 @@ def main():
         model="Naive baseline",
         params={"method": "same hour yesterday", "lag_hours": 24, "target": "SEK_per_kWh"},
         split={"train": period(train), "val": period(val), "test": period(test)},
-        evaluated_on="val",
+        evaluated_on=on,
         metrics=metrics,
         seconds=time.perf_counter() - started,
     )

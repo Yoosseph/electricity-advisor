@@ -98,11 +98,11 @@ async function forecastPrices(env, { hours = 24, model }) {
   ).bind(last).all();
   if (!released.length) throw new Error("No forecast has been released yet.");
 
-  // Latest validation MAE per model, from the runs on /models (newest first).
+  // Latest validation MAE per model, from the runs on /models (newest first; test runs are ignored).
   const mae = {};
   for (const r of (await env.DB.prepare("SELECT run FROM model_runs ORDER BY id DESC").all()).results) {
     const run = JSON.parse(r.run);
-    if (!(run.model in mae)) mae[run.model] = run.metrics?.MAE;
+    if (run.evaluated_on === "val" && !(run.model in mae)) mae[run.model] = run.metrics?.MAE;
   }
   const pick = model
     ? released.find((r) => r.model === model)

@@ -52,8 +52,9 @@ def upload_forecast(model, forecast):
     site = env["SITE_URL"].rstrip("/")
     if model != BASELINE:
         mae = {}
-        for run in requests.get(site + "/api/results", timeout=30).json():  # newest first
-            mae.setdefault(run["model"], run["metrics"]["MAE"])
+        for run in requests.get(site + "/api/results", timeout=30).json():  # newest first; the gate uses validation only
+            if run.get("evaluated_on") == "val":
+                mae.setdefault(run["model"], run["metrics"]["MAE"])
         if model not in mae or mae[model] > mae.get(BASELINE, float("inf")):
             print(f"gate: not released (validation MAE {mae.get(model)} vs baseline {mae.get(BASELINE)})")
             return
