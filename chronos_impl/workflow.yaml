@@ -1,0 +1,68 @@
+# Model workflow: validate -> process -> split -> forecast -> evaluate -> present (Chronos-2).
+# Everything `python -m workflow.run` does is driven by this file, and the file is
+# logged to MLflow with every run.
+
+zone: SE3
+timezone: Europe/Stockholm
+
+data:
+  # The only place that knows how the input file looks. If the data processing changes,
+  # point these settings at the new file/columns; nothing else needs to change.
+  file: processed/dataset_hourly_SE3.csv   # path inside data/ (or an absolute path)
+  time_column: time_utc                    # interval start, ISO 8601 in UTC
+  target_column: SEK_per_kWh               # the price to forecast
+  target_scale: 100                        # multiply to get öre/kWh (SEK/kWh * 100)
+  frequency: 1h                            # step of the input file: 1h or 15min
+  manifest: manifest.json                  # data contract inside data/; its build.sha256 is
+                                           # compared with the file and logged ("" = skip)
+  start_date: "2024-10-01"                 # first local delivery day used (inclusive)
+  end_date: "2026-10-31"                   # last local delivery day used (inclusive)
+
+# Grid the model works on. "same" keeps the input step. "15min" repeats hourly values
+# into quarters (flagged is_upsampled) to match the 15-minute market from 2025-10-01.
+grid: same
+
+# Time-based split, grouped by delivery day (a day is never split across sets).
+# Test = every day after val_end (Aug-Oct 2026). It is locked: the default run never
+# reads it, and `--split test --final-test` is allowed exactly once per experiment.
+split:
+  version: v1
+  train_end: "2026-04-30"
+  val_end: "2026-07-31"
+
+# Day-ahead prices for delivery day D are published about 13:00 local time on D-1.
+publication_hour_local: 13
+
+# h = days beyond the last published day. h=1 is "the day after the prices we already know".
+horizons_days: [1, 2, 7]
+
+# Quantiles Chronos-2 predicts. 0.5 (median) is the point forecast that MAE/RMSE/R² score;
+# the outer two are drawn as the band in the forecast plots.
+quantiles: [0.1, 0.5, 0.9]
+
+# How results are scored. If external forecasts are added, every model is scored by the same
+# code, on the same rows (hours where every model has a forecast), per horizon.
+evaluation:
+  unit: SEK/kWh                 # SEK/kWh or öre/kWh for metrics and plots
+  # Forecasts made outside this workflow (e.g. XGBoost), scored on the same rows.
+  # CSV columns: time_utc (hour start, UTC), horizon_days, yhat (in the unit of
+  # data.target_column, i.e. SEK/kWh). Rows without horizon_days count as h=1.
+  # Paths are relative to chronos_impl/. Example:
+  #   xgboost: predictions/xgboost_val.csv
+  external_forecasts: {}
+
+chronos:
+  model_id: amazon/chronos-2    # Hugging Face model id (downloaded once, then cached)
+  revision: main                # pin a commit hash for a fully reproducible run
+  device: auto                  # auto | cpu | cuda | mps
+  context_days: 56              # history given to the model per forecast (56 d = 1344 hours)
+  batch_size: 16                # forecasts per model call; lower it if you run out of memory
+  # Past-only covariates: other columns of the input file. They are cut at the forecast
+  # issue time like the prices, so they never leak. Leave empty for a price-only model.
+  # With dataset_hourly_SE3.csv: Demand_MW, temperature_C, wind_speed_ms, cloud_cover_pct,
+  # radiation_Wm2, sunshine_s
+  past_covariates: []
+
+mlflow:
+  tracking_uri: sqlite:///mlflow.db
+  experiment: electricity-advisor-chronos2
