@@ -19,7 +19,7 @@ import { TOOLS, callTool, handleMcp, sha256 } from "./mcp.js";
 const SCHEDULE = {
   "17 * * * *": [["ingest.yml", {}]],                          // new data every hour
   "30 */3 * * *": [["baseline.yml", { task: "forecast" }]],    // baseline forecast every 3 hours
-  "45 12 * * *": [["xgboost.yml", { task: "forecast" }], ["chronos.yml", { task: "forecast" }]],  // daily, after tomorrow's prices
+  "45 13 * * *": [["xgboost.yml", { task: "forecast" }], ["chronos.yml", { task: "forecast" }]],  // daily, after tomorrow's prices
 };
 
 const COLS = ["SEK_per_kWh", "Temperature", "Wind Speed", "Cloud Coverage", "Demand_MW", "Radiation", "Sunshine"];
@@ -101,7 +101,8 @@ async function chat(req, env) {
   const { messages } = await req.json();
   const history = [
     { role: "system", content: `You answer questions about electricity prices in the SE3 bidding zone of Sweden. Use the tools for prices
-and forecasts instead of guessing, and say when a number is a forecast. Answer briefly. Now it is ${now} Swedish time.` },
+and forecasts instead of guessing, and say when a number is a forecast. Confirmed prices for the next day are published around 13:00;
+forecasts cover the hours after the last confirmed price. Round prices to two decimals. Answer briefly. Now it is ${now} Swedish time.` },
     ...messages.slice(-20).map(({ role, content }) => ({ role: role === "user" ? "user" : "assistant", content: String(content) })),
   ];
   const thinking = [];  // the model's reasoning and tool calls, shown under "Thinking" on /chat
