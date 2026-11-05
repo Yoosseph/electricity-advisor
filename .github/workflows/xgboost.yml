@@ -1,0 +1,23 @@
+name: model-xgboost
+
+# Run workflow (manual): trains and evaluates XGBoost on the API data, result posted to /models.
+# No scheduled forecast yet: its weather features are same-hour observations (see models/xgboost_hourly_price.py).
+on:
+  workflow_dispatch:
+
+jobs:
+  xgboost:
+    runs-on: ubuntu-latest
+    env:
+      SITE_URL: ${{ secrets.SITE_URL }}
+      INGEST_TOKEN: ${{ secrets.INGEST_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: models/requirements.txt
+      - run: pip install -r models/requirements.txt
+      - name: Evaluate
+        run: python models/xgboost_hourly_price.py

@@ -1,20 +1,28 @@
 name: model-baseline
 
-# Evaluates the naive baseline on the live API data and posts the result to /models.
-# Run it from the Actions tab: model-baseline -> Run workflow (or Re-run on a finished run).
+# Run workflow (manual): evaluates the naive baseline (posted to /models) and releases a new forecast.
+# Every 3 hours: releases a new forecast for the hours after the last known price, served to LLMs by /mcp.
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "30 */3 * * *"
 
 jobs:
-  evaluate:
+  baseline:
     runs-on: ubuntu-latest
+    env:
+      SITE_URL: ${{ secrets.SITE_URL }}
+      INGEST_TOKEN: ${{ secrets.INGEST_TOKEN }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: models/requirements.txt
       - run: pip install -r models/requirements.txt
-      - run: python models/baseline.py
-        env:
-          SITE_URL: ${{ secrets.SITE_URL }}
-          INGEST_TOKEN: ${{ secrets.INGEST_TOKEN }}
+      - name: Evaluate
+        if: github.event_name == 'workflow_dispatch'
+        run: python models/baseline.py
+      - name: Forecast
+        run: python models/baseline.py --forecast
