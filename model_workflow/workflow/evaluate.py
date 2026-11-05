@@ -114,10 +114,10 @@ def main(argv=None):
     split = load_split(cfg)
     if split.get("data_sha256") != meta["sha256"]:
         sys.exit("The split was made from a different model table. Re-run `python -m workflow.split`.")
-    missing = [c for c in (cfg["chronos"].get("past_covariates") or []) if c not in df_all.columns]
+    missing = [c for c in (cfg["chronos2"].get("past_covariates") or []) if c not in df_all.columns]
     if missing:
         sys.exit(f"Covariates {missing} are not in the model table. Re-run `python -m workflow.data` "
-                 "(and `workflow.split`) after changing chronos.past_covariates.")
+                 "(and `workflow.split`) after changing chronos2.past_covariates.")
 
     eval_days = sorted(split["days"][args.split])
     eval_df = df_all[df_all["delivery_date"].isin(set(eval_days))].copy()

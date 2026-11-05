@@ -10,9 +10,9 @@ from typing import Any
 
 import yaml
 
-ROOT = Path(__file__).resolve().parent.parent            # chronos_impl/
+ROOT = Path(__file__).resolve().parent.parent            # model_workflow/
 DEFAULT_CONFIG = ROOT / "workflow.yaml"
-LIMITATIONS = ROOT / "docs" / "limitations_chronos2.md"
+LIMITATIONS = ROOT / "docs" / "limitations.md"
 
 
 # Paths are read from the environment on every call so tests can point them at a temp folder.

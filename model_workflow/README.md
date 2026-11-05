@@ -1,6 +1,6 @@
 # Model workflow (all models) + MLflow
 
-Implements the workflow diagram (`docs/milestone1_workflow.png`) once, for every model:
+Implements the workflow diagram (`docs/workflow.png`) once, for every model:
 the naive baseline, the XGBoost forecaster and [Chronos-2](https://huggingface.co/amazon/chronos-2)
 (zero-shot). Each model gets the same data, split, days and horizons and is scored by the
 same code on the same hours, so the numbers compare directly.
@@ -18,20 +18,20 @@ From the repo root (`.venv/` is git-ignored):
 ```bash
 python -m venv .venv
 .venv\Scripts\activate            # Windows   (macOS/Linux: source .venv/bin/activate)
-pip install -r chronos_impl/requirements.txt
+pip install -r model_workflow/requirements.txt
 ```
 
 ## Run
 
 ```bash
-cd chronos_impl
+cd model_workflow
 python -m workflow.run                                 # all models, scored on validation
 python -m workflow.run --models naive,xgboost          # only some models (no torch needed)
 mlflow ui --backend-store-uri sqlite:///mlflow.db      # open http://127.0.0.1:5000
 ```
 
 The first Chronos-2 run downloads the model (about 0.5 GB) into the Hugging Face cache. It
-runs on CPU; a GPU is used automatically if there is one (`chronos.device`). The steps can
+runs on CPU; a GPU is used automatically if there is one (`chronos2.device`). The steps can
 also be run one at a time: `python -m workflow.data`, `python -m workflow.split`,
 `python -m workflow.evaluate`.
 
@@ -84,7 +84,7 @@ re-created by the workflow and git-ignored.
 
 ## What MLflow records
 
-Stored locally in `chronos_impl/mlflow.db` and `chronos_impl/mlruns/`, experiment
+Stored locally in `model_workflow/mlflow.db` and `model_workflow/mlruns/`, experiment
 `electricity-advisor-models`. One parent run per evaluation and one child run per model and
 horizon. Parent metrics such as `xgboost_h1_mae` or `chronos2_h7_rmse` let **Compare** show
 every model and setting in one table.
@@ -112,4 +112,4 @@ Without `--final-test` it refuses, and a model that already has a test run (in t
 store, or on the site when posting) is refused too. The validation run never sees test days,
 not even as context.
 
-Known limitations: `docs/limitations_chronos2.md`.
+Known limitations: `docs/limitations.md`.

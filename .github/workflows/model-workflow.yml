@@ -1,6 +1,6 @@
 name: model-workflow
 
-# Run workflow (manual): runs the model workflow in chronos_impl/ for the chosen models.
+# Run workflow (manual): runs the model workflow in model_workflow/ for the chosen models.
 # Data contract check -> validate -> process -> split -> forecast -> evaluate, every model on
 # the same data, split and hours. Results go to /models as "<model> (workflow, h=<h>)" and the
 # MLflow store, plots and results table are attached to the run as an artifact.
@@ -24,14 +24,14 @@ jobs:
       INGEST_TOKEN: ${{ secrets.INGEST_TOKEN }}
     defaults:
       run:
-        working-directory: chronos_impl
+        working-directory: model_workflow
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
           cache: pip
-          cache-dependency-path: chronos_impl/requirements.txt
+          cache-dependency-path: model_workflow/requirements.txt
       - name: Cache the Chronos-2 weights
         uses: actions/cache@v5
         with:
@@ -48,7 +48,7 @@ jobs:
         with:
           name: model-workflow-${{ inputs.split }}
           path: |
-            chronos_impl/mlflow.db
-            chronos_impl/mlruns/
-            chronos_impl/reports/
+            model_workflow/mlflow.db
+            model_workflow/mlruns/
+            model_workflow/reports/
           if-no-files-found: ignore

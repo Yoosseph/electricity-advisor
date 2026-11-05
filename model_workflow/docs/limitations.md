@@ -1,4 +1,4 @@
-# Limitations (model workflow)
+# Limitations
 
 1. **Zero-shot model.** Chronos-2 is used as published (amazon/chronos-2), not fine-tuned on
    SE3 prices. The training days only serve as history (context) for the forecasts.

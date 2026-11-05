@@ -75,7 +75,7 @@ def expected_intervals(day: str, tz: str, minutes: int) -> int:
 
 
 def covariate_columns(cfg: dict) -> list[str]:
-    return list((cfg.get("chronos") or {}).get("past_covariates") or [])
+    return list((cfg.get("chronos2") or {}).get("past_covariates") or [])
 
 
 # ---------------------------------------------------------------- contract + input

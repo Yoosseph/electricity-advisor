@@ -5,10 +5,20 @@
 zone: SE3
 timezone: Europe/Stockholm
 
+# Models that run (workflow/models/). All get the same data, split, days and horizons and
+# are scored on the same hours. Pick fewer with `--models naive,chronos2`.
+models: [naive, xgboost, chronos2]
+
+# h = days beyond the last published day. h=1 is "the day after the prices we already know".
+horizons_days: [1, 2, 7]
+
+# Day-ahead prices for delivery day D are published about 13:00 local time on D-1.
+publication_hour_local: 13
+
 data:
   # Where the hourly data comes from. Default: the team's dataset on the site (built by
   # pipeline/), downloaded fresh every run to data/input/SE3.csv and hashed. A local CSV
-  # path (relative to chronos_impl/) works too, e.g. data/my_export.csv.
+  # path (relative to model_workflow/) works too, e.g. data/my_export.csv.
   source: https://electricity-advisor.electricityadvisor.workers.dev/api/hourly?format=csv&from=2022-10-31
   manifest: data/manifest.json   # data contract: columns, units, ranges, roles; the input is
                                  # checked against it and its sha256 is logged with every run
@@ -16,36 +26,21 @@ data:
   start_date: "2022-11-01"       # first local delivery day used (inclusive)
   end_date: "2026-06-28"         # last local delivery day used (inclusive, end of the test set)
 
-# Grid the model works on. "same" keeps the input step. "15min" repeats hourly values
+# Grid the models work on. "same" keeps the input step. "15min" repeats hourly values
 # into quarters (flagged is_upsampled) to match the 15-minute market from 2025-10-01.
 grid: same
 
-# Time-based split, grouped by delivery day (a day is never split across sets).
-# Same periods as the team's XGBoost/naive split:
-#   train 2022-11-01 .. 2025-10-03, validation 2025-10-04 .. 2026-02-15, test 2026-02-16 .. 2026-06-28
-# (theirs cuts at hours, ours at whole local days, so the edges differ by a few hours).
-# Test = every day after val_end. It is locked: the default run never
-# reads it, and `--split test --final-test` is allowed exactly once per experiment.
+# Time-based split, grouped by delivery day (a day is never split across sets), with the
+# team's periods: train 2022-11-01 .. 2025-10-03, validation 2025-10-04 .. 2026-02-15,
+# test 2026-02-16 .. 2026-06-28. The test set is locked: only `--split test --final-test`
+# reads it, once per model.
 split:
   version: v2
   train_end: "2025-10-03"
   val_end: "2026-02-15"
 
-# Day-ahead prices for delivery day D are published about 13:00 local time on D-1.
-publication_hour_local: 13
-
-# h = days beyond the last published day. h=1 is "the day after the prices we already know".
-horizons_days: [1, 2, 7]
-
-# Quantiles Chronos-2 predicts. 0.5 (median) is the point forecast that MAE/RMSE/R² score;
-# the outer two are drawn as the band in the forecast plots.
-quantiles: [0.1, 0.5, 0.9]
-
-# Models that run (workflow/models/). All get the same data, split, days and horizons and
-# are scored on the same hours. Pick fewer with `--models naive,chronos2`.
-models: [naive, xgboost, chronos2]
-
-# Naive baseline: same hour on the last published day (T-h). No settings.
+# ---------------------------------------------------------------- model settings
+# naive: same hour on the last published day (T-h). No settings.
 
 xgboost:
   # Parameters and features come from models/xgboost_hourly_price.py (the forecaster variant).
@@ -53,18 +48,21 @@ xgboost:
   # [0, 1, 6] gives the script's 24/48/168 h lags at h=1.
   lag_days: [0, 1, 6]
 
-chronos:
+chronos2:
   model_id: amazon/chronos-2    # Hugging Face model id (downloaded once, then cached)
   revision: main                # pin a commit hash for a fully reproducible run
   device: auto                  # auto | cpu | cuda | mps
   context_days: 56              # history given to the model per forecast (56 d = 1344 hours)
   batch_size: 16                # forecasts per model call; lower it if you run out of memory
-  # Past-only covariates: other columns of the input file. They are cut at the forecast
-  # issue time like the prices, so they never leak. Leave empty for a price-only model.
+  # The median (0.5) is the point forecast that is scored; the outer two are drawn as a band.
+  quantiles: [0.1, 0.5, 0.9]
+  # Past-only covariates: other columns of the input. They are cut at the forecast issue
+  # time like the prices, so they never leak. Leave empty for a price-only model.
   # Column names as in data/manifest.json: Demand_MW, Temperature, Wind Speed,
   # Cloud Coverage, Radiation, Sunshine
   past_covariates: []
 
+# ---------------------------------------------------------------- tracking
 mlflow:
   tracking_uri: sqlite:///mlflow.db
   experiment: electricity-advisor-models

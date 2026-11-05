@@ -76,7 +76,7 @@ def build_inputs(df: pd.DataFrame, origins: list[str], max_h: int,
                  cfg: dict) -> tuple[list[dict], list[dict]]:
     """One model input per origin: price context up to the end of day K (+ past covariates)."""
     tz = cfg["timezone"]
-    ccfg = cfg["chronos"]
+    ccfg = cfg["chronos2"]
     m = grid_minutes(cfg)
     step = pd.Timedelta(minutes=m)
     n_ctx = int(ccfg["context_days"]) * (24 * 60 // m)
@@ -126,14 +126,14 @@ def rolling_forecast(pipeline, df: pd.DataFrame, target_days: list[str],
 
     Returns ({h: DataFrame[time_start_utc, yhat, q_<level>...]}, timing/run info)."""
     horizons = sorted(int(h) for h in cfg["horizons_days"])
-    quantiles = sorted(set(float(q) for q in cfg["quantiles"]) | {0.5})
+    quantiles = sorted(set(float(q) for q in cfg["chronos2"]["quantiles"]) | {0.5})
     max_h = max(horizons)
     origins = origins_for(target_days, horizons)
     inputs, meta = build_inputs(df, origins, max_h, cfg)
     # Same length for all (DST days differ by one hour): ask for the longest, cut per origin.
     pred_len = max(m["prediction_length"] for m in meta)
     t0 = time.perf_counter()
-    preds = predict_quantiles(pipeline, inputs, pred_len, quantiles, int(cfg["chronos"]["batch_size"]))
+    preds = predict_quantiles(pipeline, inputs, pred_len, quantiles, int(cfg["chronos2"]["batch_size"]))
     seconds = time.perf_counter() - t0
 
     tz = cfg["timezone"]
@@ -176,14 +176,14 @@ def check_context_timing(meta: list[dict], cfg: dict) -> dict:
 # ---------------------------------------------------------------- workflow entry point
 def forecast(df: pd.DataFrame, split: dict, eval_days: list[str], cfg: dict) -> dict:
     """No training: the train days only serve as context. See workflow/models/__init__.py."""
-    ccfg = cfg["chronos"]
+    ccfg = cfg["chronos2"]
     print(f"  loading {ccfg['model_id']} (the first run downloads it from Hugging Face)")
     pipeline = load_pipeline(ccfg)
     info = model_info(ccfg, pipeline)
     by_h, run = rolling_forecast(pipeline, df, eval_days, cfg)
     covs = ccfg.get("past_covariates") or []
     return {"forecasts": by_h,
-            "params": {**{f"chronos.{k}": v for k, v in ccfg.items()}, **info},
+            "params": {**{f"chronos2.{k}": v for k, v in ccfg.items()}, **info},
             "metrics": {"inference_seconds": run["inference_seconds"],
                         "seconds_per_forecast": run["seconds_per_forecast"]},
             "timing": {**run["context_check"], "checked": "on the actual model inputs",
