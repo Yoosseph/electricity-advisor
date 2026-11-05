@@ -13,7 +13,7 @@
 //   GET|POST|DELETE /api/keys?name=             list, create or revoke MCP API keys (same token)
 //   POST /mcp                                   MCP server for LLMs, needs "Authorization: Bearer <API key>" (see mcp.js)
 
-import { handleMcp, sha256 } from "./mcp.js";
+import { TOOLS, callTool, handleMcp, sha256 } from "./mcp.js";
 
 // Cloudflare cron (wrangler.toml) -> GitHub workflows to start, with their inputs. Times are UTC.
 const SCHEDULE = {
@@ -34,6 +34,8 @@ export default {
       if (url.pathname === "/docs") return new Response(DOCS_PAGE.replaceAll("{SITE}", url.origin), { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/data") return new Response(DATA_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/models") return new Response(MODELS_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
+      if (url.pathname === "/chat") return new Response(CHAT_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
+      if (url.pathname === "/api/chat" && req.method === "POST") return chat(req, env);
       if (url.pathname === "/mcp") return handleMcp(req, env);
       if (url.pathname === "/api/forecasts" && req.method === "POST") return addForecast(req, env);
       if (url.pathname === "/api/accuracy") return accuracy(url, env);
@@ -89,6 +91,38 @@ async function hourly(url, env) {
   return new Response(csv + "\n", {
     headers: { "content-type": "text/csv", "access-control-allow-origin": "*" },
   });
+}
+
+// Chat on /chat: an NVIDIA Nemotron model (NVIDIA_MODEL in wrangler.toml, key in the NVIDIA_API_KEY secret)
+// answers with the same tools as /mcp.
+async function chat(req, env) {
+  if (!env.NVIDIA_API_KEY) return Response.json({ reply: "The assistant is not connected yet." });
+  const now = new Date().toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" }).slice(0, 16);
+  const { messages } = await req.json();
+  const history = [
+    { role: "system", content: `You answer questions about electricity prices in the SE3 bidding zone of Sweden. Use the tools for prices
+and forecasts instead of guessing, and say when a number is a forecast. Answer briefly. Now it is ${now} Swedish time.` },
+    ...messages.slice(-20).map(({ role, content }) => ({ role: role === "user" ? "user" : "assistant", content: String(content) })),
+  ];
+  const tools = TOOLS.map(({ name, description, inputSchema }) => ({ type: "function", function: { name, description, parameters: inputSchema } }));
+  for (let step = 0; step < 5; step++) {
+    const r = await fetch("https://integrate.api.nvidia.com/v1/chat/completions", {
+      method: "POST",
+      headers: { authorization: `Bearer ${env.NVIDIA_API_KEY}`, "content-type": "application/json" },
+      body: JSON.stringify({ model: env.NVIDIA_MODEL, messages: history, tools, max_tokens: 2048 }),
+    });
+    if (!r.ok) return Response.json({ reply: `The model could not answer (${r.status}).` });
+    const answer = (await r.json()).choices[0].message;
+    if (!answer.tool_calls?.length) return Response.json({ reply: answer.content || "(no answer)" });
+    history.push({ role: "assistant", content: answer.content || "", tool_calls: answer.tool_calls });
+    for (const call of answer.tool_calls) {
+      let result;
+      try { result = await callTool(env, call.function.name, JSON.parse(call.function.arguments || "{}")); }
+      catch (e) { result = { error: e.message }; }
+      history.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(result) });
+    }
+  }
+  return Response.json({ reply: "The model used too many steps. Try a simpler question." });
 }
 
 async function latest(env) {
@@ -246,7 +280,7 @@ ${BASE_CSS}
 <body>
 <main>
   <div class="head"><h1>SE3 electricity data</h1>
-    <nav><a class="btn" href="/data">CSV data</a> <a class="btn" href="/docs">API docs</a> <a class="btn" href="/models">Model results</a></nav></div>
+    <nav><a class="btn" href="/data">CSV data</a> <a class="btn" href="/docs">API docs</a> <a class="btn" href="/models">Model results</a> <a class="btn" href="/chat">Chat</a></nav></div>
   <p>Hourly spot price (elprisetjustnu.se), load forecast (ENTSO-E) and weather (SMHI). Updated every hour.
      API: <a href="/api/hourly?format=csv">/api/hourly</a> · <a href="/api/latest">/api/latest</a> · MCP for LLMs: <a href="/docs#mcp">/mcp</a></p>
   <div class="info" tabindex="0">Current sources <b>?</b>
@@ -702,6 +736,60 @@ loadLive(30);
   renderLatest();
   render();
 })();
+</script>
+</body>
+</html>`;
+
+const CHAT_PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chat</title>
+<style>
+${BASE_CSS}
+  main { max-width: 820px; }
+  #log { display: flex; flex-direction: column; gap: 8px; min-height: 300px; max-height: calc(100vh - 300px); overflow-y: auto; }
+  .msg { max-width: 80%; padding: 8px 12px; border-radius: 10px; white-space: pre-wrap; }
+  .user { align-self: flex-end; background: var(--accent); color: var(--card); }
+  .bot { align-self: flex-start; background: var(--bg); }
+  form { display: flex; gap: 8px; }
+  textarea { flex: 1; resize: none; border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 8px; font: inherit; }
+  button { border: 0; border-radius: 6px; padding: 0 18px; background: var(--accent); color: var(--card); font-weight: 600; cursor: pointer; }
+</style>
+</head>
+<body>
+<main>
+  <p><a href="/">← Dashboard</a></p>
+  <h1>Chat</h1>
+  <p>Ask about SE3 electricity prices and forecasts.</p>
+  <div class="card" id="log"></div>
+  <form id="form"><textarea id="text" rows="2" placeholder="E.g. when is electricity cheapest tomorrow?"></textarea><button>Send</button></form>
+</main>
+<script>
+const log = document.getElementById("log"), text = document.getElementById("text"), messages = [];
+const add = (role, content) => {
+  const div = document.createElement("div");
+  div.className = "msg " + (role === "user" ? "user" : "bot");
+  div.textContent = content;
+  log.append(div);
+  log.scrollTop = log.scrollHeight;
+};
+document.getElementById("form").onsubmit = async (e) => {
+  e.preventDefault();
+  const content = text.value.trim();
+  if (!content) return;
+  text.value = "";
+  messages.push({ role: "user", content });
+  add("user", content);
+  try {
+    const r = await fetch("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ messages }) });
+    const { reply } = await r.json();
+    messages.push({ role: "assistant", content: reply });
+    add("assistant", reply);
+  } catch { add("assistant", "Could not reach the server."); }
+};
+text.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); document.getElementById("form").requestSubmit(); } };
 </script>
 </body>
 </html>`;
