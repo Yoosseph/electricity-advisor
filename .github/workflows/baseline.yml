@@ -1,0 +1,37 @@
+name: model-baseline
+
+# Run workflow (manual, task "evaluate"): scores the naive baseline (posted to /models) and releases a new forecast.
+# The Cloudflare Worker's cron starts it every 3 hours with task "forecast": only a new forecast, served by /mcp.
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: "evaluate (score + forecast) or forecast (only release a new forecast)"
+        type: choice
+        options: [evaluate, forecast]
+        default: evaluate
+      split:
+        description: "Period to score: val, or test (use once, at the end)"
+        type: choice
+        options: [val, test]
+        default: val
+
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    env:
+      SITE_URL: ${{ secrets.SITE_URL }}
+      INGEST_TOKEN: ${{ secrets.INGEST_TOKEN }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: models/requirements.txt
+      - run: pip install -r models/requirements.txt
+      - name: Evaluate
+        if: inputs.task != 'forecast'
+        run: python models/baseline.py ${{ inputs.split == 'test' && '--test' || '' }}
+      - name: Forecast
+        run: python models/baseline.py --forecast

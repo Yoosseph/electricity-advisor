@@ -1,0 +1,43 @@
+name: model-chronos
+
+# Run workflow (manual, task "evaluate"): scores Chronos-2 zero-shot (posted to /models) and releases a forecast.
+# The Cloudflare Worker's cron starts it daily after tomorrow's prices with task "forecast".
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: "evaluate (score + forecast) or forecast (only release a new forecast)"
+        type: choice
+        options: [evaluate, forecast]
+        default: evaluate
+      split:
+        description: "Period to score: val, or test (use once, at the end)"
+        type: choice
+        options: [val, test]
+        default: val
+
+jobs:
+  chronos:
+    runs-on: ubuntu-latest
+    env:
+      SITE_URL: ${{ secrets.SITE_URL }}
+      INGEST_TOKEN: ${{ secrets.INGEST_TOKEN }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: models/requirements.txt
+      - name: Cache the Chronos-2 weights
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/huggingface
+          key: chronos-2
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -r models/requirements.txt "chronos-forecasting>=2.1"
+      - name: Evaluate
+        if: inputs.task != 'forecast'
+        run: python models/chronos2.py ${{ inputs.split == 'test' && '--test' || '' }}
+      - name: Forecast
+        run: python models/chronos2.py --forecast

@@ -309,3 +309,58 @@ There are two separate processes:
 2. **User-facing inference and planning:** The assistant receives questions, calls MCP tools, retrieves confirmed prices or forecasts, calculates recommendations, checks the result, and answers the user.
 
 The GitHub Actions data pipeline does **not** need to run every time someone asks a question. The running application uses the latest validated data and approved model.
+
+---
+
+## Live data pipeline and dashboard
+
+The KNIME workflow `XGboost 1.knwf` is converted to Python in `pipeline/`. A GitHub Actions job (`.github/workflows/ingest.yml`), started every hour by the Worker's cron, runs it and uploads the result to a Cloudflare Worker (`worker/`) that stores it in D1 and serves a dashboard and an API.
+
+- `pipeline/sources.py`: fetches elprisetjustnu.se (SE3 prices), ENTSO-E (day-ahead load forecast) and SMHI (weather).
+- `pipeline/build.py`: one row per UTC hour, same columns as the KNIME `data.csv` plus `time_utc`. Missing values stay empty instead of dropping the hour.
+- `worker/src/index.js`: dashboard at `/`, CSV view at `/data`, API docs at `/docs`, `GET /api/hourly?from=YYYY-MM-DD&to=YYYY-MM-DD&format=csv|json&resolution=day` (`resolution=day` gives daily averages), `GET /api/latest`, and `POST /api/ingest` for the pipeline.
+
+Fixes compared with the KNIME output: no hours lost in joins, timestamps carry a UTC offset (no duplicates on DST days), SMHI `latest-months` is included so recent weather is present, cloud code 113 is set to 100, and sunshine/radiation are labelled with the hour they cover.
+
+### Setup
+
+```bash
+cd worker
+npx wrangler login
+npx wrangler d1 create electricity-advisor          # paste the database_id into wrangler.toml
+npx wrangler d1 execute electricity-advisor --remote --file schema.sql
+npx wrangler secret put INGEST_TOKEN                # any long random string
+npx wrangler secret put GITHUB_TOKEN                # lets the Worker's cron start the GitHub workflows, see below
+npx wrangler deploy                                 # prints the site URL
+```
+
+In GitHub, add the repository secrets `ENTSOE_API_KEY`, `SITE_URL` (the URL from deploy) and `INGEST_TOKEN` (same value as above). Then run the `ingest` workflow manually with start `2022-11-01` once to backfill. After that it runs every hour.
+
+GitHub's own schedule skips runs when GitHub is busy, so the Worker's Cron Triggers (`worker/wrangler.toml`, `SCHEDULE` in `worker/src/index.js`) start the workflows instead: `ingest` every hour, the baseline forecast every 3 hours, and the XGBoost and Chronos forecasts daily after tomorrow's prices are published. `GITHUB_TOKEN` is a fine-grained GitHub token for this repository only, with the permission Actions: Read and write.
+
+Local run without the site: `pip install -r pipeline/requirements.txt` and `python -m pipeline.build --start 2026-10-01 --csv data.csv` (needs `ENTSOE_API_KEY`).
+
+Training data: `pd.read_csv("<SITE_URL>/api/hourly?from=2022-11-01&format=csv")`.
+
+### Models and results
+
+| Workflow | Script | Model | Forecast |
+|---|---|---|---|
+| `model-baseline` | `models/baseline.py` | price at the same hour 24 h earlier | every 3 hours |
+| `model-xgboost` | `models/xgboost_hourly_price.py` | `XGBoost`: weather, demand, calendar and lagged prices (evaluation only, same-hour weather is not known in advance); `XGBoost forecaster`: calendar and lagged prices only | daily, retrained on all data |
+| `model-chronos` | `models/chronos2.py` | Chronos-2 (Zakariya), pretrained, zero-shot on the price history | daily |
+
+Run a workflow from the Actions tab with Run workflow: task `evaluate` scores the model on the same validation period for every model (or `test` with the split option, once, at the end) and posts the parameters, split, runtime and MAE/RMSE/R² to `/models` through `models/report.py`. The Model results page also shows live accuracy: released forecasts compared with the real prices once they are published. After pulling this, run `npx wrangler d1 execute electricity-advisor --remote --file schema.sql` in `worker/` once to create the `model_runs` table.
+
+### MCP server and forecasts
+
+`POST /mcp` on the site is an MCP server (Streamable HTTP) for LLMs with the tools `get_prices(date)` and `forecast_prices(hours, model)`. Each model's workflow releases a forecast for the 24 hours after the last known price. A model other than the baseline is only released if its latest validation MAE is at least as good as the baseline's (`models/report.py`), and `forecast_prices` defaults to the released model with the lowest validation MAE.
+
+Keys are made with the INGEST_TOKEN and shown once; `-X DELETE` revokes one and a plain GET lists them:
+
+```
+curl -X POST "<SITE_URL>/api/keys?name=yoseph" -H "Authorization: Bearer <INGEST_TOKEN>"
+claude mcp add --transport http electricity-advisor <SITE_URL>/mcp --header "Authorization: Bearer <API key>"
+```
+
+After pulling this, run `npx wrangler d1 execute electricity-advisor --remote --file schema.sql` in `worker/` once more to create the `forecasts` and `api_keys` tables.

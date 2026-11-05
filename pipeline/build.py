@@ -1,0 +1,53 @@
+"""Build the hourly SE3 table (same columns as the KNIME data.csv) and upload it.
+
+    python -m pipeline.build                       # last 3 local days + tomorrow -> site
+    python -m pipeline.build --start 2022-11-01    # backfill
+    python -m pipeline.build --csv data.csv        # write a file instead of uploading
+
+Needs ENTSOE_API_KEY, and SITE_URL + INGEST_TOKEN when uploading.
+"""
+import argparse
+
+import pandas as pd
+
+from . import sources
+from .upload import upload
+
+COLUMNS = ["time_utc", "Time", "SEK_per_kWh", "Temperature", "Wind Speed",
+           "Cloud Coverage", "Demand_MW", "Radiation", "Sunshine"]
+
+
+def build(first_day, last_day):
+    """One row per UTC hour of the local days first_day..last_day. Missing values stay empty."""
+    start = pd.Timestamp(first_day).tz_localize(sources.TZ).tz_convert("UTC")
+    end = (pd.Timestamp(last_day) + pd.Timedelta(days=1)).tz_localize(sources.TZ).tz_convert("UTC")
+    grid = pd.date_range(start, end, freq="h", inclusive="left")
+
+    df = pd.DataFrame(index=grid)
+    df["SEK_per_kWh"] = sources.prices(first_day, last_day)
+    df["Demand_MW"] = sources.demand(start, end)
+    df = df.join(sources.weather(start))
+
+    df["time_utc"] = grid.strftime("%Y-%m-%dT%H:%M:%SZ")
+    df["Time"] = [t.isoformat(timespec="minutes") for t in grid.tz_convert(sources.TZ)]
+    return df[COLUMNS].reset_index(drop=True)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    today = pd.Timestamp.now(tz=sources.TZ).normalize().tz_localize(None)
+    ap.add_argument("--start", default=str((today - pd.Timedelta(days=3)).date()))
+    ap.add_argument("--end", default=str((today + pd.Timedelta(days=1)).date()), help="last local day (default tomorrow)")
+    ap.add_argument("--csv", help="write to this file instead of uploading")
+    a = ap.parse_args()
+
+    df = build(a.start, a.end)
+    print(f"{len(df)} hours, missing per column:\n{df.isna().sum().to_string()}")
+    if a.csv:
+        df.to_csv(a.csv, index=False)
+    else:
+        upload(df)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,707 @@
+// Dashboard + API for the hourly SE3 data in D1.
+//   GET  /                                     dashboard
+//   GET  /data?days=N|all                      CSV view of the data
+//   GET  /docs                                 how to use the API
+//   GET  /models                               model results page
+//   GET  /api/hourly?from=&to=&format=csv|json&resolution=day
+//                                               rows with from <= time_utc < to (default: last 7 days onward)
+//   GET  /api/latest                            first hour stored, last hour with data and missing hours (7 days) per column
+//   POST /api/ingest                            upsert rows, needs "Authorization: Bearer <INGEST_TOKEN>"
+//   GET  /api/results, POST /api/results        model runs (POST needs the same token)
+//   POST /api/forecasts                         release a model's forecast (same token)
+//   GET  /api/accuracy?days=                     released forecasts vs confirmed prices, per model
+//   GET|POST|DELETE /api/keys?name=             list, create or revoke MCP API keys (same token)
+//   POST /mcp                                   MCP server for LLMs, needs "Authorization: Bearer <API key>" (see mcp.js)
+
+import { handleMcp, sha256 } from "./mcp.js";
+
+// Cloudflare cron (wrangler.toml) -> GitHub workflows to start, with their inputs. Times are UTC.
+const SCHEDULE = {
+  "17 * * * *": [["ingest.yml", {}]],                          // new data every hour
+  "30 */3 * * *": [["baseline.yml", { task: "forecast" }]],    // baseline forecast every 3 hours
+  "45 12 * * *": [["xgboost.yml", { task: "forecast" }], ["chronos.yml", { task: "forecast" }]],  // daily, after tomorrow's prices
+};
+
+const COLS = ["SEK_per_kWh", "Temperature", "Wind Speed", "Cloud Coverage", "Demand_MW", "Radiation", "Sunshine"];
+const ALL = ["time_utc", "Time", ...COLS];
+const q = (c) => `"${c}"`;
+
+export default {
+  async fetch(req, env) {
+    const url = new URL(req.url);
+    try {
+      if (url.pathname === "/") return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
+      if (url.pathname === "/docs") return new Response(DOCS_PAGE.replaceAll("{SITE}", url.origin), { headers: { "content-type": "text/html; charset=utf-8" } });
+      if (url.pathname === "/data") return new Response(DATA_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
+      if (url.pathname === "/models") return new Response(MODELS_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
+      if (url.pathname === "/mcp") return handleMcp(req, env);
+      if (url.pathname === "/api/forecasts" && req.method === "POST") return addForecast(req, env);
+      if (url.pathname === "/api/accuracy") return accuracy(url, env);
+      if (url.pathname === "/api/keys") return keys(req, url, env);
+      if (url.pathname === "/api/results") return req.method === "POST" ? addResult(req, env) : results(env);
+      if (url.pathname === "/api/hourly") return hourly(url, env);
+      if (url.pathname === "/api/latest") return latest(env);
+      if (url.pathname === "/api/ingest" && req.method === "POST") return ingest(req, env);
+      return new Response("Not found", { status: 404 });
+    } catch (e) {
+      return json({ error: String(e) }, 500);
+    }
+  },
+
+  scheduled(event, env, ctx) {
+    ctx.waitUntil(startWorkflows(SCHEDULE[event.cron] || [], env));
+  },
+};
+
+async function startWorkflows(list, env) {
+  for (const [file, inputs] of list) {
+    const r = await fetch(`https://api.github.com/repos/${env.GITHUB_REPO}/actions/workflows/${file}/dispatches`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${env.GITHUB_TOKEN}`, accept: "application/vnd.github+json", "user-agent": "electricity-advisor" },
+      body: JSON.stringify({ ref: "main", inputs }),
+    });
+    if (!r.ok) console.error(`could not start ${file}: ${r.status} ${await r.text()}`);
+  }
+}
+
+function json(data, status = 200) {
+  return Response.json(data, { status, headers: { "access-control-allow-origin": "*" } });
+}
+
+function daysAgo(n) {
+  return new Date(Date.now() - n * 864e5).toISOString().slice(0, 10);
+}
+
+async function hourly(url, env) {
+  const from = url.searchParams.get("from") || daysAgo(7);
+  const to = url.searchParams.get("to") || "9999";
+  // resolution=day: one row per Swedish day with daily means (used by the dashboard for long ranges).
+  const daily = url.searchParams.get("resolution") === "day";
+  const cols = daily
+    ? `MIN(time_utc) AS time_utc, substr("Time", 1, 10) AS "Time", ${COLS.map((c) => `AVG(${q(c)}) AS ${q(c)}`).join(", ")}`
+    : ALL.map(q).join(", ");
+  const { results } = await env.DB.prepare(
+    `SELECT ${cols} FROM hourly WHERE time_utc >= ?1 AND time_utc < ?2 ` +
+      `${daily ? `GROUP BY substr("Time", 1, 10) ` : ""}ORDER BY time_utc`
+  ).bind(from, to).all();
+  if (url.searchParams.get("format") !== "csv") return json(results);
+  const csv = [ALL.join(","), ...results.map((r) => ALL.map((c) => r[c] ?? "").join(","))].join("\n");
+  return new Response(csv + "\n", {
+    headers: { "content-type": "text/csv", "access-control-allow-origin": "*" },
+  });
+}
+
+async function latest(env) {
+  const now = new Date().toISOString().slice(0, 13) + ":00:00Z";
+  const since = new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 13) + ":00:00Z";
+  // Only the last 30 days are scanned, to stay far below D1's free read quota.
+  const row = await env.DB.prepare(
+    `SELECT (SELECT MIN(time_utc) FROM hourly) AS first_hour, MAX(updated_at) AS updated_at, ` +
+      COLS.map((c, i) => `MAX(CASE WHEN ${q(c)} IS NOT NULL THEN time_utc END) AS l${i}, ` +
+        `SUM(${q(c)} IS NOT NULL AND time_utc >= ?1 AND time_utc < ?2) AS n${i}`).join(", ") +
+      ` FROM hourly WHERE time_utc >= ?3`
+  ).bind(since, now, daysAgo(30)).first();
+  const columns = Object.fromEntries(COLS.map((c, i) => [c, { last: row[`l${i}`], missing_7d: 168 - (row[`n${i}`] || 0) }]));
+  return json({ first_hour: row.first_hour, updated_at: row.updated_at, columns });
+}
+
+const authorized = (req, env) => env.INGEST_TOKEN && req.headers.get("authorization") === `Bearer ${env.INGEST_TOKEN}`;
+
+async function results(env) {
+  const { results } = await env.DB.prepare("SELECT id, created_at, run FROM model_runs ORDER BY id DESC LIMIT 500").all();
+  return json(results.map((r) => ({ ...JSON.parse(r.run), id: r.id, created_at: r.created_at })));
+}
+
+async function addResult(req, env) {
+  if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
+  const run = await req.json();
+  if (typeof run?.model !== "string" || typeof run?.metrics !== "object")
+    return json({ error: "expected a run with model and metrics" }, 400);
+  await env.DB.prepare("INSERT INTO model_runs (created_at, run) VALUES (?1, ?2)")
+    .bind(new Date().toISOString(), JSON.stringify(run)).run();
+  return json({ saved: run.model });
+}
+
+// Keep the newest forecast per model and hour, for a year (used for live accuracy).
+async function addForecast(req, env) {
+  if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
+  const { model, version, forecast } = await req.json();
+  if (typeof model !== "string" || !Array.isArray(forecast) ||
+      forecast.some((r) => !/^\d{4}-\d\d-\d\dT\d\d:00:00Z$/.test(r.time_utc) || typeof r.SEK_per_kWh !== "number"))
+    return json({ error: "expected model and a forecast list of {time_utc, SEK_per_kWh}" }, 400);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM forecasts WHERE model = ?1 AND time_utc < ?2").bind(model, daysAgo(365)),
+    env.DB.prepare(
+      `INSERT INTO forecasts (model, time_utc, "SEK_per_kWh", version, created_at) ` +
+        `SELECT ?1, json_extract(value, '$.time_utc'), json_extract(value, '$.SEK_per_kWh'), ?2, ?3 FROM json_each(?4) WHERE true ` +
+        `ON CONFLICT(model, time_utc) DO UPDATE SET "SEK_per_kWh" = excluded."SEK_per_kWh", version = excluded.version, created_at = excluded.created_at`
+    ).bind(model, version || "", new Date().toISOString(), JSON.stringify(forecast)),
+  ]);
+  return json({ released: model, hours: forecast.length });
+}
+
+// Live accuracy: for each hour the stored forecast is the last one made before the real price was published,
+// so this measures the forecasts as they were actually served.
+async function accuracy(url, env) {
+  const days = Math.min(Math.max(parseInt(url.searchParams.get("days")) || 30, 1), 365);
+  const { results } = await env.DB.prepare(
+    `SELECT f.model, COUNT(*) AS hours, AVG(ABS(f."SEK_per_kWh" - h."SEK_per_kWh")) AS MAE,
+            AVG((f."SEK_per_kWh" - h."SEK_per_kWh") * (f."SEK_per_kWh" - h."SEK_per_kWh")) AS MSE,
+            AVG(f."SEK_per_kWh" - h."SEK_per_kWh") AS bias, MIN(f.time_utc) AS first, MAX(f.time_utc) AS last
+     FROM forecasts f JOIN hourly h ON h.time_utc = f.time_utc
+     WHERE h."SEK_per_kWh" IS NOT NULL AND f.time_utc >= ?1 GROUP BY f.model ORDER BY MAE`
+  ).bind(daysAgo(days)).all();
+  return json(results.map(({ MSE, ...r }) => ({ ...r, RMSE: Math.sqrt(MSE) })));
+}
+
+// MCP API keys. Only a SHA-256 hash is stored; the key itself is shown once when created.
+async function keys(req, url, env) {
+  if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
+  if (req.method === "GET") return json((await env.DB.prepare("SELECT name, created_at FROM api_keys ORDER BY name").all()).results);
+  const name = url.searchParams.get("name");
+  if (!name) return json({ error: "add ?name=" }, 400);
+  if (req.method === "DELETE") {
+    const { meta } = await env.DB.prepare("DELETE FROM api_keys WHERE name = ?1").bind(name).run();
+    return json({ revoked: meta.changes ? name : null });
+  }
+  if (req.method !== "POST") return json({ error: "use GET, POST or DELETE" }, 405);
+  const key = "ea_" + [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const added = await env.DB.prepare("INSERT OR IGNORE INTO api_keys (name, key_hash, created_at) VALUES (?1, ?2, ?3)")
+    .bind(name, await sha256(key), new Date().toISOString()).run();
+  if (!added.meta.changes) return json({ error: "a key with this name exists; DELETE it first" }, 409);
+  return json({ name, key, note: "Shown once. Send it as Authorization: Bearer <key> to /mcp." });
+}
+
+async function ingest(req, env) {
+  if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
+  const rows = await req.json();
+  if (!Array.isArray(rows) || rows.some((r) => !/^\d{4}-\d\d-\d\dT\d\d:00:00Z$/.test(r.time_utc) || !r.Time))
+    return json({ error: "expected an array of rows with time_utc and Time" }, 400);
+  // Upsert all rows in one statement. A null never overwrites an existing value.
+  await env.DB.prepare(
+    `INSERT INTO hourly (${ALL.map(q).join(", ")}, updated_at) ` +
+      `SELECT ${ALL.map((c) => `json_extract(value, '$."${c}"')`).join(", ")}, ?2 FROM json_each(?1) WHERE true ` +
+      `ON CONFLICT(time_utc) DO UPDATE SET ` +
+      COLS.map((c) => `${q(c)} = COALESCE(excluded.${q(c)}, ${q(c)})`).join(", ") +
+      `, updated_at = excluded.updated_at`
+  ).bind(JSON.stringify(rows), new Date().toISOString()).run();
+  return json({ upserted: rows.length });
+}
+
+// Shared by the dashboard and the /data page.
+const BASE_CSS = `
+  :root { --bg: #f7f7f5; --card: #fff; --text: #1d1d1b; --muted: #6b6b66; --line: #e3e3de; --accent: #2a6fdb; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #161615; --card: #1f1f1d; --text: #ececea; --muted: #9a9a94; --line: #33332f; --accent: #6ea0ff; } }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px 16px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p { color: var(--muted); margin: 0 0 20px; }
+  a { color: var(--accent); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  .card h2 { font-size: 15px; margin: 0 0 8px; }
+  .range button { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+  .range button.on { border-color: var(--accent); color: var(--accent); }
+  .range input { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 3px 6px; font: inherit; }
+`;
+
+const PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SE3 Electricity Data</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+${BASE_CSS}
+  .chart { position: relative; height: 260px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  td.warn { color: #d9822b; }
+  .range form { margin: 10px 0 6px; }
+  .muted { color: var(--muted); font-size: 14px; }
+  .overflow { overflow-x: auto; }
+  .scroll { max-height: 320px; overflow: auto; }
+  .scroll th { position: sticky; top: 0; background: var(--card); }
+  tr.now td { font-weight: 600; }
+  tr.future td { color: var(--muted); }
+  .info { position: relative; display: inline-block; margin: -12px 0 20px; color: var(--muted); cursor: help; outline: none; }
+  .info b { display: inline-block; width: 18px; height: 18px; line-height: 18px; text-align: center; border-radius: 50%; border: 1px solid var(--muted); font-size: 12px; }
+  .info .tip { display: none; box-sizing: border-box; position: absolute; left: 0; top: 26px; z-index: 10; width: min(480px, calc(100vw - 32px)); padding: 12px 14px;
+    background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.25); font-size: 13px; cursor: auto; }
+  .info:hover .tip, .info:focus .tip { display: block; }
+  .tip p { color: var(--text); margin: 0 0 8px; }
+  .tip p:last-child { margin: 0; color: var(--muted); }
+  .head { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: center; margin-bottom: 4px; }
+  .head h1 { margin: 0; }
+  .btn { display: inline-block; padding: 7px 16px; border-radius: 6px; background: var(--accent); color: var(--card); font-weight: 600; font-size: 14px; text-decoration: none; }
+  .btn:hover { opacity: .85; }
+  .bar { display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; }
+  body.grid main { max-width: 1600px; }
+  body.grid #charts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }
+  body.grid #charts .card { margin: 0; }
+  body.grid .chart { height: max(200px, calc((100vh - 400px) / 2)); }
+  @media (max-width: 800px) { body.grid #charts { grid-template-columns: 1fr; } body.grid .chart { height: 260px; } }
+</style>
+</head>
+<body>
+<main>
+  <div class="head"><h1>SE3 electricity data</h1>
+    <nav><a class="btn" href="/data">CSV data</a> <a class="btn" href="/docs">API docs</a> <a class="btn" href="/models">Model results</a></nav></div>
+  <p>Hourly spot price (elprisetjustnu.se), load forecast (ENTSO-E) and weather (SMHI). Updated every hour.
+     API: <a href="/api/hourly?format=csv">/api/hourly</a> · <a href="/api/latest">/api/latest</a></p>
+  <div class="info" tabindex="0">Current sources <b>?</b>
+    <div class="tip">
+      <p><strong>Price – elprisetjustnu.se</strong><br>SE3 spot price in SEK/kWh, excl. VAT and fees, from the Nord Pool day-ahead auction.
+        All of tomorrow's prices are published once a day, around 13:00. Quarter-hour prices are averaged per hour.</p>
+      <p><strong>Load forecast – ENTSO-E</strong><br>Day-ahead total load forecast for SE3 in MW, sent in by Svenska kraftnät.
+        Published once a day, before noon, for the next day.</p>
+      <p><strong>Weather – SMHI</strong><br>Hourly observations: temperature (station 84050), wind (64510 Växjö A), cloud cover (52240),
+        radiation and sunshine (64565 Växjö Sol). Published every hour, about 1–2 hours behind. Radiation and sunshine are totals for the hour and arrive after it ends.</p>
+      <p>The site fetches the last 3 days and tomorrow every hour, at about :17.</p>
+    </div>
+  </div>
+  <div class="range card">
+    <div class="bar"><div><button data-h="48">Latest 2 days</button> <button data-d="7" class="on">7 days</button>
+      <button data-d="30">30 days</button> <button data-d="365">1 year</button> <button data-d="all">All data</button></div>
+      <div>Layout <button data-layout="grid">Grid</button> <button data-layout="list">List</button></div></div>
+    <form id="custom">From <input type="date" id="from" required> to <input type="date" id="to" required> <button>Show</button></form>
+    <div id="shown" class="muted"></div>
+  </div>
+  <div id="charts">
+  <div class="card"><h2>Spot price (SEK/kWh, excl. VAT and fees)</h2><div class="chart"><canvas id="price"></canvas></div></div>
+  <div class="card"><h2>Load forecast (MW)</h2><div class="chart"><canvas id="demand"></canvas></div></div>
+  <div class="card"><h2>Temperature (°C) and wind speed (m/s)</h2><div class="chart"><canvas id="weather"></canvas></div></div>
+  <div class="card"><h2>Radiation (W/m²) and cloud coverage (%)</h2><div class="chart"><canvas id="sun"></canvas></div></div>
+  </div>
+  <div class="card"><h2>Latest hours</h2><p class="muted">Last 24 hours and every published hour ahead. Grey rows are upcoming: their price is the published day-ahead price, weather is not observed yet.</p>
+    <div class="scroll overflow"><table id="latest"></table></div></div>
+  <div class="card overflow"><h2>Data status</h2><table id="status"></table></div>
+</main>
+<script>
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const fmt = (t) => new Date(t).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm", dateStyle: "short", timeStyle: "short" });
+const charts = {};
+
+function draw(id, rows, series) {
+  charts[id]?.destroy();
+  const daily = rows[0]?.Time.length === 10;  // daily averages: label by date only
+  const span = Date.parse(rows.at(-1)?.time_utc) - Date.parse(rows[0]?.time_utc);
+  const tick = (v) => (daily || span > 3 * 864e5 ? fmt(v).slice(0, 10) : fmt(v));
+  charts[id] = new Chart(document.getElementById(id), {
+    type: "line",
+    data: { datasets: series.map(([col, color, axis]) => ({
+      label: col, borderColor: color, backgroundColor: color, yAxisID: axis || "y",
+      data: rows.map((r) => ({ x: Date.parse(r.time_utc), y: r[col] })),
+      pointRadius: 0, borderWidth: 1.5, stepped: col === "SEK_per_kWh", spanGaps: false })) },
+    options: {
+      animation: false, maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
+      plugins: { legend: { display: series.length > 1, labels: { color: css("--muted") } },
+                 tooltip: { callbacks: { title: (i) => (daily ? fmt(i[0].parsed.x).slice(0, 10) : fmt(i[0].parsed.x)) } } },
+      scales: {
+        x: { type: "linear", min: Date.parse(rows[0]?.time_utc), max: Date.parse(rows.at(-1)?.time_utc), ticks: { color: css("--muted"), maxTicksLimit: 8, callback: tick }, grid: { color: css("--line") } },
+        y: { ticks: { color: css("--muted") }, grid: { color: css("--line") } },
+        y2: { display: series.some((s) => s[2]), position: "right", ticks: { color: css("--muted") }, grid: { display: false } },
+      },
+    },
+  });
+}
+
+// from/to are Date objects. Ranges over 60 days are shown as daily averages.
+async function load(from, to) {
+  const iso = (d) => d.toISOString().slice(0, 19) + "Z";
+  const daily = (to || Date.now()) - from > 60 * 864e5;
+  const rows = await (await fetch("/api/hourly?from=" + iso(from) + (to ? "&to=" + iso(to) : "") + (daily ? "&resolution=day" : ""))).json();
+  const blue = css("--accent");
+  draw("price", rows, [["SEK_per_kWh", blue]]);
+  draw("demand", rows, [["Demand_MW", "#7a5cc7"]]);
+  draw("weather", rows, [["Temperature", "#d9532b"], ["Wind Speed", "#2a9d8f", "y2"]]);
+  draw("sun", rows, [["Radiation", "#e0a400"], ["Cloud Coverage", "#8a8a85", "y2"]]);
+  document.getElementById("shown").textContent = rows.length
+    ? "Showing " + fmt(rows[0].time_utc).slice(0, 10) + " – " + fmt(rows.at(-1).time_utc).slice(0, 10) + " · " +
+      rows.length + (daily ? " days (daily averages)" : " hours")
+    : "No data in this range.";
+}
+
+const LABELS = { SEK_per_kWh: "Price SEK/kWh", Demand_MW: "Load MW", Temperature: "Temp °C", "Wind Speed": "Wind m/s",
+                 "Cloud Coverage": "Cloud %", Radiation: "Radiation W/m²", Sunshine: "Sunshine s" };
+async function latestTable() {
+  const since = new Date(Date.now() - 24 * 36e5).toISOString().slice(0, 13) + ":00:00Z";
+  const rows = (await (await fetch("/api/hourly?from=" + since)).json()).reverse();
+  const now = new Date().toISOString().slice(0, 13) + ":00:00Z";
+  const cell = (c, v) => v == null ? "–" : c === "SEK_per_kWh" ? v.toFixed(3) : Math.round(v * 10) / 10;
+  document.getElementById("latest").innerHTML =
+    "<tr><th>Time (Swedish)</th>" + Object.values(LABELS).map((l) => "<th>" + l + "</th>").join("") + "</tr>" +
+    rows.map((r) => "<tr class=" + (r.time_utc === now ? "now" : r.time_utc > now ? "future" : "") + "><td>" + fmt(r.time_utc) +
+      "</td>" + Object.keys(LABELS).map((c) => "<td>" + cell(c, r[c]) + "</td>").join("") + "</tr>").join("");
+}
+
+async function status() {
+  const s = await (await fetch("/api/latest")).json();
+  document.getElementById("status").innerHTML =
+    "<tr><th>Column</th><th>Latest hour with data</th><th>Missing hours, last 7 days</th></tr>" +
+    Object.entries(s.columns).map(([c, v]) =>
+      "<tr><td>" + c + "</td><td>" + (v.last ? fmt(v.last) : "–") + "</td><td class=" + (v.missing_7d ? "warn" : "") + ">" + v.missing_7d + "</td></tr>").join("") +
+    "<tr><td colspan=3>Data from " + (s.first_hour ? fmt(s.first_hour) : "–") + ", last upload " + (s.updated_at ? fmt(s.updated_at) : "–") + "</td></tr>";
+}
+
+const buttons = document.querySelectorAll(".range button[data-d], .range button[data-h]");
+const pick = (b) => buttons.forEach((x) => x.classList.toggle("on", x === b));
+buttons.forEach((b) => b.onclick = () => {
+  pick(b);
+  const d = b.dataset.d, h = b.dataset.h;
+  load(d === "all" ? new Date("2000-01-01") : new Date(Date.now() - (h ? h * 36e5 : d * 864e5)));
+});
+document.getElementById("custom").onsubmit = (e) => {
+  e.preventDefault();
+  pick(null);
+  const to = new Date(document.getElementById("to").value + "T00:00");
+  load(new Date(document.getElementById("from").value + "T00:00"), new Date(to.getTime() + 864e5));
+};
+// Grid (2x2 charts, default) or list layout, remembered per browser.
+const setLayout = (l) => {
+  document.body.classList.toggle("grid", l === "grid");
+  document.querySelectorAll("[data-layout]").forEach((b) => b.classList.toggle("on", b.dataset.layout === l));
+  try { localStorage.layout = l; } catch {}
+};
+document.querySelectorAll("[data-layout]").forEach((b) => b.onclick = () => setLayout(b.dataset.layout));
+let saved;
+try { saved = localStorage.layout; } catch {}
+setLayout(saved || "grid");
+status();
+latestTable();
+load(new Date(Date.now() - 7 * 864e5));
+</script>
+</body>
+</html>`;
+
+const DATA_PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SE3 Data CSV</title>
+<style>
+${BASE_CSS}
+  .muted { color: var(--muted); font-size: 14px; margin-top: 8px; }
+  .range select { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 3px 6px; font: inherit; }
+  .filters { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
+  .filters label { white-space: nowrap; }
+  pre { margin: 0; max-height: 70vh; overflow: auto; font: 12px/1.5 ui-monospace, Consolas, monospace; }
+</style>
+</head>
+<body>
+<main>
+  <p><a href="/">← Dashboard</a></p>
+  <h1>Data as CSV</h1>
+  <p>All columns, one row per hour. <code>time_utc</code> is UTC, <code>Time</code> is Swedish time. The newest rows are tomorrow's published prices and load.</p>
+  <div class="card range">
+    <form id="f">Last <input type="number" id="days" min="1" value="30" required placeholder="X" style="width: 6em"> days <button>Show</button>
+      <button type="button" id="all">All data</button> · <a id="dl" download>Download CSV</a></form>
+    <div class="filters">
+      <label>Order <select id="order"><option value="old">Oldest first</option><option value="new">Newest first</option></select></label>
+      <span>Hide rows missing:</span>
+      <label><input type="checkbox" id="any"> any column (complete rows only)</label>
+      <span id="cols" class="filters" style="margin: 0"></span>
+    </div>
+    <div id="info" class="muted"></div>
+  </div>
+  <div class="card"><pre id="csv">Loading…</pre></div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const colBoxes = () => [...document.querySelectorAll("#cols input")];
+let lines = [], label = "";
+
+async function show(days) {
+  history.replaceState(null, "", "?days=" + days);
+  // Last X days = X whole days up to and including today (browser time, Sweden), plus tomorrow if published.
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  start.setDate(start.getDate() - (days - 1));
+  const from = days === "all" ? "2000-01-01" : start.toISOString().slice(0, 19) + "Z";
+  if (days === "all") $("days").value = "";
+  label = days === "all" ? "All data" : "Last " + days + (days === 1 ? " day" : " days");
+  lines = (await (await fetch("/api/hourly?format=csv&from=" + from)).text()).trim().split("\\n");
+  if (!colBoxes().length)  // one checkbox per value column, built from the CSV header
+    $("cols").innerHTML = lines[0].split(",").slice(2).map((c) => '<label><input type="checkbox" value="' + c + '"> ' + c + "</label>").join("");
+  colBoxes().forEach((b) => b.onchange = () => { $("any").checked = colBoxes().every((x) => x.checked); render(); });
+  $("dl").download = "se3_" + (days === "all" ? "all" : "last_" + days + "_days") + ".csv";
+  render();
+}
+
+// Apply order and missing-value filters to the loaded rows, without fetching again.
+function render() {
+  const header = lines[0].split(",");
+  const need = colBoxes().filter((b) => b.checked).map((b) => header.indexOf(b.value));
+  const rows = lines.slice(1);
+  const kept = rows.filter((r) => { const v = r.split(","); return need.every((i) => v[i] !== ""); });
+  if ($("order").value === "new") kept.reverse();
+  const text = [lines[0], ...kept].join("\\n");
+  $("csv").textContent = text;
+  const dates = kept.map((r) => r.split(",")[1].slice(0, 10)).sort();
+  const hidden = rows.length - kept.length;
+  $("info").textContent = label + ": " + kept.length + " rows" + (hidden ? " (" + hidden + " hidden by filters)" : "") +
+    (kept.length ? ", " + counts(dates) + ", " + dates[0] + " to " + dates.at(-1) : "");
+  if ($("dl").href) URL.revokeObjectURL($("dl").href);
+  $("dl").href = URL.createObjectURL(new Blob([text + "\\n"], { type: "text/csv" }));  // download matches what is shown
+}
+
+// "3 days + tomorrow": whole days up to today, and whether tomorrow's published hours are included.
+function counts(dates) {
+  const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Stockholm" });
+  const all = new Set(dates), past = [...all].filter((d) => d <= today).length;
+  return past + (past === 1 ? " day" : " days") + (all.size > past ? " + tomorrow" : "");
+}
+
+$("f").onsubmit = (e) => { e.preventDefault(); show(+$("days").value); };
+$("all").onclick = () => show("all");
+$("order").onchange = render;
+$("any").onchange = () => { colBoxes().forEach((b) => b.checked = $("any").checked); render(); };
+const q = new URLSearchParams(location.search).get("days");
+if (q && q !== "all") $("days").value = q;
+show(q === "all" ? "all" : +$("days").value);
+</script>
+</body>
+</html>`;
+
+const DOCS_PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SE3 Data API</title>
+<style>
+${BASE_CSS}
+  main { max-width: 820px; }
+  h2 { font-size: 17px; margin: 0 0 8px; }
+  li { margin-bottom: 6px; }
+  pre { margin: 8px 0 0; padding: 12px; overflow: auto; background: var(--bg); border-radius: 6px; font: 13px/1.5 ui-monospace, Consolas, monospace; }
+  code { font: 13px ui-monospace, Consolas, monospace; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+</style>
+</head>
+<body>
+<main>
+  <p><a href="/">← Dashboard</a></p>
+  <h1>Using the API</h1>
+  <p>Reading is public, no key needed. One row per hour, from 2022-11-01 until tomorrow.</p>
+
+  <div class="card"><h2>Endpoint</h2>
+    <code>GET {SITE}/api/hourly</code>
+    <table>
+      <tr><th>Parameter</th><th>Meaning</th></tr>
+      <tr><td><code>from</code></td><td>Start, a UTC date or time, e.g. <code>2026-10-01</code>. Default: 7 days ago.</td></tr>
+      <tr><td><code>to</code></td><td>End, exclusive. Default: everything after <code>from</code>, including tomorrow.</td></tr>
+      <tr><td><code>format</code></td><td><code>csv</code> or <code>json</code> (default).</td></tr>
+      <tr><td><code>resolution</code></td><td><code>day</code> gives daily averages instead of hours.</td></tr>
+    </table>
+    <p style="margin: 10px 0 0">Example: <a href="/api/hourly?format=csv&from=2026-10-01&to=2026-11-01">/api/hourly?format=csv&amp;from=2026-10-01&amp;to=2026-11-01</a>.
+      <code>/api/latest</code> shows the newest hour per column.</p>
+  </div>
+
+  <div class="card"><h2>Python</h2>
+<pre>import pandas as pd
+
+URL = "{SITE}/api/hourly"
+
+def load(start, end=None, daily=False):
+    q = f"{URL}?format=csv&amp;from={start}" + (f"&amp;to={end}" if end else "") + ("&amp;resolution=day" if daily else "")
+    # Cloudflare blocks Python's default User-Agent, so send a name
+    return pd.read_csv(q, parse_dates=["time_utc"], index_col="time_utc",
+                       storage_options={"User-Agent": "electricity-advisor"})
+
+all_data = load("2022-11-01")                                        # everything
+last_30  = load((pd.Timestamp.now("UTC") - pd.Timedelta(days=30)).date())
+october  = load("2026-10-01", "2026-11-01")                          # to is exclusive
+daily    = load("2022-11-01", daily=True)                            # one row per day
+
+# If one big request fails, fetch a year at a time:
+all_data = pd.concat(load(f"{y}-01-01", f"{y + 1}-01-01") for y in range(2022, 2027))</pre>
+  </div>
+
+  <div class="card"><h2>MCP server for LLMs</h2>
+    <p style="margin: 0 0 8px">An LLM can call this data as tools through MCP (Streamable HTTP) at <code>{SITE}/mcp</code>. It needs an API key; ask the project owner for one.</p>
+    <table>
+      <tr><th>Tool</th><th>Returns</th></tr>
+      <tr><td><code>get_prices(date)</code></td><td>Confirmed hourly prices for a Swedish date (default today).</td></tr>
+      <tr><td><code>forecast_prices(hours, model)</code></td><td>Forecast for the hours after the last confirmed price (default 24 h, released model with the best validation MAE). The baseline refreshes every 3 hours, XGBoost and Chronos daily.</td></tr>
+    </table>
+<pre># Claude Code
+claude mcp add --transport http electricity-advisor {SITE}/mcp --header "Authorization: Bearer &lt;API key&gt;"</pre>
+  </div>
+
+  <div class="card"><h2>Columns</h2>
+    <table>
+      <tr><th>Column</th><th>Source</th><th>Meaning</th></tr>
+      <tr><td><code>time_utc</code></td><td></td><td>Start of the hour, UTC. Use as the time index.</td></tr>
+      <tr><td><code>Time</code></td><td></td><td>The same hour in Swedish time, with offset.</td></tr>
+      <tr><td><code>SEK_per_kWh</code></td><td>elprisetjustnu.se</td><td>SE3 spot price excl. VAT and fees. Tomorrow's prices are published about 13:00.</td></tr>
+      <tr><td><code>Demand_MW</code></td><td>ENTSO-E</td><td>Day-ahead load forecast for SE3, published before noon for the next day.</td></tr>
+      <tr><td><code>Temperature</code>, <code>Wind Speed</code>, <code>Cloud Coverage</code></td><td>SMHI</td><td>Hourly observations, °C, m/s and %.</td></tr>
+      <tr><td><code>Radiation</code>, <code>Sunshine</code></td><td>SMHI</td><td>Mean W/m² and seconds of sun over the hour.</td></tr>
+    </table>
+  </div>
+
+  <div class="card"><h2>Things to know</h2>
+    <ul>
+      <li>The newest rows are tomorrow: price and load are filled in, weather is empty. Cut at the present before training, e.g. <code>df[df.index &lt; pd.Timestamp.now("UTC")]</code>.</li>
+      <li>Weather columns are observations. Use them only as past inputs, or the model sees the future. <code>Demand_MW</code> is a forecast and fine as a known future input.</li>
+      <li>Weather lags 1–2 hours behind the clock. New data arrives every hour at about :17.</li>
+      <li>Dates in <code>from</code> and <code>to</code> are UTC, so a day starts 1–2 hours before Swedish midnight.</li>
+    </ul>
+  </div>
+</main>
+</body>
+</html>`;
+
+const MODELS_PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Model Results</title>
+<style>
+${BASE_CSS}
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .overflow { overflow-x: auto; }
+  .muted { color: var(--muted); font-size: 14px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+  code { font: 13px ui-monospace, Consolas, monospace; }
+  tr.run { cursor: pointer; }
+  tr.run:hover td { background: var(--bg); }
+  tr.detail > td { background: var(--bg); padding: 10px 14px; }
+  .kv th { width: 160px; white-space: nowrap; font-weight: 600; }
+  .best { font-weight: 700; color: var(--accent); }
+  .diff { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+  #compare h2 { display: flex; justify-content: space-between; align-items: center; }
+</style>
+</head>
+<body>
+<main>
+  <p><a href="/">← Dashboard</a></p>
+  <h1>Model results</h1>
+  <p>Every run of a model workflow in GitHub Actions adds a row here. To rerun one, open the repo's Actions tab, pick the model's
+     workflow and click Run workflow. Metrics are computed on the period in "Evaluated on". Lower MAE and RMSE and higher R² are better.</p>
+  <div class="card overflow"><h2>Latest run per model</h2><table id="latest"></table></div>
+  <div class="card overflow range"><div class="bar"><h2 style="margin: 0">Live accuracy</h2>
+      <div><button data-days="7">7 days</button> <button data-days="30" class="on">30 days</button> <button data-days="365">1 year</button></div></div>
+    <p class="muted" style="margin: 0 0 8px">Released forecasts compared with the real prices once they are published. For each hour this is the
+       last forecast made before its price was known, i.e. exactly what /mcp served.</p>
+    <table id="live"><tr><td>Loading…</td></tr></table></div>
+  <div class="card range">
+    <div class="bar"><div id="models"></div><span class="muted">Click a run to open it. Tick two or more to compare.</span></div>
+    <div class="overflow"><table id="runs"><tr><td>Loading…</td></tr></table></div>
+  </div>
+  <div class="card overflow range" id="compare" hidden><h2>Comparison <button id="clear">Clear</button></h2><table id="cmp"></table></div>
+</main>
+<script>
+const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const when = (t) => new Date(t).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm", dateStyle: "short", timeStyle: "short" });
+const num = (v) => (typeof v === "number" ? v.toFixed(4) : "–");
+const span = (s) => s ? esc(s.from).replace("T", " ") + " → " + esc(s.to).replace("T", " ") + " (" + esc(s.hours) + " h)" : "–";
+const val = (v) => esc(typeof v === "object" && v !== null ? JSON.stringify(v) : v);
+const METRICS = [["MAE", "MAE", -1], ["RMSE", "RMSE", -1], ["R2", "R²", 1]];  // -1: lower is better
+const $ = (id) => document.getElementById(id);
+const query = new URLSearchParams(location.search);
+let runs = [], model = query.get("model") || "all";
+const picked = new Set((query.get("compare") || "").split(",").filter(Boolean).map(Number)), open = new Set();
+
+// Index of the best value per metric among the given runs.
+const bestOf = (list) => Object.fromEntries(METRICS.map(([m, , dir]) => {
+  const vals = list.map((r) => r.metrics?.[m]).filter((v) => typeof v === "number");
+  return [m, vals.length ? (dir < 0 ? Math.min(...vals) : Math.max(...vals)) : null];
+}));
+const metricCells = (r, best) => METRICS.map(([m]) => '<td class="' + (r.metrics?.[m] === best[m] ? "best" : "") + '">' + num(r.metrics?.[m]) + "</td>").join("");
+
+function save() {
+  const p = new URLSearchParams();
+  if (model !== "all") p.set("model", model);
+  if (picked.size) p.set("compare", [...picked].join(","));
+  history.replaceState(null, "", p.toString() ? "?" + p : location.pathname);
+}
+
+function renderLatest() {
+  const seen = new Set(), latest = runs.filter((r) => !seen.has(r.model) && seen.add(r.model)), best = bestOf(latest);
+  $("latest").innerHTML = "<tr><th>Model</th><th>MAE</th><th>RMSE</th><th>R²</th><th>Evaluated on</th><th>Run</th></tr>" +
+    latest.map((r) => "<tr><td>" + esc(r.model) + "</td>" + metricCells(r, best) + "<td>" + esc(r.evaluated_on) + "</td><td>" + when(r.created_at) + "</td></tr>").join("");
+}
+
+function renderModels() {
+  const names = [...new Set(runs.map((r) => r.model))];
+  if (model !== "all" && !names.includes(model)) model = "all";
+  $("models").innerHTML = ["all", ...names].map((m) => '<button data-m="' + esc(m) + '" class="' + (m === model ? "on" : "") + '">' +
+    (m === "all" ? "All models" : esc(m)) + " (" + (m === "all" ? runs.length : runs.filter((r) => r.model === m).length) + ")</button>").join(" ");
+}
+
+function details(r) {
+  return '<table class="kv">' +
+    "<tr><th>Evaluated on</th><td>" + esc(r.evaluated_on) + "</td></tr>" +
+    Object.entries(r.params || {}).map(([k, v]) => "<tr><th>" + esc(k) + "</th><td>" + val(v) + "</td></tr>").join("") +
+    ["train", "val", "test"].map((p) => "<tr><th>" + p + " split</th><td>" + span((r.split || {})[p]) + "</td></tr>").join("") +
+    (/^https:\\/\\/github\\.com\\//.test(r.run_url) ? '<tr><th>GitHub run</th><td><a href="' + esc(r.run_url) + '">' + esc(r.run_url) + "</a></td></tr>" : "") +
+    "</table>";
+}
+
+function renderRuns() {
+  const list = runs.filter((r) => model === "all" || r.model === model), best = bestOf(list);
+  $("runs").innerHTML = "<tr><th></th><th>Run</th><th>Model</th><th>MAE</th><th>RMSE</th><th>R²</th><th>Runtime</th><th>Commit</th><th></th></tr>" +
+    list.map((r) => '<tr class="run" data-id="' + r.id + '"><td><input type="checkbox" data-id="' + r.id + '"' + (picked.has(r.id) ? " checked" : "") + "></td>" +
+      "<td>" + when(r.created_at) + "</td><td>" + esc(r.model) + "</td>" + metricCells(r, best) +
+      "<td>" + esc(r.runtime_s) + " s</td><td><code>" + esc(r.commit) + "</code></td><td>" + (open.has(r.id) ? "▾" : "▸") + "</td></tr>" +
+      (open.has(r.id) ? '<tr class="detail"><td colspan="9">' + details(r) + "</td></tr>" : "")).join("");
+}
+
+// Side by side: one column per ticked run; rows whose values differ are highlighted.
+function renderCompare() {
+  const sel = runs.filter((r) => picked.has(r.id));
+  $("compare").hidden = sel.length < 2;
+  if (sel.length < 2) return;
+  const best = bestOf(sel);
+  const row = (label, cells) => "<tr><th>" + label + "</th>" + cells.map((c) => '<td class="' + (new Set(cells).size > 1 ? "diff" : "") + '">' + c + "</td>").join("") + "</tr>";
+  const keys = [...new Set(sel.flatMap((r) => Object.keys(r.params || {})))];
+  $("cmp").innerHTML = "<tr><th></th>" + sel.map((r) => "<th>" + esc(r.model) + "<br><span class=\\"muted\\">" + when(r.created_at) + "</span></th>").join("") + "</tr>" +
+    METRICS.map(([m, label]) => "<tr><th>" + label + "</th>" + sel.map((r) => '<td class="' + (r.metrics?.[m] === best[m] ? "best" : "") + '">' + num(r.metrics?.[m]) + "</td>").join("") + "</tr>").join("") +
+    row("Evaluated on", sel.map((r) => esc(r.evaluated_on))) +
+    row("Runtime", sel.map((r) => esc(r.runtime_s) + " s")) +
+    row("Commit", sel.map((r) => "<code>" + esc(r.commit) + "</code>")) +
+    keys.map((k) => row(esc(k), sel.map((r) => (r.params && k in r.params ? val(r.params[k]) : "–")))).join("") +
+    ["train", "val", "test"].map((p) => row(p + " split", sel.map((r) => span((r.split || {})[p])))).join("");
+}
+
+function render() { renderModels(); renderRuns(); renderCompare(); save(); }
+
+$("models").onclick = (e) => { if (e.target.dataset.m) { model = e.target.dataset.m; render(); } };
+$("runs").onclick = (e) => {
+  const id = Number(e.target.closest("[data-id]")?.dataset.id);
+  if (!id) return;
+  if (e.target.type === "checkbox") picked.has(id) ? picked.delete(id) : picked.add(id);
+  else if (e.target.tagName !== "A") open.has(id) ? open.delete(id) : open.add(id);
+  render();
+};
+$("clear").onclick = () => { picked.clear(); render(); };
+
+async function loadLive(days) {
+  document.querySelectorAll("[data-days]").forEach((b) => b.classList.toggle("on", +b.dataset.days === days));
+  const rows = await (await fetch("/api/accuracy?days=" + days)).json();
+  const best = bestOf(rows.map((r) => ({ metrics: r })));
+  const cell = (r, m) => '<td class="' + (r[m] === best[m] ? "best" : "") + '">' + num(r[m]) + "</td>";
+  $("live").innerHTML = rows.length
+    ? "<tr><th>Model</th><th>Hours</th><th>MAE</th><th>RMSE</th><th>Bias</th><th>Period</th></tr>" + rows.map((r) =>
+        "<tr><td>" + esc(r.model) + "</td><td>" + r.hours + "</td>" + cell(r, "MAE") + cell(r, "RMSE") +
+        "<td>" + (r.bias >= 0 ? "+" : "") + num(r.bias) + "</td><td>" + when(r.first) + " → " + when(r.last) + "</td></tr>").join("")
+    : "<tr><td>No forecast hours with a known price yet. They appear once released forecasts have been followed by real prices.</td></tr>";
+}
+document.querySelectorAll("[data-days]").forEach((b) => b.onclick = () => loadLive(+b.dataset.days));
+loadLive(30);
+
+(async () => {
+  runs = await (await fetch("/api/results")).json();
+  if (!runs.length) { $("runs").innerHTML = "<tr><td>No runs yet. Run a model workflow in GitHub Actions.</td></tr>"; return; }
+  renderLatest();
+  render();
+})();
+</script>
+</body>
+</html>`;
