@@ -3,13 +3,16 @@
 //   GET  /data?days=N|all                      CSV view of the data
 //   GET  /docs                                 how to use the API
 //   GET  /models                               model results page
+//   GET  /forecasts                            the forecasts /mcp serves right now
 //   GET  /api/hourly?from=&to=&format=csv|json&resolution=day
 //                                               rows with from <= time_utc < to (default: last 7 days onward)
 //   GET  /api/latest                            first hour stored, last hour with data and missing hours (7 days) per column
 //   POST /api/ingest                            upsert rows, needs "Authorization: Bearer <INGEST_TOKEN>"
 //   GET  /api/results, POST /api/results        model runs (POST needs the same token)
+//   GET  /api/forecasts                         the released forecasts for the hours after the last published price
 //   POST /api/forecasts                         release a model's forecast (same token)
-//   GET  /api/accuracy?days=                     released forecasts vs confirmed prices, per model
+//   GET  /live                                 live comparison: released forecasts vs real prices
+//   GET  /api/live?days=                        every released forecast hour since then, with the real price once published
 //   GET|POST|DELETE /api/keys?name=             list, create or revoke MCP API keys (same token)
 //   POST /mcp                                   MCP server for LLMs, needs "Authorization: Bearer <API key>" (see mcp.js)
 
@@ -19,7 +22,7 @@ import { TOOLS, callTool, handleMcp, sha256 } from "./mcp.js";
 const SCHEDULE = {
   "17 * * * *": [["ingest.yml", {}]],                          // new data every hour
   "30 */3 * * *": [["baseline.yml", { task: "forecast" }]],    // baseline forecast every 3 hours
-  "45 12 * * *": [["xgboost.yml", { task: "forecast" }], ["chronos.yml", { task: "forecast" }]],  // daily, after tomorrow's prices
+  "45 13 * * *": [["xgboost.yml", { task: "forecast" }], ["chronos.yml", { task: "forecast" }]],  // daily, after tomorrow's prices
 };
 
 const COLS = ["SEK_per_kWh", "Temperature", "Wind Speed", "Cloud Coverage", "Demand_MW", "Radiation", "Sunshine"];
@@ -34,11 +37,13 @@ export default {
       if (url.pathname === "/docs") return new Response(DOCS_PAGE.replaceAll("{SITE}", url.origin), { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/data") return new Response(DATA_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/models") return new Response(MODELS_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
+      if (url.pathname === "/forecasts") return new Response(FORECASTS_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/chat") return new Response(CHAT_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/api/chat" && req.method === "POST") return chat(req, env);
       if (url.pathname === "/mcp") return handleMcp(req, env);
-      if (url.pathname === "/api/forecasts" && req.method === "POST") return addForecast(req, env);
-      if (url.pathname === "/api/accuracy") return accuracy(url, env);
+      if (url.pathname === "/api/forecasts") return req.method === "POST" ? addForecast(req, env) : forecasts(env);
+      if (url.pathname === "/live") return new Response(LIVE_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
+      if (url.pathname === "/api/live") return live(url, env);
       if (url.pathname === "/api/keys") return keys(req, url, env);
       if (url.pathname === "/api/results") return req.method === "POST" ? addResult(req, env) : results(env);
       if (url.pathname === "/api/hourly") return hourly(url, env);
@@ -93,15 +98,36 @@ async function hourly(url, env) {
   });
 }
 
-// Chat on /chat: an NVIDIA Nemotron model (NVIDIA_MODEL in wrangler.toml, key in the NVIDIA_API_KEY secret)
-// answers with the same tools as /mcp.
+// Chat on /chat: an NVIDIA Nemotron model (NVIDIA_MODEL in wrangler.toml, key in the NVIDIA_API_KEY secret) answers
+// with the same tools as /mcp. The answer is streamed as lines of JSON while it is made:
+// {"think"} reasoning, {"tool", "args"} a tool call, {"text"} part of the answer, {"error"}.
+// The forecasts /mcp serves right now, from the same tool: the default model first, then the other released ones.
+async function forecasts(env) {
+  try {
+    const served = await callTool(env, "forecast_prices", { hours: 72 });
+    const others = await Promise.all(served.other_models.map((model) => callTool(env, "forecast_prices", { hours: 72, model })));
+    return json({ last_confirmed_hour: served.last_confirmed_hour, forecasts: [served, ...others] });
+  } catch (e) {
+    return json({ forecasts: [], note: e.message });
+  }
+}
+
 async function chat(req, env) {
-  if (!env.NVIDIA_API_KEY) return Response.json({ reply: "The assistant is not connected yet." });
-  const now = new Date().toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" }).slice(0, 16);
   const { messages } = await req.json();
+  const { readable, writable } = new TransformStream();
+  const writer = writable.getWriter(), encoder = new TextEncoder();
+  const send = (event) => writer.write(encoder.encode(JSON.stringify(event) + "\n")).catch(() => {});
+  respond(env, messages, send).catch((e) => send({ error: e.message })).finally(() => writer.close().catch(() => {}));
+  return new Response(readable, { headers: { "content-type": "application/x-ndjson" } });
+}
+
+async function respond(env, messages, send) {
+  if (!env.NVIDIA_API_KEY) return send({ text: "The assistant is not connected yet." });
+  const now = new Date().toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" }).slice(0, 16);
   const history = [
     { role: "system", content: `You answer questions about electricity prices in the SE3 bidding zone of Sweden. Use the tools for prices
-and forecasts instead of guessing, and say when a number is a forecast. Answer briefly. Now it is ${now} Swedish time.` },
+and forecasts instead of guessing, and say when a number is a forecast. Confirmed prices for the next day are published around 13:00;
+forecasts cover the hours after the last confirmed price. Give prices exactly as the tools return them, never rounded. Never use emojis. Answer briefly. Now it is ${now} Swedish time.` },
     ...messages.slice(-20).map(({ role, content }) => ({ role: role === "user" ? "user" : "assistant", content: String(content) })),
   ];
   const tools = TOOLS.map(({ name, description, inputSchema }) => ({ type: "function", function: { name, description, parameters: inputSchema } }));
@@ -109,20 +135,48 @@ and forecasts instead of guessing, and say when a number is a forecast. Answer b
     const r = await fetch("https://integrate.api.nvidia.com/v1/chat/completions", {
       method: "POST",
       headers: { authorization: `Bearer ${env.NVIDIA_API_KEY}`, "content-type": "application/json" },
-      body: JSON.stringify({ model: env.NVIDIA_MODEL, messages: history, tools, max_tokens: 2048 }),
+      body: JSON.stringify({ model: env.NVIDIA_MODEL, messages: history, tools, max_tokens: 2048, stream: true }),
     });
-    if (!r.ok) return Response.json({ reply: `The model could not answer (${r.status}).` });
-    const answer = (await r.json()).choices[0].message;
-    if (!answer.tool_calls?.length) return Response.json({ reply: answer.content || "(no answer)" });
-    history.push({ role: "assistant", content: answer.content || "", tool_calls: answer.tool_calls });
-    for (const call of answer.tool_calls) {
+    if (!r.ok) return send({ error: `The model could not answer (${r.status}): ${(await r.text()).slice(0, 300)}` });
+    const { content, calls } = await readModelStream(r.body, send);
+    if (!calls.length) return;
+    history.push({ role: "assistant", content, tool_calls: calls });
+    for (const call of calls) {
+      send({ tool: call.function.name, args: call.function.arguments });
       let result;
       try { result = await callTool(env, call.function.name, JSON.parse(call.function.arguments || "{}")); }
       catch (e) { result = { error: e.message }; }
       history.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(result) });
     }
   }
-  return Response.json({ reply: "The model used too many steps. Try a simpler question." });
+  send({ error: "The model used too many steps. Try a simpler question." });
+}
+
+// Reads the model's streamed reply (server-sent events) and passes reasoning and text on as they arrive.
+async function readModelStream(body, send) {
+  const reader = body.pipeThrough(new TextDecoderStream()).getReader();
+  const calls = [];
+  let content = "", buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    const lines = (buffer + value).split("\n");
+    buffer = lines.pop();
+    for (const line of lines.map((l) => l.trim())) {
+      if (!line.startsWith("data: ") || line === "data: [DONE]") continue;
+      const delta = JSON.parse(line.slice(6)).choices?.[0]?.delta || {};
+      const think = delta.reasoning_content || delta.reasoning;
+      if (think) send({ think });
+      if (delta.content) { content += delta.content; send({ text: delta.content }); }
+      for (const part of delta.tool_calls || []) {
+        const call = (calls[part.index ?? 0] ||= { id: "", type: "function", function: { name: "", arguments: "" } });
+        if (part.id) call.id = part.id;
+        if (part.function?.name) call.function.name += part.function.name;
+        if (part.function?.arguments) call.function.arguments += part.function.arguments;
+      }
+    }
+  }
+  return { content, calls: calls.filter(Boolean) };
 }
 
 async function latest(env) {
@@ -156,7 +210,7 @@ async function addResult(req, env) {
   return json({ saved: run.model });
 }
 
-// Keep the newest forecast per model and hour, for a year (used for live accuracy).
+// Keep the newest forecast per model and hour, for a year (used for the live comparison).
 async function addForecast(req, env) {
   if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
   const { model, version, forecast } = await req.json();
@@ -174,18 +228,16 @@ async function addForecast(req, env) {
   return json({ released: model, hours: forecast.length });
 }
 
-// Live accuracy: for each hour the stored forecast is the last one made before the real price was published,
-// so this measures the forecasts as they were actually served.
-async function accuracy(url, env) {
-  const days = Math.min(Math.max(parseInt(url.searchParams.get("days")) || 30, 1), 365);
+// Live comparison: every released forecast hour of the last `days` days and ahead, with the real price once published.
+// For each past hour the stored forecast is the last one made before its price was known, i.e. what /mcp served.
+async function live(url, env) {
+  const days = Math.min(Math.max(parseInt(url.searchParams.get("days")) || 1, 1), 365);
+  const from = new Date(Date.now() - days * 864e5).toISOString().slice(0, 13) + ":00:00Z";
   const { results } = await env.DB.prepare(
-    `SELECT f.model, COUNT(*) AS hours, AVG(ABS(f."SEK_per_kWh" - h."SEK_per_kWh")) AS MAE,
-            AVG((f."SEK_per_kWh" - h."SEK_per_kWh") * (f."SEK_per_kWh" - h."SEK_per_kWh")) AS MSE,
-            AVG(f."SEK_per_kWh" - h."SEK_per_kWh") AS bias, MIN(f.time_utc) AS first, MAX(f.time_utc) AS last
-     FROM forecasts f JOIN hourly h ON h.time_utc = f.time_utc
-     WHERE h."SEK_per_kWh" IS NOT NULL AND f.time_utc >= ?1 GROUP BY f.model ORDER BY MAE`
-  ).bind(daysAgo(days)).all();
-  return json(results.map(({ MSE, ...r }) => ({ ...r, RMSE: Math.sqrt(MSE) })));
+    `SELECT f.time_utc, f.model, f."SEK_per_kWh" AS forecast, h."SEK_per_kWh" AS actual
+     FROM forecasts f LEFT JOIN hourly h ON h.time_utc = f.time_utc WHERE f.time_utc >= ?1 ORDER BY f.time_utc`
+  ).bind(from).all();
+  return json(results);
 }
 
 // MCP API keys. Only a SHA-256 hash is stored; the key itself is shown once when created.
@@ -280,7 +332,7 @@ ${BASE_CSS}
 <body>
 <main>
   <div class="head"><h1>SE3 electricity data</h1>
-    <nav><a class="btn" href="/data">CSV data</a> <a class="btn" href="/docs">API docs</a> <a class="btn" href="/models">Model results</a> <a class="btn" href="/chat">Chat</a></nav></div>
+    <nav><a class="btn" href="/data">CSV data</a> <a class="btn" href="/docs">API docs</a> <a class="btn" href="/models">Model results</a> <a class="btn" href="/forecasts">Forecasts</a> <a class="btn" href="/live">Live comparison</a> <a class="btn" href="/chat">Chat</a></nav></div>
   <p>Hourly spot price (elprisetjustnu.se), load forecast (ENTSO-E) and weather (SMHI). Updated every hour.
      API: <a href="/api/hourly?format=csv">/api/hourly</a> · <a href="/api/latest">/api/latest</a> · MCP for LLMs: <a href="/docs#mcp">/mcp</a></p>
   <div class="info" tabindex="0">Current sources <b>?</b>
@@ -304,8 +356,10 @@ ${BASE_CSS}
   <div id="charts">
   <div class="card"><h2>Spot price (SEK/kWh, excl. VAT and fees)</h2><div class="chart"><canvas id="price"></canvas></div></div>
   <div class="card"><h2>Load forecast (MW)</h2><div class="chart"><canvas id="demand"></canvas></div></div>
-  <div class="card"><h2>Temperature (°C) and wind speed (m/s)</h2><div class="chart"><canvas id="weather"></canvas></div></div>
-  <div class="card"><h2>Radiation (W/m²) and cloud coverage (%)</h2><div class="chart"><canvas id="sun"></canvas></div></div>
+  <div class="card"><h2>Temperature (°C)</h2><div class="chart"><canvas id="temperature"></canvas></div></div>
+  <div class="card"><h2>Wind speed (m/s)</h2><div class="chart"><canvas id="wind"></canvas></div></div>
+  <div class="card"><h2>Radiation (W/m²)</h2><div class="chart"><canvas id="radiation"></canvas></div></div>
+  <div class="card"><h2>Cloud coverage (%)</h2><div class="chart"><canvas id="clouds"></canvas></div></div>
   </div>
   <div class="card"><h2>Latest hours</h2><p class="muted">Last 24 hours and every published hour ahead. Grey rows are upcoming: their price is the published day-ahead price, weather is not observed yet.</p>
     <div class="scroll overflow"><table id="latest"></table></div></div>
@@ -348,8 +402,10 @@ async function load(from, to) {
   const blue = css("--accent");
   draw("price", rows, [["SEK_per_kWh", blue]]);
   draw("demand", rows, [["Demand_MW", "#7a5cc7"]]);
-  draw("weather", rows, [["Temperature", "#d9532b"], ["Wind Speed", "#2a9d8f", "y2"]]);
-  draw("sun", rows, [["Radiation", "#e0a400"], ["Cloud Coverage", "#8a8a85", "y2"]]);
+  draw("temperature", rows, [["Temperature", "#d9532b"]]);
+  draw("wind", rows, [["Wind Speed", "#2a9d8f"]]);
+  draw("radiation", rows, [["Radiation", "#e0a400"]]);
+  draw("clouds", rows, [["Cloud Coverage", "#8a8a85"]]);
   document.getElementById("shown").textContent = rows.length
     ? "Showing " + fmt(rows[0].time_utc).slice(0, 10) + " – " + fmt(rows.at(-1).time_utc).slice(0, 10) + " · " +
       rows.length + (daily ? " days (daily averages)" : " hours")
@@ -391,7 +447,7 @@ document.getElementById("custom").onsubmit = (e) => {
   const to = new Date(document.getElementById("to").value + "T00:00");
   load(new Date(document.getElementById("from").value + "T00:00"), new Date(to.getTime() + 864e5));
 };
-// Grid (2x2 charts, default) or list layout, remembered per browser.
+// Grid (charts two per row, default) or list layout, remembered per browser.
 const setLayout = (l) => {
   document.body.classList.toggle("grid", l === "grid");
   document.querySelectorAll("[data-layout]").forEach((b) => b.classList.toggle("on", b.dataset.layout === l));
@@ -619,11 +675,6 @@ ${BASE_CSS}
   <p>Every run of a model workflow in GitHub Actions adds a row here. To rerun one, open the repo's Actions tab, pick the model's
      workflow and click Run workflow. Metrics are computed on the period in "Evaluated on". Lower MAE and RMSE and higher R² are better.</p>
   <div class="card overflow"><h2>Latest run per model</h2><table id="latest"></table></div>
-  <div class="card overflow range"><div class="bar"><h2 style="margin: 0">Live accuracy</h2>
-      <div><button data-days="7">7 days</button> <button data-days="30" class="on">30 days</button> <button data-days="365">1 year</button></div></div>
-    <p class="muted" style="margin: 0 0 8px">Released forecasts compared with the real prices once they are published. For each hour this is the
-       last forecast made before its price was known, i.e. exactly what /mcp served.</p>
-    <table id="live"><tr><td>Loading…</td></tr></table></div>
   <div class="card range">
     <div class="bar"><div id="models"></div><span class="muted">Click a run to open it. Tick two or more to compare.</span></div>
     <div class="overflow"><table id="runs"><tr><td>Loading…</td></tr></table></div>
@@ -716,20 +767,6 @@ $("runs").onclick = (e) => {
 };
 $("clear").onclick = () => { picked.clear(); render(); };
 
-async function loadLive(days) {
-  document.querySelectorAll("[data-days]").forEach((b) => b.classList.toggle("on", +b.dataset.days === days));
-  const rows = await (await fetch("/api/accuracy?days=" + days)).json();
-  const best = bestOf(rows.map((r) => ({ metrics: r })));
-  const cell = (r, m) => '<td class="' + (r[m] === best[m] ? "best" : "") + '">' + num(r[m]) + "</td>";
-  $("live").innerHTML = rows.length
-    ? "<tr><th>Model</th><th>Hours</th><th>MAE</th><th>RMSE</th><th>Bias</th><th>Period</th></tr>" + rows.map((r) =>
-        "<tr><td>" + esc(r.model) + "</td><td>" + r.hours + "</td>" + cell(r, "MAE") + cell(r, "RMSE") +
-        "<td>" + (r.bias >= 0 ? "+" : "") + num(r.bias) + "</td><td>" + when(r.first) + " → " + when(r.last) + "</td></tr>").join("")
-    : "<tr><td>No forecast hours with a known price yet. They appear once released forecasts have been followed by real prices.</td></tr>";
-}
-document.querySelectorAll("[data-days]").forEach((b) => b.onclick = () => loadLive(+b.dataset.days));
-loadLive(30);
-
 (async () => {
   runs = await (await fetch("/api/results")).json();
   if (!runs.length) { $("runs").innerHTML = "<tr><td>No runs yet. Run a model workflow in GitHub Actions.</td></tr>"; return; }
@@ -745,51 +782,443 @@ const CHAT_PAGE = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Chat</title>
+<title>Electricity Advisor</title>
 <style>
 ${BASE_CSS}
-  main { max-width: 820px; }
-  #log { display: flex; flex-direction: column; gap: 8px; min-height: 300px; max-height: calc(100vh - 300px); overflow-y: auto; }
-  .msg { max-width: 80%; padding: 8px 12px; border-radius: 10px; white-space: pre-wrap; }
-  .user { align-self: flex-end; background: var(--accent); color: var(--card); }
-  .bot { align-self: flex-start; background: var(--bg); }
-  form { display: flex; gap: 8px; }
-  textarea { flex: 1; resize: none; border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 8px; font: inherit; }
-  button { border: 0; border-radius: 6px; padding: 0 18px; background: var(--accent); color: var(--card); font-weight: 600; cursor: pointer; }
+  :root { --brand: #6366f1; --amber: #f59e0b; --green: #10b981; --violet: #8b5cf6; --cyan: #06b6d4; }
+  body { display: flex; flex-direction: column; height: 100dvh; }
+  .wrap { width: 100%; max-width: 760px; margin: 0 auto; padding: 0 16px; box-sizing: border-box; }
+  header { border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--card) 70%, transparent); backdrop-filter: blur(10px); }
+  header .wrap { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 56px; }
+  header a, header button, .brand { white-space: nowrap; }
+  header a { font-size: 14px; text-decoration: none; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; }
+  .logo { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 10px; background: var(--brand); color: #fff; }
+  .ghost { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 8px; padding: 6px 12px; font: inherit; font-size: 14px;
+    cursor: pointer; transition: border-color .15s, color .15s; }
+  .ghost:hover { border-color: var(--violet); color: var(--violet); }
+  #log { flex: 1; overflow-y: auto; }
+  #thread { display: flex; flex-direction: column; gap: 22px; padding-top: 24px; padding-bottom: 24px; }
+  .user, .bot { animation: rise .25s ease-out; }
+  .user { align-self: flex-end; max-width: 80%; padding: 10px 16px; border-radius: 18px 18px 4px 18px; background: var(--brand); color: #fff;
+    white-space: pre-wrap; box-shadow: 0 4px 14px rgba(99,102,241,.25); }
+  .bot { display: flex; gap: 12px; align-items: flex-start; }
+  .bot .body { flex: 1; min-width: 0; padding-top: 4px; }
+  .answer p, .answer ul, .answer ol, .answer table, .answer pre { margin: 0 0 10px; color: var(--text); }
+  .answer > :last-child { margin-bottom: 0; }
+  .answer strong { color: var(--violet); }
+  .answer li { margin-bottom: 2px; }
+  .answer table { border-collapse: collapse; font-size: 14px; display: block; overflow-x: auto; }
+  .answer th { text-align: left; padding: 6px 14px 6px 0; border-bottom: 2px solid var(--violet); }
+  .answer td { padding: 5px 14px 5px 0; border-bottom: 1px solid var(--line); }
+  .answer code { font: 13px ui-monospace, Consolas, monospace; background: var(--card); padding: 1px 4px; border-radius: 4px; }
+  .answer.error { color: #ef4444; }
+  details { margin-bottom: 8px; font-size: 13px; color: var(--muted); }
+  summary { cursor: pointer; width: fit-content; list-style: none; }
+  summary::before { content: "▸ "; } details[open] summary::before { content: "▾ "; }
+  details.live summary { color: var(--violet); animation: pulse 1.2s infinite; }
+  details div { white-space: pre-wrap; margin-top: 6px; padding-left: 12px; border-left: 2px solid var(--violet); max-height: 240px; overflow-y: auto; }
+  .steps { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .step { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    color: var(--c); background: color-mix(in srgb, var(--c) 14%, transparent); animation: rise .2s ease-out; }
+  .dots span { display: inline-block; width: 8px; height: 8px; margin-right: 4px; border-radius: 50%; background: var(--brand); animation: blink 1s infinite; }
+  .dots span:nth-child(2) { animation-delay: .15s; } .dots span:nth-child(3) { animation-delay: .3s; }
+  #welcome { text-align: center; padding: 6vh 0 16px; }
+  .chips { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 22px; text-align: left; }
+  .chips button { display: flex; align-items: center; gap: 12px; border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 14px;
+    padding: 12px 14px; font: inherit; font-size: 14px; text-align: left; cursor: pointer; transition: transform .15s, border-color .15s, box-shadow .15s; }
+  .chips button:hover { transform: translateY(-2px); border-color: var(--c); box-shadow: 0 6px 18px color-mix(in srgb, var(--c) 25%, transparent); }
+  .chips b { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 10px; color: var(--c);
+    background: color-mix(in srgb, var(--c) 15%, transparent); }
+  .prices { margin-top: 18px; padding: 14px 16px 10px; text-align: left; }
+  .prices h2 { display: flex; justify-content: space-between; font-size: 14px; }
+  .prices h2 span { color: var(--muted); font-weight: 400; }
+  .bars { display: flex; align-items: flex-end; gap: 2px; height: 70px; }
+  .bars i { flex: 1; min-height: 4px; border-radius: 3px 3px 0 0; background: var(--c); opacity: .85; cursor: pointer; transition: opacity .1s, transform .1s; transform-origin: bottom; }
+  .bars i:hover { opacity: 1; transform: scaleY(1.06); }
+  .bars i.cur { outline: 2px solid var(--text); outline-offset: 1px; opacity: 1; }
+  .bars i.day { margin-left: 6px; }
+  .axis { display: flex; justify-content: space-between; margin-top: 6px; font-size: 11px; color: var(--muted); }
+  footer { padding-bottom: 14px; }
+  form { display: flex; align-items: flex-end; gap: 8px; padding: 8px 8px 8px 16px; border: 1px solid var(--line); border-radius: 18px; background: var(--card);
+    transition: border-color .15s, box-shadow .15s; }
+  form:focus-within { border-color: var(--violet); box-shadow: 0 0 0 4px color-mix(in srgb, var(--violet) 18%, transparent); }
+  textarea { flex: 1; resize: none; border: 0; outline: 0; background: none; color: var(--text); font: inherit; padding: 6px 0; max-height: 160px; box-sizing: border-box; }
+  #send { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border: 0; border-radius: 12px; background: var(--brand); color: #fff;
+    cursor: pointer; transition: transform .1s, opacity .15s; }
+  #send:hover:not(:disabled) { transform: scale(1.06); }
+  #send:disabled { opacity: .35; cursor: default; }
+  @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
+  @keyframes blink { 0%, 80%, 100% { opacity: .25; transform: scale(.8); } 40% { opacity: 1; transform: scale(1); } }
+  @keyframes pulse { 50% { opacity: .35; } }
+  @media (max-width: 560px) { .chips { grid-template-columns: 1fr; } .brand { display: none; } }
 </style>
+</head>
+<body>
+<header><div class="wrap">
+  <a href="/">← Dashboard</a>
+  <div class="brand"><span class="logo">{BOLT}</span>Electricity Advisor</div>
+  <button class="ghost" id="new">New chat</button>
+</div></header>
+<div id="log"><div class="wrap" id="thread">
+  <div id="welcome">
+    <p>Ask about prices, the forecast and the cheapest time to use electricity.</p>
+    <div class="chips">
+      <button style="--c: var(--green)"><b>{MOON}</b>When is electricity cheapest tomorrow?</button>
+      <button style="--c: var(--amber)"><b>{BOLT}</b>What does electricity cost right now?</button>
+      <button style="--c: var(--violet)"><b>{CHART}</b>What is the price forecast for the next 24 hours?</button>
+      <button style="--c: var(--cyan)"><b>{PLUG}</b>When should I charge my car tonight?</button>
+    </div>
+    <div class="card prices" id="prices" hidden><h2>Prices today and tomorrow <span id="hover">Click an hour to ask about it</span></h2>
+      <div class="bars" id="bars"></div><div class="axis" id="axis"></div></div>
+  </div>
+</div></div>
+<footer><div class="wrap">
+  <form id="form"><textarea id="text" rows="1" placeholder="Ask about electricity prices…"></textarea>
+    <button id="send" aria-label="Send" disabled><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></form>
+</div></footer>
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const thread = $("thread"), log = $("log"), welcome = $("welcome"), text = $("text"), send = $("send"), form = $("form");
+const BOLT = document.querySelector(".logo").innerHTML;
+const TZ = "Europe/Stockholm";
+let messages = [], busy = false;
+
+const scroll = () => { log.scrollTop = log.scrollHeight; };
+const grow = () => { text.style.height = "auto"; text.style.height = text.scrollHeight + "px"; send.disabled = busy || !text.value.trim(); };
+// Green for cheap hours, through amber to red for expensive ones (n from 0 to 1).
+const heat = (n) => "hsl(" + Math.round(140 * (1 - n)) + ", 70%, 48%)";
+const STEP = {
+  get_prices: (a) => ["Checked prices" + (a.date ? " for " + a.date : ""), "var(--green)"],
+  forecast_prices: (a) => ["Loaded the forecast" + (a.model ? " (" + a.model + ")" : ""), "var(--violet)"],
+};
+
+function el(tag, cls, html) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (html) e.innerHTML = html;
+  return e;
+}
+
+async function ask(content) {
+  if (busy || !content) return;
+  busy = true;
+  welcome.hidden = true;
+  text.value = "";
+  grow();
+  messages.push({ role: "user", content });
+  const user = el("div", "user");
+  user.textContent = content;
+  const bot = el("div", "bot", '<span class="logo">' + BOLT + '</span><div class="body"><details hidden><summary>Thinking</summary><div></div></details>' +
+    '<div class="steps"></div><div class="answer"><span class="dots"><span></span><span></span><span></span></span></div></div>');
+  thread.append(user, bot);
+  scroll();
+  const details = bot.querySelector("details"), thought = details.lastChild, steps = bot.querySelector(".steps"), answer = bot.querySelector(".answer");
+  const started = Date.now();
+  let reply = "";
+  const handle = (e) => {
+    if (e.think) { details.hidden = false; details.classList.add("live"); thought.textContent += e.think; thought.scrollTop = thought.scrollHeight; }
+    if (e.tool) {
+      let args = {};
+      try { args = JSON.parse(e.args || "{}"); } catch {}
+      const [label, color] = (STEP[e.tool] || (() => ["Used " + e.tool, "var(--cyan)"]))(args);
+      const step = el("span", "step", BOLT.replace(/width="18" height="18"/, 'width="12" height="12"'));
+      step.style.setProperty("--c", color);
+      step.append(label);
+      steps.append(step);
+    }
+    if (e.text) {
+      if (!reply) { details.classList.remove("live"); details.firstChild.textContent = "Thought for " + Math.max(1, Math.round((Date.now() - started) / 1000)) + " s"; }
+      reply += e.text;
+      answer.innerHTML = DOMPurify.sanitize(marked.parse(reply));
+    }
+    if (e.error) { answer.classList.add("error"); answer.textContent = e.error; }
+    scroll();
+  };
+  try {
+    const r = await fetch("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ messages }) });
+    const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const lines = (buffer + value).split("\\n");
+      buffer = lines.pop();
+      lines.filter(Boolean).forEach((line) => handle(JSON.parse(line)));
+    }
+  } catch { handle({ error: "Could not reach the server. Please try again." }); }
+  details.classList.remove("live");
+  if (!reply && !answer.classList.contains("error")) answer.textContent = "(no answer)";
+  messages.push({ role: "assistant", content: reply });
+  busy = false;
+  grow();
+  text.focus();
+}
+
+// Today's and tomorrow's prices as coloured bars.
+async function loadPrices() {
+  const from = new Date(Date.now() - 26 * 36e5).toISOString().slice(0, 13) + ":00:00Z";
+  const today = new Date().toLocaleDateString("sv-SE", { timeZone: TZ });
+  const hour = new Date().toISOString().slice(0, 13);
+  const rows = (await (await fetch("/api/hourly?from=" + from)).json())
+    .filter((r) => r.SEK_per_kWh != null && r.Time.slice(0, 10) >= today);
+  if (!rows.length) return;
+  const prices = rows.map((r) => r.SEK_per_kWh), lo = Math.min(...prices), hi = Math.max(...prices);
+  const n = (p) => (hi > lo ? (p - lo) / (hi - lo) : 0.5);
+  const bars = $("bars"), hover = $("hover"), hint = hover.textContent;
+  rows.forEach((r, i) => {
+    const bar = el("i", (r.time_utc.startsWith(hour) ? "cur " : "") + (i && r.Time.slice(0, 10) !== rows[i - 1].Time.slice(0, 10) ? "day" : ""));
+    const day = r.Time.slice(0, 10) === today ? "today" : "tomorrow", at = r.Time.slice(11, 16);
+    bar.style.height = 8 + 92 * n(r.SEK_per_kWh) + "%";
+    bar.style.setProperty("--c", heat(n(r.SEK_per_kWh)));
+    bar.onmouseenter = () => { hover.textContent = day + " " + at + " · " + r.SEK_per_kWh.toFixed(2) + " SEK/kWh"; };
+    bar.onmouseleave = () => { hover.textContent = hint; };
+    bar.onclick = () => ask("Is " + at + " " + day + " a good time to use electricity?");
+    bars.append(bar);
+  });
+  $("axis").innerHTML = "<span>Today 00:00</span>" + (rows.at(-1).Time.slice(0, 10) > today ? "<span>Tomorrow 00:00</span>" : "") + "<span>" + rows.at(-1).Time.slice(11, 16) + "</span>";
+  $("prices").hidden = false;
+}
+
+form.onsubmit = (e) => { e.preventDefault(); ask(text.value.trim()); };
+text.oninput = grow;
+text.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); } };
+document.querySelectorAll(".chips button").forEach((b) => b.onclick = () => ask(b.lastChild.textContent));
+$("new").onclick = () => {
+  if (busy) return;
+  messages = [];
+  thread.querySelectorAll(".user, .bot").forEach((e) => e.remove());
+  welcome.hidden = false;
+  text.focus();
+};
+loadPrices().catch(() => {});
+text.focus();
+</script>
+</body>
+</html>`
+  .replaceAll("{BOLT}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>')
+  .replaceAll("{MOON}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>')
+  .replaceAll("{CHART}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"/></svg>')
+  .replaceAll("{PLUG}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0zM12 18v4"/></svg>');
+
+const FORECASTS_PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Forecasts</title>
+<style>
+${BASE_CSS}
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  .overflow { overflow-x: auto; }
+  .chart { height: 320px; }
+  .served { font-weight: 700; color: var(--accent); }
+  #hours { max-height: 520px; overflow-y: auto; }
+  #hours th { position: sticky; top: 0; background: var(--card); }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 </head>
 <body>
 <main>
   <p><a href="/">← Dashboard</a></p>
-  <h1>Chat</h1>
-  <p>Ask about SE3 electricity prices and forecasts.</p>
-  <div class="card" id="log"></div>
-  <form id="form"><textarea id="text" rows="2" placeholder="E.g. when is electricity cheapest tomorrow?"></textarea><button>Send</button></form>
+  <h1>Forecasts</h1>
+  <p>What <a href="/docs#mcp">/mcp</a> and the chat serve right now: each released model's forecast for the hours after the last published price.
+     The model with the lowest validation MAE is served by default. Prices in SEK/kWh, excl. VAT and fees, Swedish time.</p>
+  <div class="card overflow"><h2 id="title">Released forecasts</h2><table id="models"><tr><td>Loading…</td></tr></table></div>
+  <div class="card" id="chartcard" hidden><h2>Last published day and the forecasts after it</h2><div class="chart"><canvas id="chart"></canvas></div></div>
+  <div class="card overflow" id="hours" hidden><table id="table"></table></div>
 </main>
 <script>
-const log = document.getElementById("log"), text = document.getElementById("text"), messages = [];
-const add = (role, content) => {
-  const div = document.createElement("div");
-  div.className = "msg " + (role === "user" ? "user" : "bot");
-  div.textContent = content;
-  log.append(div);
-  log.scrollTop = log.scrollHeight;
-};
-document.getElementById("form").onsubmit = async (e) => {
-  e.preventDefault();
-  const content = text.value.trim();
-  if (!content) return;
-  text.value = "";
-  messages.push({ role: "user", content });
-  add("user", content);
-  try {
-    const r = await fetch("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ messages }) });
-    const { reply } = await r.json();
-    messages.push({ role: "assistant", content: reply });
-    add("assistant", reply);
-  } catch { add("assistant", "Could not reach the server."); }
-};
-text.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); document.getElementById("form").requestSubmit(); } };
+const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const COLORS = [css("--accent"), "#d9532b", "#2a9d8f", "#e0a400", "#7a5cc7"];
+
+async function main() {
+  const { forecasts, last_confirmed_hour, note } = await (await fetch("/api/forecasts")).json();
+  const models = document.getElementById("models");
+  if (!forecasts.length) {
+    models.innerHTML = "<tr><td>" + esc(note || "No forecast released.") + " A forecast appears here once a model has run after the latest prices were published.</td></tr>";
+    return;
+  }
+  document.getElementById("title").textContent = "Released forecasts after " + last_confirmed_hour;
+  models.innerHTML = "<tr><th>Model</th><th>Served by /mcp</th><th>Validation MAE</th><th>Hours</th><th>Made</th><th>Version</th></tr>" +
+    forecasts.map((f, i) => "<tr><td" + (i ? "" : ' class="served"') + ">" + esc(f.model) + "</td><td>" + (i ? "" : "Default") + "</td><td>" +
+      (f.validation_MAE == null ? "–" : f.validation_MAE.toFixed(4)) + "</td><td>" + f.forecast.length + "</td><td>" + esc(f.created) +
+      "</td><td><code>" + esc(f.model_version) + "</code></td></tr>").join("");
+
+  // Hour table: one column per model.
+  const times = [...new Set(forecasts.flatMap((f) => f.forecast.map((p) => p.time)))].sort();
+  const value = forecasts.map((f) => Object.fromEntries(f.forecast.map((p) => [p.time, p.price])));
+  document.getElementById("table").innerHTML = "<tr><th>Time</th>" + forecasts.map((f, i) => "<th" + (i ? "" : ' class="served"') + ">" + esc(f.model) + "</th>").join("") + "</tr>" +
+    times.map((t) => "<tr><td>" + esc(t) + "</td>" + value.map((v, i) => "<td" + (i ? "" : ' class="served"') + ">" + (v[t] == null ? "–" : v[t].toFixed(3)) + "</td>").join("") + "</tr>").join("");
+  document.getElementById("hours").hidden = false;
+
+  // Chart: the last 24 published hours, then every model's forecast.
+  const from = new Date(Date.now() - 3 * 864e5).toISOString().slice(0, 13) + ":00:00Z";
+  const known = (await (await fetch("/api/hourly?from=" + from)).json())
+    .filter((r) => r.SEK_per_kWh != null).slice(-24).map((r) => ({ time: r.Time.replace("T", " ").slice(0, 16), price: r.SEK_per_kWh }));
+  const labels = [...known.map((p) => p.time), ...times];
+  const series = (points) => labels.map((l) => (points.find((p) => p.time === l) || {}).price ?? null);
+  new Chart(document.getElementById("chart"), {
+    type: "line",
+    data: { labels, datasets: [
+      { label: "Published price", data: series(known), borderColor: css("--muted"), backgroundColor: css("--muted"), stepped: true },
+      ...forecasts.map((f, i) => ({ label: f.model + (i ? "" : " (served)"), data: series(f.forecast), borderColor: COLORS[i % COLORS.length],
+        backgroundColor: COLORS[i % COLORS.length], borderWidth: i ? 1.5 : 3, borderDash: i ? [4, 3] : [] })),
+    ] },
+    options: {
+      animation: false, maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
+      elements: { point: { radius: 0 }, line: { borderWidth: 1.5 } },
+      plugins: { legend: { labels: { color: css("--muted") } } },
+      scales: { x: { ticks: { color: css("--muted"), maxTicksLimit: 10 }, grid: { color: css("--line") } },
+                y: { ticks: { color: css("--muted") }, grid: { color: css("--line") } } },
+    },
+  });
+  document.getElementById("chartcard").hidden = false;
+}
+main().catch((e) => { document.getElementById("models").innerHTML = "<tr><td>Could not load the forecasts: " + esc(e.message) + "</td></tr>"; });
+</script>
+</body>
+</html>`;
+
+const LIVE_PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live comparison</title>
+<style>
+${BASE_CSS}
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  .overflow { overflow-x: auto; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+  .chart { height: 340px; }
+  .best { font-weight: 700; color: var(--accent); }
+  .win { background: color-mix(in srgb, #2e9e5b 22%, transparent); font-weight: 600; }
+  .muted { color: var(--muted); }
+  .err { color: var(--muted); font-size: 12px; margin-left: 4px; }
+  #hours { max-height: 560px; overflow: auto; }
+  #hours th { position: sticky; top: 0; background: var(--card); }
+  tr.pending td { color: var(--muted); }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+</head>
+<body>
+<main>
+  <p><a href="/">← Dashboard</a></p>
+  <h1>Live comparison</h1>
+  <p>Every released forecast next to the real price once it is published. For each past hour this is the last forecast made before its
+     price was known, i.e. exactly what /mcp and the chat served. Upcoming hours show the forecasts until their prices arrive (around 13:00 the day before).</p>
+  <div class="bar range"><div>
+    <button data-days="1">24 hours</button> <button data-days="7">7 days</button> <button data-days="30">30 days</button>
+    <button data-days="90">3 months</button> <button data-days="365">1 year</button></div><span class="muted" id="period"></span></div>
+  <div class="card overflow"><h2>Scoreboard</h2><p id="verdict" style="margin: 0 0 8px"></p><table id="score"><tr><td>Loading…</td></tr></table></div>
+  <div class="card" id="chartcard" hidden><h2>Forecasts and real prices (SEK/kWh)</h2><div class="chart"><canvas id="chart"></canvas></div></div>
+  <div class="card" id="hours" hidden><h2>Hour by hour</h2>
+    <p class="muted" style="margin: 0 0 8px">Newest first. Green marks the model closest to the real price that hour; the small number is the error (forecast − real).</p>
+    <table id="table"></table></div>
+</main>
+<script>
+const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const TZ = "Europe/Stockholm";
+const when = (t) => new Date(t).toLocaleString("sv-SE", { timeZone: TZ, dateStyle: "short", timeStyle: "short" });
+const day = (t) => new Date(t).toLocaleDateString("sv-SE", { timeZone: TZ });
+const mean = (a) => (a.length ? a.reduce((s, v) => s + v, 0) / a.length : NaN);
+const num = (v, d = 4) => (Number.isFinite(v) ? v.toFixed(d) : "–");
+const COLORS = [css("--accent"), "#d9532b", "#2a9d8f", "#e0a400", "#7a5cc7"];
+let chart;
+
+async function load(days) {
+  document.querySelectorAll("[data-days]").forEach((b) => b.classList.toggle("on", +b.dataset.days === days));
+  const rows = await (await fetch("/api/live?days=" + days)).json();
+  const models = [...new Set(rows.map((r) => r.model))].sort();
+  const hours = new Map();
+  for (const r of rows) {
+    const h = hours.get(r.time_utc) || { time: r.time_utc, actual: r.actual, f: {} };
+    h.f[r.model] = r.forecast;
+    hours.set(r.time_utc, h);
+  }
+  const list = [...hours.values()], done = list.filter((h) => h.actual != null);
+  if (!list.length) {
+    $("score").innerHTML = "<tr><td>No released forecasts in this period yet.</td></tr>";
+    $("verdict").textContent = $("period").textContent = "";
+    $("chartcard").hidden = $("hours").hidden = true;
+    return;
+  }
+  $("period").textContent = when(list[0].time) + " → " + when(list.at(-1).time) + " · " + done.length + " hours with a real price, " + (list.length - done.length) + " upcoming";
+
+  // The closest model(s) each hour, and the model with the lowest MAE each Swedish day.
+  for (const h of done) {
+    const errors = models.filter((m) => m in h.f).map((m) => [m, Math.abs(h.f[m] - h.actual)]);
+    const min = Math.min(...errors.map((e) => e[1]));
+    h.best = errors.filter((e) => e[1] === min).map((e) => e[0]);
+  }
+  const stats = models.map((model) => {
+    const e = done.filter((h) => model in h.f).map((h) => h.f[model] - h.actual);
+    return { model, hours: e.length, MAE: mean(e.map(Math.abs)), RMSE: Math.sqrt(mean(e.map((x) => x * x))), bias: mean(e),
+             hoursWon: done.filter((h) => h.best.includes(model)).length, daysWon: 0 };
+  });
+  const byDay = new Map();
+  for (const h of done) byDay.set(day(h.time), [...(byDay.get(day(h.time)) || []), h]);
+  for (const hs of byDay.values()) {
+    const scored = stats.map((s) => [s, mean(hs.filter((h) => s.model in h.f).map((h) => Math.abs(h.f[s.model] - h.actual)))]).filter((x) => Number.isFinite(x[1]));
+    if (scored.length) scored.reduce((a, b) => (b[1] < a[1] ? b : a))[0].daysWon++;
+  }
+  stats.sort((a, b) => (Number.isFinite(a.MAE) ? a.MAE : Infinity) - (Number.isFinite(b.MAE) ? b.MAE : Infinity));
+
+  // Scoreboard.
+  const scored = stats.filter((s) => s.hours);
+  const top = (key, dir) => (scored.length ? Math.max(...scored.map((s) => dir * s[key])) * dir : NaN);
+  const best = { MAE: top("MAE", -1), RMSE: top("RMSE", -1), hoursWon: top("hoursWon", 1), daysWon: top("daysWon", 1) };
+  const cell = (s, key, text) => "<td" + (s.hours && s[key] === best[key] ? ' class="best"' : "") + ">" + text + "</td>";
+  $("score").innerHTML = "<tr><th>Model</th><th>Hours checked</th><th>MAE</th><th>RMSE</th><th>Bias</th><th>Closest hours</th><th>Best days</th></tr>" +
+    stats.map((s) => "<tr><td>" + esc(s.model) + "</td><td>" + s.hours + "</td>" + cell(s, "MAE", num(s.MAE)) + cell(s, "RMSE", num(s.RMSE)) +
+      "<td>" + (s.bias > 0 ? "+" : "") + num(s.bias) + "</td>" +
+      cell(s, "hoursWon", s.hoursWon + (done.length ? " (" + Math.round((100 * s.hoursWon) / done.length) + "%)" : "")) +
+      cell(s, "daysWon", s.daysWon + " of " + byDay.size) + "</tr>").join("");
+  $("verdict").innerHTML = scored.length
+    ? "Best so far: <b>" + esc(scored[0].model) + "</b>, with the lowest average error (MAE " + num(scored[0].MAE) + " SEK/kWh). " +
+      esc([...scored].sort((a, b) => b.hoursWon - a.hoursWon)[0].model) + " was closest most often (" + best.hoursWon + " of " + done.length + " hours)."
+    : "No real prices for these forecasts yet. They are compared as soon as the prices are published.";
+
+  // Chart.
+  chart?.destroy();
+  chart = new Chart($("chart"), {
+    type: "line",
+    data: { labels: list.map((h) => when(h.time)), datasets: [
+      { label: "Real price", data: list.map((h) => h.actual), borderColor: css("--text"), backgroundColor: css("--text"), borderWidth: 2.5, stepped: true },
+      ...models.map((m, i) => ({ label: m, data: list.map((h) => h.f[m] ?? null), borderColor: COLORS[i % COLORS.length], backgroundColor: COLORS[i % COLORS.length] })),
+    ] },
+    options: {
+      animation: false, maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
+      elements: { point: { radius: 0 }, line: { borderWidth: 1.5 } },
+      plugins: { legend: { labels: { color: css("--muted") } } },
+      scales: { x: { ticks: { color: css("--muted"), maxTicksLimit: 10 }, grid: { color: css("--line") } },
+                y: { ticks: { color: css("--muted") }, grid: { color: css("--line") } } },
+    },
+  });
+  $("chartcard").hidden = false;
+
+  // Hour-by-hour table, newest first.
+  $("table").innerHTML = "<tr><th>Time</th><th>Real price</th>" + models.map((m) => "<th>" + esc(m) + "</th>").join("") + "</tr>" +
+    [...list].reverse().map((h) => '<tr class="' + (h.actual == null ? "pending" : "") + '"><td>' + when(h.time) + "</td><td>" +
+      (h.actual == null ? "upcoming" : num(h.actual)) + "</td>" + models.map((m) => {
+        const v = h.f[m];
+        if (v == null) return "<td>–</td>";
+        const err = h.actual == null ? "" : '<span class="err">' + (v > h.actual ? "+" : "") + num(v - h.actual, 3) + "</span>";
+        return "<td" + (h.best?.includes(m) ? ' class="win"' : "") + ">" + num(v) + err + "</td>";
+      }).join("") + "</tr>").join("");
+  $("hours").hidden = false;
+}
+
+function $(id) { return document.getElementById(id); }
+document.querySelectorAll("[data-days]").forEach((b) => b.onclick = () => load(+b.dataset.days));
+load(1).catch((e) => { $("score").innerHTML = "<tr><td>Could not load the comparison: " + esc(e.message) + "</td></tr>"; });
 </script>
 </body>
 </html>`;
