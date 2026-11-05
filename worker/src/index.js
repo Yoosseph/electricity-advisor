@@ -3,11 +3,13 @@
 //   GET  /data?days=N|all                      CSV view of the data
 //   GET  /docs                                 how to use the API
 //   GET  /models                               model results page
+//   GET  /forecasts                            the forecasts /mcp serves right now
 //   GET  /api/hourly?from=&to=&format=csv|json&resolution=day
 //                                               rows with from <= time_utc < to (default: last 7 days onward)
 //   GET  /api/latest                            first hour stored, last hour with data and missing hours (7 days) per column
 //   POST /api/ingest                            upsert rows, needs "Authorization: Bearer <INGEST_TOKEN>"
 //   GET  /api/results, POST /api/results        model runs (POST needs the same token)
+//   GET  /api/forecasts                         the released forecasts for the hours after the last published price
 //   POST /api/forecasts                         release a model's forecast (same token)
 //   GET  /api/accuracy?days=                     released forecasts vs confirmed prices, per model
 //   GET|POST|DELETE /api/keys?name=             list, create or revoke MCP API keys (same token)
@@ -34,10 +36,11 @@ export default {
       if (url.pathname === "/docs") return new Response(DOCS_PAGE.replaceAll("{SITE}", url.origin), { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/data") return new Response(DATA_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/models") return new Response(MODELS_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
+      if (url.pathname === "/forecasts") return new Response(FORECASTS_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/chat") return new Response(CHAT_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/api/chat" && req.method === "POST") return chat(req, env);
       if (url.pathname === "/mcp") return handleMcp(req, env);
-      if (url.pathname === "/api/forecasts" && req.method === "POST") return addForecast(req, env);
+      if (url.pathname === "/api/forecasts") return req.method === "POST" ? addForecast(req, env) : forecasts(env);
       if (url.pathname === "/api/accuracy") return accuracy(url, env);
       if (url.pathname === "/api/keys") return keys(req, url, env);
       if (url.pathname === "/api/results") return req.method === "POST" ? addResult(req, env) : results(env);
@@ -96,6 +99,17 @@ async function hourly(url, env) {
 // Chat on /chat: an NVIDIA Nemotron model (NVIDIA_MODEL in wrangler.toml, key in the NVIDIA_API_KEY secret) answers
 // with the same tools as /mcp. The answer is streamed as lines of JSON while it is made:
 // {"think"} reasoning, {"tool", "args"} a tool call, {"text"} part of the answer, {"error"}.
+// The forecasts /mcp serves right now, from the same tool: the default model first, then the other released ones.
+async function forecasts(env) {
+  try {
+    const served = await callTool(env, "forecast_prices", { hours: 72 });
+    const others = await Promise.all(served.other_models.map((model) => callTool(env, "forecast_prices", { hours: 72, model })));
+    return json({ last_confirmed_hour: served.last_confirmed_hour, forecasts: [served, ...others] });
+  } catch (e) {
+    return json({ forecasts: [], note: e.message });
+  }
+}
+
 async function chat(req, env) {
   const { messages } = await req.json();
   const { readable, writable } = new TransformStream();
@@ -318,7 +332,7 @@ ${BASE_CSS}
 <body>
 <main>
   <div class="head"><h1>SE3 electricity data</h1>
-    <nav><a class="btn" href="/data">CSV data</a> <a class="btn" href="/docs">API docs</a> <a class="btn" href="/models">Model results</a> <a class="btn" href="/chat">Chat</a></nav></div>
+    <nav><a class="btn" href="/data">CSV data</a> <a class="btn" href="/docs">API docs</a> <a class="btn" href="/models">Model results</a> <a class="btn" href="/forecasts">Forecasts</a> <a class="btn" href="/chat">Chat</a></nav></div>
   <p>Hourly spot price (elprisetjustnu.se), load forecast (ENTSO-E) and weather (SMHI). Updated every hour.
      API: <a href="/api/hourly?format=csv">/api/hourly</a> · <a href="/api/latest">/api/latest</a> · MCP for LLMs: <a href="/docs#mcp">/mcp</a></p>
   <div class="info" tabindex="0">Current sources <b>?</b>
@@ -1007,3 +1021,84 @@ text.focus();
   .replaceAll("{MOON}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>')
   .replaceAll("{CHART}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"/></svg>')
   .replaceAll("{PLUG}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0zM12 18v4"/></svg>');
+
+const FORECASTS_PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Forecasts</title>
+<style>
+${BASE_CSS}
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  .overflow { overflow-x: auto; }
+  .chart { height: 320px; }
+  .served { font-weight: 700; color: var(--accent); }
+  #hours { max-height: 520px; overflow-y: auto; }
+  #hours th { position: sticky; top: 0; background: var(--card); }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+</head>
+<body>
+<main>
+  <p><a href="/">← Dashboard</a></p>
+  <h1>Forecasts</h1>
+  <p>What <a href="/docs#mcp">/mcp</a> and the chat serve right now: each released model's forecast for the hours after the last published price.
+     The model with the lowest validation MAE is served by default. Prices in SEK/kWh, excl. VAT and fees, Swedish time.</p>
+  <div class="card overflow"><h2 id="title">Released forecasts</h2><table id="models"><tr><td>Loading…</td></tr></table></div>
+  <div class="card" id="chartcard" hidden><h2>Last published day and the forecasts after it</h2><div class="chart"><canvas id="chart"></canvas></div></div>
+  <div class="card overflow" id="hours" hidden><table id="table"></table></div>
+</main>
+<script>
+const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const COLORS = [css("--accent"), "#d9532b", "#2a9d8f", "#e0a400", "#7a5cc7"];
+
+async function main() {
+  const { forecasts, last_confirmed_hour, note } = await (await fetch("/api/forecasts")).json();
+  const models = document.getElementById("models");
+  if (!forecasts.length) {
+    models.innerHTML = "<tr><td>" + esc(note || "No forecast released.") + " A forecast appears here once a model has run after the latest prices were published.</td></tr>";
+    return;
+  }
+  document.getElementById("title").textContent = "Released forecasts after " + last_confirmed_hour;
+  models.innerHTML = "<tr><th>Model</th><th>Served by /mcp</th><th>Validation MAE</th><th>Hours</th><th>Made</th><th>Version</th></tr>" +
+    forecasts.map((f, i) => "<tr><td" + (i ? "" : ' class="served"') + ">" + esc(f.model) + "</td><td>" + (i ? "" : "Default") + "</td><td>" +
+      (f.validation_MAE == null ? "–" : f.validation_MAE.toFixed(4)) + "</td><td>" + f.forecast.length + "</td><td>" + esc(f.created) +
+      "</td><td><code>" + esc(f.model_version) + "</code></td></tr>").join("");
+
+  // Hour table: one column per model.
+  const times = [...new Set(forecasts.flatMap((f) => f.forecast.map((p) => p.time)))].sort();
+  const value = forecasts.map((f) => Object.fromEntries(f.forecast.map((p) => [p.time, p.price])));
+  document.getElementById("table").innerHTML = "<tr><th>Time</th>" + forecasts.map((f, i) => "<th" + (i ? "" : ' class="served"') + ">" + esc(f.model) + "</th>").join("") + "</tr>" +
+    times.map((t) => "<tr><td>" + esc(t) + "</td>" + value.map((v, i) => "<td" + (i ? "" : ' class="served"') + ">" + (v[t] == null ? "–" : v[t].toFixed(3)) + "</td>").join("") + "</tr>").join("");
+  document.getElementById("hours").hidden = false;
+
+  // Chart: the last 24 published hours, then every model's forecast.
+  const from = new Date(Date.now() - 3 * 864e5).toISOString().slice(0, 13) + ":00:00Z";
+  const known = (await (await fetch("/api/hourly?from=" + from)).json())
+    .filter((r) => r.SEK_per_kWh != null).slice(-24).map((r) => ({ time: r.Time.replace("T", " ").slice(0, 16), price: r.SEK_per_kWh }));
+  const labels = [...known.map((p) => p.time), ...times];
+  const series = (points) => labels.map((l) => (points.find((p) => p.time === l) || {}).price ?? null);
+  new Chart(document.getElementById("chart"), {
+    type: "line",
+    data: { labels, datasets: [
+      { label: "Published price", data: series(known), borderColor: css("--muted"), backgroundColor: css("--muted"), stepped: true },
+      ...forecasts.map((f, i) => ({ label: f.model + (i ? "" : " (served)"), data: series(f.forecast), borderColor: COLORS[i % COLORS.length],
+        backgroundColor: COLORS[i % COLORS.length], borderWidth: i ? 1.5 : 3, borderDash: i ? [4, 3] : [] })),
+    ] },
+    options: {
+      animation: false, maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
+      elements: { point: { radius: 0 }, line: { borderWidth: 1.5 } },
+      plugins: { legend: { labels: { color: css("--muted") } } },
+      scales: { x: { ticks: { color: css("--muted"), maxTicksLimit: 10 }, grid: { color: css("--line") } },
+                y: { ticks: { color: css("--muted") }, grid: { color: css("--line") } } },
+    },
+  });
+  document.getElementById("chartcard").hidden = false;
+}
+main().catch((e) => { document.getElementById("models").innerHTML = "<tr><td>Could not load the forecasts: " + esc(e.message) + "</td></tr>"; });
+</script>
+</body>
+</html>`;
