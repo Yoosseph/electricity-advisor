@@ -342,8 +342,10 @@ ${BASE_CSS}
   <div id="charts">
   <div class="card"><h2>Spot price (SEK/kWh, excl. VAT and fees)</h2><div class="chart"><canvas id="price"></canvas></div></div>
   <div class="card"><h2>Load forecast (MW)</h2><div class="chart"><canvas id="demand"></canvas></div></div>
-  <div class="card"><h2>Temperature (°C) and wind speed (m/s)</h2><div class="chart"><canvas id="weather"></canvas></div></div>
-  <div class="card"><h2>Radiation (W/m²) and cloud coverage (%)</h2><div class="chart"><canvas id="sun"></canvas></div></div>
+  <div class="card"><h2>Temperature (°C)</h2><div class="chart"><canvas id="temperature"></canvas></div></div>
+  <div class="card"><h2>Wind speed (m/s)</h2><div class="chart"><canvas id="wind"></canvas></div></div>
+  <div class="card"><h2>Radiation (W/m²)</h2><div class="chart"><canvas id="radiation"></canvas></div></div>
+  <div class="card"><h2>Cloud coverage (%)</h2><div class="chart"><canvas id="clouds"></canvas></div></div>
   </div>
   <div class="card"><h2>Latest hours</h2><p class="muted">Last 24 hours and every published hour ahead. Grey rows are upcoming: their price is the published day-ahead price, weather is not observed yet.</p>
     <div class="scroll overflow"><table id="latest"></table></div></div>
@@ -386,8 +388,10 @@ async function load(from, to) {
   const blue = css("--accent");
   draw("price", rows, [["SEK_per_kWh", blue]]);
   draw("demand", rows, [["Demand_MW", "#7a5cc7"]]);
-  draw("weather", rows, [["Temperature", "#d9532b"], ["Wind Speed", "#2a9d8f", "y2"]]);
-  draw("sun", rows, [["Radiation", "#e0a400"], ["Cloud Coverage", "#8a8a85", "y2"]]);
+  draw("temperature", rows, [["Temperature", "#d9532b"]]);
+  draw("wind", rows, [["Wind Speed", "#2a9d8f"]]);
+  draw("radiation", rows, [["Radiation", "#e0a400"]]);
+  draw("clouds", rows, [["Cloud Coverage", "#8a8a85"]]);
   document.getElementById("shown").textContent = rows.length
     ? "Showing " + fmt(rows[0].time_utc).slice(0, 10) + " – " + fmt(rows.at(-1).time_utc).slice(0, 10) + " · " +
       rows.length + (daily ? " days (daily averages)" : " hours")
@@ -429,7 +433,7 @@ document.getElementById("custom").onsubmit = (e) => {
   const to = new Date(document.getElementById("to").value + "T00:00");
   load(new Date(document.getElementById("from").value + "T00:00"), new Date(to.getTime() + 864e5));
 };
-// Grid (2x2 charts, default) or list layout, remembered per browser.
+// Grid (charts two per row, default) or list layout, remembered per browser.
 const setLayout = (l) => {
   document.body.classList.toggle("grid", l === "grid");
   document.querySelectorAll("[data-layout]").forEach((b) => b.classList.toggle("on", b.dataset.layout === l));
@@ -794,8 +798,7 @@ ${BASE_CSS}
   header a, header button, .brand { white-space: nowrap; }
   header a { font-size: 14px; text-decoration: none; }
   .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; }
-  .logo { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 10px; background: var(--brand); color: #fde68a;
-    box-shadow: 0 4px 14px rgba(99,102,241,.35); }
+  .logo { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 10px; background: var(--brand); color: #fff; }
   .ghost { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 8px; padding: 6px 12px; font: inherit; font-size: 14px;
     cursor: pointer; transition: border-color .15s, color .15s; }
   .ghost:hover { border-color: var(--violet); color: var(--violet); }
@@ -826,8 +829,6 @@ ${BASE_CSS}
   .dots span { display: inline-block; width: 8px; height: 8px; margin-right: 4px; border-radius: 50%; background: var(--brand); animation: blink 1s infinite; }
   .dots span:nth-child(2) { animation-delay: .15s; } .dots span:nth-child(3) { animation-delay: .3s; }
   #welcome { text-align: center; padding: 6vh 0 16px; }
-  #welcome h1 { font-size: 28px; margin-bottom: 6px; }
-  #welcome h1 span { color: var(--brand); }
   .chips { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 22px; text-align: left; }
   .chips button { display: flex; align-items: center; gap: 12px; border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 14px;
     padding: 12px 14px; font: inherit; font-size: 14px; text-align: left; cursor: pointer; transition: transform .15s, border-color .15s, box-shadow .15s; }
@@ -855,7 +856,7 @@ ${BASE_CSS}
   @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
   @keyframes blink { 0%, 80%, 100% { opacity: .25; transform: scale(.8); } 40% { opacity: 1; transform: scale(1); } }
   @keyframes pulse { 50% { opacity: .35; } }
-  @media (max-width: 560px) { .chips { grid-template-columns: 1fr; } .brand { display: none; } #welcome h1 { font-size: 23px; } }
+  @media (max-width: 560px) { .chips { grid-template-columns: 1fr; } .brand { display: none; } }
 </style>
 </head>
 <body>
@@ -866,7 +867,6 @@ ${BASE_CSS}
 </div></header>
 <div id="log"><div class="wrap" id="thread">
   <div id="welcome">
-    <h1>Save on your <span>electricity</span></h1>
     <p>Ask about prices, the forecast and the cheapest time to use electricity.</p>
     <div class="chips">
       <button style="--c: var(--green)"><b>{MOON}</b>When is electricity cheapest tomorrow?</button>
