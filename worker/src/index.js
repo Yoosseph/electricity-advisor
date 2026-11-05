@@ -321,6 +321,7 @@ ${BASE_CSS}
   .head h1 { margin: 0; }
   .btn { display: inline-block; padding: 7px 16px; border-radius: 6px; background: var(--accent); color: var(--card); font-weight: 600; font-size: 14px; text-decoration: none; }
   .btn:hover { opacity: .85; }
+  .btn.extra { background: #1e3a8a; color: #fff; }
   .bar { display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; }
   body.grid main { max-width: 1600px; }
   body.grid #charts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }
@@ -332,7 +333,7 @@ ${BASE_CSS}
 <body>
 <main>
   <div class="head"><h1>SE3 electricity data</h1>
-    <nav><a class="btn" href="/data">CSV data</a> <a class="btn" href="/docs">API docs</a> <a class="btn" href="/models">Model results</a> <a class="btn" href="/forecasts">Forecasts</a> <a class="btn" href="/live">Live comparison</a> <a class="btn" href="/chat">Chat</a></nav></div>
+    <nav><a class="btn" href="/data">CSV data</a> <a class="btn" href="/docs">API docs</a> <a class="btn" href="/models">Model results</a> <a class="btn" href="/live">Live comparison</a> <a class="btn extra" href="/forecasts">Forecasts</a> <a class="btn extra" href="/chat">Chat</a></nav></div>
   <p>Hourly spot price (elprisetjustnu.se), load forecast (ENTSO-E) and weather (SMHI). Updated every hour.
      API: <a href="/api/hourly?format=csv">/api/hourly</a> · <a href="/api/latest">/api/latest</a> · MCP for LLMs: <a href="/docs#mcp">/mcp</a></p>
   <div class="info" tabindex="0">Current sources <b>?</b>
@@ -830,15 +831,7 @@ ${BASE_CSS}
   .chips button:hover { transform: translateY(-2px); border-color: var(--c); box-shadow: 0 6px 18px color-mix(in srgb, var(--c) 25%, transparent); }
   .chips b { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 10px; color: var(--c);
     background: color-mix(in srgb, var(--c) 15%, transparent); }
-  .prices { margin-top: 18px; padding: 14px 16px 10px; text-align: left; }
-  .prices h2 { display: flex; justify-content: space-between; font-size: 14px; }
-  .prices h2 span { color: var(--muted); font-weight: 400; }
-  .bars { display: flex; align-items: flex-end; gap: 2px; height: 70px; }
-  .bars i { flex: 1; min-height: 4px; border-radius: 3px 3px 0 0; background: var(--c); opacity: .85; cursor: pointer; transition: opacity .1s, transform .1s; transform-origin: bottom; }
-  .bars i:hover { opacity: 1; transform: scaleY(1.06); }
-  .bars i.cur { outline: 2px solid var(--text); outline-offset: 1px; opacity: 1; }
-  .bars i.day { margin-left: 6px; }
-  .axis { display: flex; justify-content: space-between; margin-top: 6px; font-size: 11px; color: var(--muted); }
+  .until { margin: 18px 0 0; font-size: 14px; }
   footer { padding-bottom: 14px; }
   form { display: flex; align-items: flex-end; gap: 8px; padding: 8px 8px 8px 16px; border: 1px solid var(--line); border-radius: 18px; background: var(--card);
     transition: border-color .15s, box-shadow .15s; }
@@ -869,8 +862,7 @@ ${BASE_CSS}
       <button style="--c: var(--violet)"><b>{CHART}</b>What is the price forecast for the next 24 hours?</button>
       <button style="--c: var(--cyan)"><b>{PLUG}</b>When should I charge my car tonight?</button>
     </div>
-    <div class="card prices" id="prices" hidden><h2>Prices today and tomorrow <span id="hover">Click an hour to ask about it</span></h2>
-      <div class="bars" id="bars"></div><div class="axis" id="axis"></div></div>
+    <p class="until" id="until" hidden></p>
   </div>
 </div></div>
 <footer><div class="wrap">
@@ -883,13 +875,10 @@ ${BASE_CSS}
 const $ = (id) => document.getElementById(id);
 const thread = $("thread"), log = $("log"), welcome = $("welcome"), text = $("text"), send = $("send"), form = $("form");
 const BOLT = document.querySelector(".logo").innerHTML;
-const TZ = "Europe/Stockholm";
 let messages = [], busy = false;
 
 const scroll = () => { log.scrollTop = log.scrollHeight; };
 const grow = () => { text.style.height = "auto"; text.style.height = text.scrollHeight + "px"; send.disabled = busy || !text.value.trim(); };
-// Green for cheap hours, through amber to red for expensive ones (n from 0 to 1).
-const heat = (n) => "hsl(" + Math.round(140 * (1 - n)) + ", 70%, 48%)";
 const STEP = {
   get_prices: (a) => ["Checked prices" + (a.date ? " for " + a.date : ""), "var(--green)"],
   forecast_prices: (a) => ["Loaded the forecast" + (a.model ? " (" + a.model + ")" : ""), "var(--violet)"],
@@ -957,29 +946,13 @@ async function ask(content) {
   text.focus();
 }
 
-// Today's and tomorrow's prices as coloured bars.
-async function loadPrices() {
-  const from = new Date(Date.now() - 26 * 36e5).toISOString().slice(0, 13) + ":00:00Z";
-  const today = new Date().toLocaleDateString("sv-SE", { timeZone: TZ });
-  const hour = new Date().toISOString().slice(0, 13);
-  const rows = (await (await fetch("/api/hourly?from=" + from)).json())
-    .filter((r) => r.SEK_per_kWh != null && r.Time.slice(0, 10) >= today);
-  if (!rows.length) return;
-  const prices = rows.map((r) => r.SEK_per_kWh), lo = Math.min(...prices), hi = Math.max(...prices);
-  const n = (p) => (hi > lo ? (p - lo) / (hi - lo) : 0.5);
-  const bars = $("bars"), hover = $("hover"), hint = hover.textContent;
-  rows.forEach((r, i) => {
-    const bar = el("i", (r.time_utc.startsWith(hour) ? "cur " : "") + (i && r.Time.slice(0, 10) !== rows[i - 1].Time.slice(0, 10) ? "day" : ""));
-    const day = r.Time.slice(0, 10) === today ? "today" : "tomorrow", at = r.Time.slice(11, 16);
-    bar.style.height = 8 + 92 * n(r.SEK_per_kWh) + "%";
-    bar.style.setProperty("--c", heat(n(r.SEK_per_kWh)));
-    bar.onmouseenter = () => { hover.textContent = day + " " + at + " · " + r.SEK_per_kWh.toFixed(2) + " SEK/kWh"; };
-    bar.onmouseleave = () => { hover.textContent = hint; };
-    bar.onclick = () => ask("Is " + at + " " + day + " a good time to use electricity?");
-    bars.append(bar);
-  });
-  $("axis").innerHTML = "<span>Today 00:00</span>" + (rows.at(-1).Time.slice(0, 10) > today ? "<span>Tomorrow 00:00</span>" : "") + "<span>" + rows.at(-1).Time.slice(11, 16) + "</span>";
-  $("prices").hidden = false;
+// How far ahead the forecasts /mcp serves reach.
+async function loadUntil() {
+  const { forecasts } = await (await fetch("/api/forecasts")).json();
+  const last = forecasts.map((f) => f.forecast.at(-1)?.time).filter(Boolean).sort().at(-1);
+  if (!last) return;
+  $("until").textContent = "We have price forecasts up to " + last + " (Swedish time).";
+  $("until").hidden = false;
 }
 
 form.onsubmit = (e) => { e.preventDefault(); ask(text.value.trim()); };
@@ -993,7 +966,7 @@ $("new").onclick = () => {
   welcome.hidden = false;
   text.focus();
 };
-loadPrices().catch(() => {});
+loadUntil().catch(() => {});
 text.focus();
 </script>
 </body>
