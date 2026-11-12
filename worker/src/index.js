@@ -1,9 +1,12 @@
-// Dashboard + API for the hourly SE3 data in D1.
-//   GET  /                                     dashboard
-//   GET  /data?days=N|all                      CSV view of the data
-//   GET  /docs                                 how to use the API
-//   GET  /models                               model results page
-//   GET  /forecasts                            the forecasts /mcp serves right now
+// Chat, dashboard + API for the hourly SE3 data in D1.
+//   GET  /                                     chat for customers
+//   GET  /settings                             dashboard
+//   GET  /settings/data?days=N|all             CSV view of the data
+//   GET  /settings/docs                        how to use the API
+//   GET  /settings/models                      model results page
+//   GET  /settings/forecasts                   the forecasts /mcp serves right now
+//   GET  /settings/live                        live comparison: released forecasts vs real prices
+//   The old addresses (/chat, /data, /docs, /models, /forecasts, /live) redirect to these.
 //   GET  /api/hourly?from=&to=&format=csv|json&resolution=day
 //                                               rows with from <= time_utc < to (default: last 7 days onward)
 //   GET  /api/latest                            first hour stored, last hour with data and missing hours (7 days) per column
@@ -13,10 +16,9 @@
 //   POST /api/forecasts                         release a model's forecast (same token)
 //   GET  /api/weather?hours=|date=              latest SMHI weather forecast (same data as the get_weather_forecast MCP tool)
 //   POST /api/weather                           store the latest SMHI forecast (same token, sent by pipeline/build.py)
-//   GET  /live                                 live comparison: released forecasts vs real prices
 //   GET  /api/live?days=                        every released forecast hour since then, with the real price once published
 //   GET|POST|DELETE /api/keys?name=             list, create or revoke MCP API keys (same token)
-//   GET  /api/rules                             rules and constraints of the chat model (Rules button on /chat)
+//   GET  /api/rules                             rules and constraints of the chat model (Rules button in the chat)
 //   POST /mcp                                   MCP server for LLMs, needs "Authorization: Bearer <API key>" (see mcp.js)
 
 import { TOOLS, callTool, handleMcp, sha256 } from "./mcp.js";
@@ -59,22 +61,29 @@ const COLS = ["SEK_per_kWh", "Temperature", "Wind Speed", "Cloud Coverage", "Dem
 const ALL = ["time_utc", "Time", ...COLS];
 const q = (c) => `"${c}"`;
 
+const PAGES = {
+  "/": () => CHAT_PAGE,
+  "/settings": () => PAGE,
+  "/settings/data": () => DATA_PAGE,
+  "/settings/docs": (url) => DOCS_PAGE.replaceAll("{SITE}", url.origin),
+  "/settings/models": () => MODELS_PAGE,
+  "/settings/forecasts": () => FORECASTS_PAGE,
+  "/settings/live": () => LIVE_PAGE,
+};
+const MOVED = { "/chat": "/", "/data": "/settings/data", "/docs": "/settings/docs", "/models": "/settings/models",
+  "/forecasts": "/settings/forecasts", "/live": "/settings/live" };
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     try {
-      if (url.pathname === "/") return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
-      if (url.pathname === "/docs") return new Response(DOCS_PAGE.replaceAll("{SITE}", url.origin), { headers: { "content-type": "text/html; charset=utf-8" } });
-      if (url.pathname === "/data") return new Response(DATA_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
-      if (url.pathname === "/models") return new Response(MODELS_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
-      if (url.pathname === "/forecasts") return new Response(FORECASTS_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
-      if (url.pathname === "/chat") return new Response(CHAT_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
+      if (url.pathname in MOVED) return Response.redirect(url.origin + MOVED[url.pathname] + url.search, 301);
+      if (url.pathname in PAGES) return new Response(PAGES[url.pathname](url), { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/api/chat" && req.method === "POST") return chat(req, env);
       if (url.pathname === "/api/rules") return json(rules(env));
       if (url.pathname === "/mcp") return handleMcp(req, env);
       if (url.pathname === "/api/forecasts") return req.method === "POST" ? addForecast(req, env) : forecasts(env);
       if (url.pathname === "/api/weather") return req.method === "POST" ? addWeather(req, env) : weather(url, env);
-      if (url.pathname === "/live") return new Response(LIVE_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/api/live") return live(url, env);
       if (url.pathname === "/api/keys") return keys(req, url, env);
       if (url.pathname === "/api/results") return req.method === "POST" ? addResult(req, env) : results(env);
@@ -385,7 +394,7 @@ const PAGE = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SE3 Electricity Data</title>
+<title>Settings · Electricity Advisor</title>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <style>
 ${BASE_CSS}
@@ -422,10 +431,11 @@ ${BASE_CSS}
 </head>
 <body>
 <main>
-  <div class="head"><h1>SE3 electricity data</h1>
-    <nav><a class="btn" href="/data">CSV data</a> <a class="btn" href="/docs">API docs</a> <a class="btn" href="/models">Model results</a> <a class="btn" href="/live">Live comparison</a> <a class="btn extra" href="/forecasts">Forecasts</a> <a class="btn extra" href="/chat">Chat</a></nav></div>
+  <p><a href="/">← Back to chat</a></p>
+  <div class="head"><h1>Settings · SE3 electricity data</h1>
+    <nav><a class="btn" href="/settings/data">CSV data</a> <a class="btn" href="/settings/docs">API docs</a> <a class="btn" href="/settings/models">Model results</a> <a class="btn" href="/settings/live">Live comparison</a> <a class="btn extra" href="/settings/forecasts">Forecasts</a></nav></div>
   <p>Hourly spot price (elprisetjustnu.se), load forecast (ENTSO-E) and weather (SMHI). Updated every hour.
-     API: <a href="/api/hourly?format=csv">/api/hourly</a> · <a href="/api/latest">/api/latest</a> · MCP for LLMs: <a href="/docs#mcp">/mcp</a></p>
+     API: <a href="/api/hourly?format=csv">/api/hourly</a> · <a href="/api/latest">/api/latest</a> · MCP for LLMs: <a href="/settings/docs#mcp">/mcp</a></p>
   <div class="info" tabindex="0">Current sources <b>?</b>
     <div class="tip">
       <p><strong>Price – elprisetjustnu.se</strong><br>SE3 spot price in SEK/kWh, excl. VAT and fees, from the Nord Pool day-ahead auction.
@@ -572,7 +582,7 @@ ${BASE_CSS}
 </head>
 <body>
 <main>
-  <p><a href="/">← Dashboard</a></p>
+  <p><a href="/settings">← Settings</a></p>
   <h1>Data as CSV</h1>
   <p>All columns, one row per hour. <code>time_utc</code> is UTC, <code>Time</code> is Swedish time. The newest rows are tomorrow's published prices and load.</p>
   <div class="card range">
@@ -664,7 +674,7 @@ ${BASE_CSS}
 </head>
 <body>
 <main>
-  <p><a href="/">← Dashboard</a></p>
+  <p><a href="/settings">← Settings</a></p>
   <h1>Using the API</h1>
   <p>Reading is public, no key needed. One row per hour, from 2022-11-01 until tomorrow.</p>
 
@@ -763,7 +773,7 @@ ${BASE_CSS}
 </head>
 <body>
 <main>
-  <p><a href="/">← Dashboard</a></p>
+  <p><a href="/settings">← Settings</a></p>
   <h1>Model results</h1>
   <p>Every run of a model workflow in GitHub Actions adds a row here. To rerun one, open the repo's Actions tab, pick the model's
      workflow and click Run workflow. Metrics are computed on the period in "Evaluated on". Lower MAE and RMSE and higher R² are better.</p>
@@ -876,19 +886,26 @@ const CHAT_PAGE = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Electricity Advisor</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
 ${BASE_CSS}
   :root { --brand: #6366f1; --amber: #f59e0b; --green: #10b981; --violet: #8b5cf6; --cyan: #06b6d4; }
-  body { display: flex; flex-direction: column; height: 100dvh; }
+  body { display: flex; flex-direction: column; height: 100dvh; font-family: Inter, system-ui, sans-serif; }
   .wrap { width: 100%; max-width: 760px; margin: 0 auto; padding: 0 16px; box-sizing: border-box; }
   header { border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--card) 70%, transparent); backdrop-filter: blur(10px); }
-  header .wrap { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 56px; }
-  header a, header button, .brand { white-space: nowrap; }
-  header a { font-size: 14px; text-decoration: none; }
-  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; }
+  header .wrap { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 60px; }
+  header nav { display: flex; align-items: center; gap: 8px; }
+  header button, .brand { white-space: nowrap; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: -.01em; }
+  .badge { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--green);
+    background: color-mix(in srgb, var(--green) 14%, transparent); }
+  .icon { display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid var(--line); border-radius: 10px; color: var(--muted);
+    background: var(--card); transition: color .15s, border-color .15s, transform .3s; }
+  .icon:hover { color: var(--violet); border-color: var(--violet); transform: rotate(45deg); }
   .logo { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 10px; background: var(--brand); color: #fff; }
-  .ghost { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 8px; padding: 6px 12px; font: inherit; font-size: 14px;
-    cursor: pointer; transition: border-color .15s, color .15s; }
+  .ghost { display: inline-flex; align-items: center; gap: 6px; height: 36px; border: 1px solid var(--line); background: var(--card); color: var(--text);
+    border-radius: 10px; padding: 0 12px; font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; transition: border-color .15s, color .15s; }
   .ghost:hover { border-color: var(--violet); color: var(--violet); }
   dialog { width: calc(100% - 32px); max-width: 680px; max-height: 80dvh; padding: 20px; border: 1px solid var(--line); border-radius: 14px;
     background: var(--card); color: var(--text); }
@@ -934,15 +951,30 @@ ${BASE_CSS}
     color: var(--c); background: color-mix(in srgb, var(--c) 14%, transparent); animation: rise .2s ease-out; }
   .dots span { display: inline-block; width: 8px; height: 8px; margin-right: 4px; border-radius: 50%; background: var(--brand); animation: blink 1s infinite; }
   .dots span:nth-child(2) { animation-delay: .15s; } .dots span:nth-child(3) { animation-delay: .3s; }
-  #welcome { text-align: center; padding: 6vh 0 16px; }
-  .chips { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 22px; text-align: left; }
+  #welcome { text-align: center; padding: 5vh 0 16px; }
+  #welcome h1 { margin: 0 0 8px; font-size: clamp(26px, 5vw, 36px); font-weight: 700; letter-spacing: -.03em; line-height: 1.15;
+    background: linear-gradient(90deg, var(--text), var(--violet)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .lead { max-width: 520px; margin: 0 auto 24px; font-size: 15px; }
+  .today { display: grid; grid-template-columns: auto auto 1fr; align-items: end; gap: 8px 28px; padding: 18px 20px; text-align: left;
+    background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 8px 30px rgba(0, 0, 0, .06); }
+  .today .label { display: block; font-size: 12px; font-weight: 500; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .today b { font-size: 28px; font-weight: 700; letter-spacing: -.02em; }
+  .today .unit { margin-left: 4px; font-size: 13px; color: var(--muted); }
+  .today #lowPrice { display: block; margin: 0; }
+  .bars { display: flex; align-items: flex-end; gap: 3px; height: 56px; }
+  .bars i { flex: 1; min-width: 3px; border-radius: 3px 3px 0 0; background: color-mix(in srgb, var(--violet) 25%, transparent); }
+  .bars i.low { background: var(--green); } .bars i.now { background: var(--brand); }
+  .legend { grid-column: 1 / -1; margin: 0; font-size: 12px; color: var(--muted); }
+  .legend i { display: inline-block; width: 8px; height: 8px; margin: 0 4px 0 10px; border-radius: 2px; }
+  .chips { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 16px; text-align: left; }
   .chips button { display: flex; align-items: center; gap: 12px; border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 14px;
     padding: 12px 14px; font: inherit; font-size: 14px; text-align: left; cursor: pointer; transition: transform .15s, border-color .15s, box-shadow .15s; }
   .chips button:hover { transform: translateY(-2px); border-color: var(--c); box-shadow: 0 6px 18px color-mix(in srgb, var(--c) 25%, transparent); }
   .chips b { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 10px; color: var(--c);
     background: color-mix(in srgb, var(--c) 15%, transparent); }
   .until { margin: 18px 0 0; font-size: 14px; }
-  footer { padding-bottom: 14px; }
+  footer { padding-bottom: 12px; }
+  .note { margin: 8px 0 0; font-size: 12px; text-align: center; }
   form { display: flex; align-items: flex-end; gap: 8px; padding: 8px 8px 8px 16px; border: 1px solid var(--line); border-radius: 18px; background: var(--card);
     transition: border-color .15s, box-shadow .15s; }
   form:focus-within { border-color: var(--violet); box-shadow: 0 0 0 4px color-mix(in srgb, var(--violet) 18%, transparent); }
@@ -954,20 +986,31 @@ ${BASE_CSS}
   @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
   @keyframes blink { 0%, 80%, 100% { opacity: .25; transform: scale(.8); } 40% { opacity: 1; transform: scale(1); } }
   @keyframes pulse { 50% { opacity: .35; } }
-  @media (max-width: 560px) { .chips { grid-template-columns: 1fr; } .brand { display: none; } }
+  @media (max-width: 560px) { .chips, .today { grid-template-columns: 1fr 1fr; } .bars { grid-column: 1 / -1; } .chips { grid-template-columns: 1fr; }
+    .brand span:not(.logo) { display: none; } #new span { display: none; } }
 </style>
 </head>
 <body>
 <header><div class="wrap">
-  <a href="/">← Dashboard</a>
-  <div class="brand"><span class="logo">{BOLT}</span>Electricity Advisor</div>
-  <span><button class="ghost" id="rules">Rules</button> <button class="ghost" id="new">New chat</button></span>
+  <div class="brand"><span class="logo">{BOLT}</span><span>Electricity Advisor</span><span class="badge">SE3</span></div>
+  <nav>
+    <button class="ghost" id="rules">Rules</button>
+    <button class="ghost" id="new">{PLUS}<span>New chat</span></button>
+    <a class="icon" href="/settings" aria-label="Settings" title="Settings">{GEAR}</a>
+  </nav>
 </div></header>
 <dialog id="rulesBox"><div class="dhead"><b>Rules and constraints of the assistant</b><button class="ghost" id="close">Close</button></div>
   <div id="rulesList">Loading…</div></dialog>
 <div id="log"><div class="wrap" id="thread">
   <div id="welcome">
-    <p>Ask about prices, the forecast, the weather and the cheapest time to use electricity.</p>
+    <h1>When is electricity cheapest?</h1>
+    <p class="lead">Ask about today's and tomorrow's spot prices, the price forecast and the best time to charge, wash or heat.</p>
+    <section class="today" id="today" hidden>
+      <div><span class="label">Right now</span><b id="nowPrice"></b><span class="unit">öre/kWh</span></div>
+      <div><span class="label">Cheapest today</span><b id="lowTime"></b><span class="unit" id="lowPrice"></span></div>
+      <div class="bars" id="bars" aria-hidden="true"></div>
+      <p class="legend">Today, hour by hour<i style="background: var(--brand)"></i>now<i style="background: var(--green)"></i>cheapest</p>
+    </section>
     <div class="chips">
       <button style="--c: var(--green)"><b>{MOON}</b>When is electricity cheapest tomorrow?</button>
       <button style="--c: var(--amber)"><b>{BOLT}</b>What does electricity cost right now?</button>
@@ -980,6 +1023,7 @@ ${BASE_CSS}
 <footer><div class="wrap">
   <form id="form"><textarea id="text" rows="1" placeholder="Ask about electricity prices…"></textarea>
     <button id="send" aria-label="Send" disabled><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></form>
+  <p class="note">Covers the SE3 bidding zone (Stockholm, Göteborg, Uppsala, Västerås, Örebro, Linköping…). Spot prices excl. VAT, grid fees and energy tax. Answers can be wrong.</p>
 </div></footer>
 <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
@@ -1059,6 +1103,29 @@ async function ask(content) {
   text.focus();
 }
 
+// Today's prices at a glance: the price this hour, the cheapest hour and a bar per hour.
+async function loadToday() {
+  const day = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Stockholm" });
+  const hour = new Date().toLocaleString("sv-SE", { timeZone: "Europe/Stockholm", hour: "2-digit" });
+  const from = new Date(Date.now() - 864e5).toISOString().slice(0, 13) + ":00:00Z";
+  const rows = (await (await fetch("/api/hourly?from=" + from)).json()).filter((r) => r.Time.startsWith(day) && r.SEK_per_kWh != null);
+  if (!rows.length) return;
+  const ore = (r) => Math.round(r.SEK_per_kWh * 100);
+  const now = rows.find((r) => r.Time.slice(11, 13) === hour);
+  const low = rows.reduce((a, b) => (b.SEK_per_kWh < a.SEK_per_kWh ? b : a));
+  const max = Math.max(...rows.map((r) => r.SEK_per_kWh));
+  $("nowPrice").textContent = now ? ore(now) : "–";
+  $("lowTime").textContent = low.Time.slice(11, 16);
+  $("lowPrice").textContent = ore(low) + " öre/kWh";
+  $("bars").replaceChildren(...rows.map((r) => {
+    const bar = el("i", r === now ? "now" : r === low ? "low" : "");
+    bar.style.height = Math.max(6, (r.SEK_per_kWh / max) * 100) + "%";
+    bar.title = r.Time.slice(11, 16) + ": " + ore(r) + " öre/kWh";
+    return bar;
+  }));
+  $("today").hidden = false;
+}
+
 // How far ahead the forecasts /mcp serves reach.
 async function loadUntil() {
   const { forecasts } = await (await fetch("/api/forecasts")).json();
@@ -1104,11 +1171,14 @@ $("rules").onclick = async () => {
   $("rulesList").dataset.loaded = "1";
 };
 $("close").onclick = () => $("rulesBox").close();
+loadToday().catch(() => {});
 loadUntil().catch(() => {});
 text.focus();
 </script>
 </body>
 </html>`
+  .replaceAll("{GEAR}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>')
+  .replaceAll("{PLUS}", '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>')
   .replaceAll("{BOLT}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>')
   .replaceAll("{MOON}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>')
   .replaceAll("{CHART}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"/></svg>')
@@ -1134,9 +1204,9 @@ ${BASE_CSS}
 </head>
 <body>
 <main>
-  <p><a href="/">← Dashboard</a></p>
+  <p><a href="/settings">← Settings</a></p>
   <h1>Forecasts</h1>
-  <p>What <a href="/docs#mcp">/mcp</a> and the chat serve right now: each released model's forecast for the hours after the last published price.
+  <p>What <a href="/settings/docs#mcp">/mcp</a> and the chat serve right now: each released model's forecast for the hours after the last published price.
      The model with the lowest validation MAE is served by default. Prices in SEK/kWh, excl. VAT and fees, Swedish time.</p>
   <div class="card overflow"><h2 id="title">Released forecasts</h2><table id="models"><tr><td>Loading…</td></tr></table></div>
   <div class="card" id="chartcard" hidden><h2>Last published day and the forecasts after it</h2><div class="chart"><canvas id="chart"></canvas></div></div>
@@ -1145,7 +1215,7 @@ ${BASE_CSS}
   <h1 id="weather" style="margin-top: 28px">Weather forecast</h1>
   <p>The latest SMHI forecast of the three weather inputs the models are trained on, at the same stations: temperature at Visingsö,
      wind speed at Växjö and cloud cover at Falsterbo. Hourly for about 2.5 days, then every 3–12 hours. Refreshed every hour; also served by
-     <a href="/docs#mcp">/mcp</a> and the chat.</p>
+     <a href="/settings/docs#mcp">/mcp</a> and the chat.</p>
   <div class="card" id="wchartcard"><h2 id="wtitle">SMHI forecast</h2><p class="muted" id="wnote" style="margin: 0">Loading…</p>
     <div class="chart" hidden><canvas id="wchart"></canvas></div></div>
   <div class="card overflow" id="wdays" hidden><h2>Per day</h2><table id="wtable"></table></div>
@@ -1274,7 +1344,7 @@ ${BASE_CSS}
 </head>
 <body>
 <main>
-  <p><a href="/">← Dashboard</a></p>
+  <p><a href="/settings">← Settings</a></p>
   <h1>Live comparison</h1>
   <p>Every released forecast next to the real price once it is published. For each past hour this is the last forecast made before its
      price was known, i.e. exactly what /mcp and the chat served. Upcoming hours show the forecasts until their prices arrive (around 13:00 the day before).</p>
