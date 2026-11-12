@@ -20,7 +20,7 @@ from sklearn.metrics import mean_absolute_error, root_mean_squared_error, r2_sco
 
 from baseline import TEST_END, TEST_START, TZ, VAL_END, VAL_START, load
 from chronos2 import CONTEXT_DAYS, DEVICE, MODEL_ID, TARGET, forecast_days
-from report import period, report, upload_forecast
+from report import period, report, upload_forecast, window_metrics
 
 MODEL = "Chronos-2 fine-tuned"
 ADAPTER = Path(__file__).parent / "weights" / "chronos2-lora"  # LoRA adapter on top of MODEL_ID
@@ -53,7 +53,8 @@ def main():
     print(f"forecasting {len(days)} days on {DEVICE}")
     pred = forecast_days(pipeline, price, days).reindex(actual.index)
 
-    metrics = {"MAE": mean_absolute_error(actual, pred), "RMSE": root_mean_squared_error(actual, pred), "R2": r2_score(actual, pred)}
+    metrics = {"MAE": mean_absolute_error(actual, pred), "RMSE": root_mean_squared_error(actual, pred), "R2": r2_score(actual, pred),
+               **window_metrics(actual, pred)}
     print("Test results" if on == "test" else "Validation results")
     for name, value in metrics.items():
         print(f"{name + ':':6}{value:.4f}")

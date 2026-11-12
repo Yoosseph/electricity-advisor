@@ -5,6 +5,7 @@ Needs SITE_URL and INGEST_TOKEN to upload; without them the run is only printed.
 import json
 import os
 
+import pandas as pd
 import requests
 
 
@@ -33,6 +34,26 @@ def report(model, params, split, evaluated_on, metrics, seconds):
                           headers={"Authorization": f"Bearer {env['INGEST_TOKEN']}"}, timeout=30)
         r.raise_for_status()
         print("uploaded to", env["SITE_URL"].rstrip("/") + "/models")
+
+
+def window_metrics(actual, pred, windows=(1, 2, 3, 4)):
+    """Decision metrics for "when are the cheapest N hours in a row on day D?", over every full Swedish day.
+
+    cheapest_Nh_window      share of days where the forecast picks the same N-hour stretch as the actual prices
+    cheapest_Nh_extra_cost  average actual price of the picked stretch minus the truly cheapest one (SEK/kWh, 0 = optimal)
+    """
+    df = pd.DataFrame({"actual": actual, "pred": pred}, index=actual.index).dropna()
+    days = [d for _, d in df.groupby(df.index.tz_convert("Europe/Stockholm").date) if len(d) >= 23]  # 23/25 h on DST days
+    metrics = {}
+    for n in windows:
+        hits = extra = 0
+        for d in days:
+            a, p = d["actual"].rolling(n).mean(), d["pred"].rolling(n).mean()  # average of the n hours ending at each hour
+            hits += p.idxmin() == a.idxmin()
+            extra += a[p.idxmin()] - a.min()
+        metrics[f"cheapest_{n}h_window"] = hits / len(days)
+        metrics[f"cheapest_{n}h_extra_cost"] = extra / len(days)
+    return metrics
 
 
 BASELINE = "Naive baseline"
