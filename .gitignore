@@ -5,3 +5,5 @@ node_modules/
 .env
 .venv
 experiments/checkpoints/
+evidence/data/
+models/predictions/
