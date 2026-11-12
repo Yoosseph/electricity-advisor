@@ -50,17 +50,17 @@ def features(data, raw):
     return X
 
 
-def model(seed, **override):
+def model(seed, params=PARAMS, **override):
     return XGBRegressor(objective="reg:squarederror", eval_metric="rmse", tree_method="hist", n_jobs=4,
-                        random_state=seed, **{**PARAMS, **override})
+                        random_state=seed, **{**params, **override})
 
 
-def fit(X, y):
+def fit(X, y, params=PARAMS):
     """Train RUNS seeds on the train period with early stopping on validation; return the best (run, model)."""
     train_end = VAL_START - pd.Timedelta(hours=1)
     best = None
     for run in range(1, RUNS + 1):
-        m = model(41 + run)
+        m = model(41 + run, params)
         m.fit(X[:train_end], y[:train_end], eval_set=[(X[VAL_START:VAL_END], y[VAL_START:VAL_END])], verbose=False)
         rmse = root_mean_squared_error(y[VAL_START:VAL_END], m.predict(X[VAL_START:VAL_END]))
         print(f"  run {run}: validation RMSE {rmse:.4f}, trees {m.best_iteration + 1}")
@@ -76,12 +76,12 @@ def known(data, raw):
     return X[keep], data.loc[keep, TARGET]
 
 
-def evaluate(name, raw, data, on):
+def evaluate(name, raw, data, on, params=PARAMS):
     started = time.perf_counter()
     X, y = known(data, raw)
     train, val, test = y[:VAL_START - pd.Timedelta(hours=1)], y[VAL_START:VAL_END], y[TEST_START:TEST_END]
     print(f"{name}: train {len(train)} hours, val {len(val)} hours, test {len(test)} hours")
-    run, m = fit(X, y)
+    run, m = fit(X, y, params)
 
     start, end = (TEST_START, TEST_END) if on == "test" else (VAL_START, VAL_END)
     actual, pred = y[start:end], m.predict(X[start:end])
@@ -92,7 +92,7 @@ def evaluate(name, raw, data, on):
 
     report(
         model=name,
-        params={**PARAMS, "seed": 41 + run, "trees_used": m.best_iteration + 1, "runs": RUNS,
+        params={**params, "seed": 41 + run, "trees_used": m.best_iteration + 1, "runs": RUNS,
                 "features": ", ".join(X.columns), "target": TARGET},
         split={"train": period(train), "val": period(val), "test": period(test)},
         evaluated_on=on,
@@ -101,16 +101,16 @@ def evaluate(name, raw, data, on):
     )
 
 
-def forecast(data):
+def forecast(data, name=FORECASTER, params=PARAMS):
     """Pick the number of trees on validation, retrain on every known hour and predict the next 24 hours."""
     last = data[TARGET].dropna().index[-1]  # includes tomorrow's published prices
     future = pd.date_range(last + pd.Timedelta(hours=1), periods=24, freq="h")
     frame = data.reindex(data.index.union(future))
     X, y = known(frame, [])
-    run, m = fit(X, y)
-    final = model(41 + run, n_estimators=m.best_iteration + 1, early_stopping_rounds=None)
+    run, m = fit(X, y, params)
+    final = model(41 + run, params, n_estimators=m.best_iteration + 1, early_stopping_rounds=None)
     final.fit(X, y, verbose=False)
-    upload_forecast(FORECASTER, pd.Series(final.predict(features(frame, []).loc[future]), index=future))
+    upload_forecast(name, pd.Series(final.predict(features(frame, []).loc[future]), index=future))
 
 
 def main():

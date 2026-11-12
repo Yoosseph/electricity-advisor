@@ -4,3 +4,4 @@ requests>=2.31
 xgboost-cpu>=2.1
 chronos-forecasting>=2.0
 peft>=0.13
+optuna>=4.0
