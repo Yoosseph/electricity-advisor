@@ -161,20 +161,17 @@ const HISTORY = 20, STEPS = 5, MAX_TOKENS = 2048;  // messages sent to the model
 
 // Everything that constrains the chat model, shown by the Rules button on /chat.
 function rules(env) {
-  const zone = ZONES.zone, all = Object.values(ZONES.municipalities);
-  return [
-    { title: "Scope gate (checked in code before the model runs)", items: [
-      `Only the ${zone} bidding zone is covered. Places come from evidence/config/zones.json: ${all.length} municipalities, ` +
-        `${all.filter((z) => z === zone).length} of them in ${zone} (${ZONES.source}, retrieved ${ZONES.retrieved}).`,
-      `A municipality in another zone, or another country (${ZONES.countries.join(", ")}), gets: "${ABSTAIN}"`,
-      "A municipality split between two zones gets a reply that names both zones and points to the electricity bill.",
-      `A capitalised word that may be a place but is not in the list gets: "${CLARIFY}"`,
-      `A question without a place is assumed to be about ${zone}. Only the latest message is checked.`] },
-    { title: "System prompt", items: [SYSTEM_PROMPT.replace("{now}", "<current time>").replace(/\s*\n/g, " ")] },
-    { title: "Tools the model can call", items: TOOLS.map((t) => `${t.name}: ${t.description}`) },
-    { title: "Limits", items: [`Model: ${env.NVIDIA_MODEL}`, `The last ${HISTORY} messages are sent to the model`,
-      `At most ${STEPS} tool rounds per answer`, `At most ${MAX_TOKENS} tokens per model call`] },
-  ];
+  const all = Object.values(ZONES.municipalities);
+  const examples = ["What is the price in Malmö tomorrow?", "Cheapest hour in Gävle tomorrow?", "Price in Hjortkvarn tomorrow?",
+    "Price in Stockholm tomorrow?"];
+  return {
+    zone: ZONES.zone, model: env.NVIDIA_MODEL, municipalities: all.length, in_zone: all.filter((z) => z === ZONES.zone).length,
+    source: ZONES.source, retrieved: ZONES.retrieved, countries: ZONES.countries,
+    examples: examples.map((question) => ({ question, reply: checkScope(question) })),  // real output of the gate
+    prompt: SYSTEM_PROMPT.replace("{now}", "<current time>").replace(/\s*\n/g, " "),
+    tools: TOOLS.map(({ name, description }) => ({ name, description })),
+    limits: { "Messages sent to the model": HISTORY, "Tool rounds per answer": STEPS, "Tokens per model call": MAX_TOKENS },
+  };
 }
 
 async function respond(env, messages, send) {
@@ -897,8 +894,20 @@ ${BASE_CSS}
     background: var(--card); color: var(--text); }
   dialog::backdrop { background: rgba(0, 0, 0, .5); }
   .dhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-  dialog h3 { margin: 18px 0 6px; font-size: 15px; }
-  dialog ul { margin: 0; padding-left: 20px; } dialog li { margin-bottom: 6px; font-size: 14px; white-space: pre-wrap; }
+  #rulesList { display: grid; gap: 14px; margin-top: 14px; font-size: 14px; }
+  .rchips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .rchip { padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--violet);
+    background: color-mix(in srgb, var(--violet) 14%, transparent); }
+  .rcard { padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; }
+  .rcard h3 { margin: 0 0 4px; font-size: 15px; }
+  .rnote { margin: 0 0 10px; font-size: 13px; color: var(--muted); }
+  .rrow { display: grid; grid-template-columns: 1fr 1.5fr; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+  .rq { font-style: italic; } .rreply { color: var(--amber); } .rreply.ok { color: var(--green); }
+  dialog blockquote { margin: 0; padding: 10px 12px; border-left: 3px solid var(--violet); border-radius: 0 8px 8px 0; background: var(--bg); }
+  dialog dl { display: grid; grid-template-columns: max-content 1fr; gap: 8px 14px; margin: 0; }
+  dialog dt { font-weight: 600; } dialog dd { margin: 0; color: var(--muted); }
+  dialog dl.tools dt { font: 13px ui-monospace, Consolas, monospace; color: var(--violet); }
+  @media (max-width: 560px) { .rrow, dialog dl { grid-template-columns: 1fr; } dialog dd { margin-bottom: 6px; } }
   #log { flex: 1; overflow-y: auto; }
   #thread { display: flex; flex-direction: column; gap: 22px; padding-top: 24px; padding-bottom: 24px; }
   .user, .bot { animation: rise .25s ease-out; }
@@ -1073,12 +1082,25 @@ $("new").onclick = () => {
 $("rules").onclick = async () => {
   $("rulesBox").showModal();
   if ($("rulesList").dataset.loaded) return;
-  const sections = await (await fetch("/api/rules")).json();
-  $("rulesList").replaceChildren(...sections.flatMap(({ title, items }) => {
-    const list = el("ul");
-    for (const item of items) list.append(Object.assign(el("li"), { textContent: item }));
-    return [Object.assign(el("h3"), { textContent: title }), list];
-  }));
+  const r = await (await fetch("/api/rules")).json();
+  const t = (tag, cls, text) => Object.assign(el(tag, cls), { textContent: text });
+  const card = (title, note, body) => { const c = el("section", "rcard"); c.append(t("h3", "", title), t("p", "rnote", note), body); return c; };
+  const list = (cls, pairs) => { const d = el("dl", cls); for (const [k, v] of pairs) d.append(t("dt", "", k), t("dd", "", v)); return d; };
+  const chips = el("div", "rchips");
+  for (const c of [r.zone + " only", r.in_zone + " of " + r.municipalities + " municipalities are in " + r.zone, r.model]) chips.append(t("span", "rchip", c));
+  const gate = el("div");
+  for (const x of r.examples) {
+    const row = el("div", "rrow");
+    row.append(t("div", "rq", x.question), t("div", x.reply ? "rreply" : "rreply ok", x.reply || "Passed on to the model"));
+    gate.append(row);
+  }
+  $("rulesList").replaceChildren(chips,
+    card("1. Scope check", "Runs in code on the latest message, before the model. Places come from evidence/config/zones.json (" + r.source +
+      ", retrieved " + r.retrieved + "). Other countries (" + r.countries.join(", ") + ") are refused; a question without a place is treated as " +
+      r.zone + ". Examples with the real replies:", gate),
+    card("2. System prompt", "Sent to the model with every question.", t("blockquote", "", r.prompt)),
+    card("3. Tools", "The only data the model can use.", list("tools", r.tools.map((x) => [x.name, x.description]))),
+    card("4. Limits", "Per answer in the chat.", list("", Object.entries(r.limits))));
   $("rulesList").dataset.loaded = "1";
 };
 $("close").onclick = () => $("rulesBox").close();
