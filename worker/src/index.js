@@ -23,6 +23,7 @@
 
 import { TOOLS, callTool, handleMcp, sha256 } from "./mcp.js";
 import ZONES from "../../evidence/config/zones.json";
+import SE_ZONES from "./se-zones.json";
 
 // Scope gate, the same rules as evidence/scope.py: decided in code before the model runs, and it fails closed.
 // A place that isn't confirmed to be in ZONES.zone (SE3) gets a fixed reply instead of prices.
@@ -61,6 +62,12 @@ const COLS = ["SEK_per_kWh", "Temperature", "Wind Speed", "Cloud Coverage", "Dem
 const ALL = ["time_utc", "Time", ...COLS];
 const q = (c) => `"${c}"`;
 
+// Electrosave logo, used as the favicon of every page.
+const FAVICON = '<link rel="icon" href="data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">' +
+  '<defs><linearGradient id="g" x2="1" y2="1"><stop stop-color="#6366f1"/><stop offset=".55" stop-color="#a855f7"/><stop offset="1" stop-color="#22d3ee"/></linearGradient></defs>' +
+  '<rect width="32" height="32" rx="9" fill="url(#g)"/><circle cx="16" cy="16" r="10" fill="none" stroke="#fff" stroke-opacity=".3" stroke-width="2"/>' +
+  '<path d="M17.5 6 10 18h5.5l-1.5 8 8-12h-5.6z" fill="#fff"/></svg>') + '">';
+
 const PAGES = {
   "/": () => CHAT_PAGE,
   "/settings": () => PAGE,
@@ -78,7 +85,7 @@ export default {
     const url = new URL(req.url);
     try {
       if (url.pathname in MOVED) return Response.redirect(url.origin + MOVED[url.pathname] + url.search, 301);
-      if (url.pathname in PAGES) return new Response(PAGES[url.pathname](url), { headers: { "content-type": "text/html; charset=utf-8" } });
+      if (url.pathname in PAGES) return new Response(PAGES[url.pathname](url).replace("</head>", FAVICON + "</head>"), { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/api/chat" && req.method === "POST") return chat(req, env);
       if (url.pathname === "/api/rules") return json(rules(env));
       if (url.pathname === "/mcp") return handleMcp(req, env);
@@ -394,7 +401,7 @@ const PAGE = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Settings · Electricity Advisor</title>
+<title>Settings · Electrosave</title>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <style>
 ${BASE_CSS}
@@ -885,25 +892,26 @@ const CHAT_PAGE = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Electricity Advisor</title>
+<title>Electrosave · Electricity prices in SE3</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
 ${BASE_CSS}
-  :root { --brand: #6366f1; --amber: #f59e0b; --green: #10b981; --violet: #8b5cf6; --cyan: #06b6d4; }
-  body { display: flex; flex-direction: column; height: 100dvh; font-family: Inter, system-ui, sans-serif; }
+  :root { --brand: #6366f1; --amber: #f59e0b; --green: #10b981; --violet: #8b5cf6; --cyan: #06b6d4;
+    color-scheme: dark; --bg: #0b0b0c; --card: #141416; --line: #26262b; --text: #ededf0; --muted: #8b8b94; }
+  body { display: flex; flex-direction: column; height: 100dvh; font-family: Inter, system-ui, sans-serif;
+    background: radial-gradient(ellipse 70% 45% at 50% -15%, rgba(99, 102, 241, .16), transparent 70%) var(--bg); }
   .wrap { width: 100%; max-width: 760px; margin: 0 auto; padding: 0 16px; box-sizing: border-box; }
   header { border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--card) 70%, transparent); backdrop-filter: blur(10px); }
   header .wrap { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 60px; }
   header nav { display: flex; align-items: center; gap: 8px; }
   header button, .brand { white-space: nowrap; }
   .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: -.01em; }
-  .badge { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--green);
-    background: color-mix(in srgb, var(--green) 14%, transparent); }
   .icon { display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid var(--line); border-radius: 10px; color: var(--muted);
     background: var(--card); transition: color .15s, border-color .15s, transform .3s; }
   .icon:hover { color: var(--violet); border-color: var(--violet); transform: rotate(45deg); }
-  .logo { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 10px; background: var(--brand); color: #fff; }
+  .logo { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 10px; color: #fff;
+    background: linear-gradient(135deg, #6366f1, #a855f7 55%, #22d3ee); box-shadow: 0 0 0 1px rgba(255, 255, 255, .08) inset, 0 4px 16px rgba(139, 92, 246, .35); }
   .ghost { display: inline-flex; align-items: center; gap: 6px; height: 36px; border: 1px solid var(--line); background: var(--card); color: var(--text);
     border-radius: 10px; padding: 0 12px; font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; transition: border-color .15s, color .15s; }
   .ghost:hover { border-color: var(--violet); color: var(--violet); }
@@ -953,16 +961,22 @@ ${BASE_CSS}
   .dots span:nth-child(2) { animation-delay: .15s; } .dots span:nth-child(3) { animation-delay: .3s; }
   #welcome { text-align: center; padding: 5vh 0 16px; }
   #welcome h1 { margin: 0 0 8px; font-size: clamp(26px, 5vw, 36px); font-weight: 700; letter-spacing: -.03em; line-height: 1.15;
-    background: linear-gradient(90deg, var(--text), var(--violet)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+    display: inline-block; background: linear-gradient(90deg, #c7d2fe, #c084fc 50%, #67e8f9); -webkit-background-clip: text; background-clip: text; color: transparent; }
   .lead { max-width: 520px; margin: 0 auto 24px; font-size: 15px; }
+  .cards { display: grid; grid-template-columns: 1fr 230px; gap: 12px; }
+  .zone { display: flex; align-items: center; gap: 14px; padding: 14px 16px; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 16px; }
+  .zone svg { height: 124px; flex: none; } .today[hidden] + .zone { grid-column: 1 / -1; }
+  .zone path { fill: #3b3b44; stroke: var(--card); stroke-width: .6; } .zone path.in { fill: var(--brand); }
+  .zone b { display: block; margin: 2px 0 4px; font-size: 18px; }
+  .zone p { margin: 0; font-size: 12px; line-height: 1.45; }
   .today { display: grid; grid-template-columns: auto auto 1fr; align-items: end; gap: 8px 28px; padding: 18px 20px; text-align: left;
     background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 8px 30px rgba(0, 0, 0, .06); }
-  .today .label { display: block; font-size: 12px; font-weight: 500; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .today .label, .zone .label { display: block; font-size: 12px; font-weight: 500; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
   .today b { font-size: 28px; font-weight: 700; letter-spacing: -.02em; }
   .today .unit { margin-left: 4px; font-size: 13px; color: var(--muted); }
   .today #lowPrice { display: block; margin: 0; }
   .bars { display: flex; align-items: flex-end; gap: 3px; height: 56px; }
-  .bars i { flex: 1; min-width: 3px; border-radius: 3px 3px 0 0; background: color-mix(in srgb, var(--violet) 25%, transparent); }
+  .bars i { flex: 1; min-width: 3px; border-radius: 3px 3px 0 0; background: color-mix(in srgb, var(--violet) 38%, transparent); }
   .bars i.low { background: var(--green); } .bars i.now { background: var(--brand); }
   .legend { grid-column: 1 / -1; margin: 0; font-size: 12px; color: var(--muted); }
   .legend i { display: inline-block; width: 8px; height: 8px; margin: 0 4px 0 10px; border-radius: 2px; }
@@ -973,8 +987,7 @@ ${BASE_CSS}
   .chips b { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 10px; color: var(--c);
     background: color-mix(in srgb, var(--c) 15%, transparent); }
   .until { margin: 18px 0 0; font-size: 14px; }
-  footer { padding-bottom: 12px; }
-  .note { margin: 8px 0 0; font-size: 12px; text-align: center; }
+  footer { padding-bottom: 16px; }
   form { display: flex; align-items: flex-end; gap: 8px; padding: 8px 8px 8px 16px; border: 1px solid var(--line); border-radius: 18px; background: var(--card);
     transition: border-color .15s, box-shadow .15s; }
   form:focus-within { border-color: var(--violet); box-shadow: 0 0 0 4px color-mix(in srgb, var(--violet) 18%, transparent); }
@@ -986,13 +999,13 @@ ${BASE_CSS}
   @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
   @keyframes blink { 0%, 80%, 100% { opacity: .25; transform: scale(.8); } 40% { opacity: 1; transform: scale(1); } }
   @keyframes pulse { 50% { opacity: .35; } }
-  @media (max-width: 560px) { .chips, .today { grid-template-columns: 1fr 1fr; } .bars { grid-column: 1 / -1; } .chips { grid-template-columns: 1fr; }
-    .brand span:not(.logo) { display: none; } #new span { display: none; } }
+  @media (max-width: 560px) { .cards { grid-template-columns: 1fr; } .chips, .today { grid-template-columns: 1fr 1fr; } .bars { grid-column: 1 / -1; } .chips { grid-template-columns: 1fr; }
+    .brand span:not(.logo) { display: none; } .zone svg { height: 90px; } #new span { display: none; } }
 </style>
 </head>
 <body>
 <header><div class="wrap">
-  <div class="brand"><span class="logo">{BOLT}</span><span>Electricity Advisor</span><span class="badge">SE3</span></div>
+  <div class="brand"><span class="logo">{BOLT}</span><span>Electrosave</span></div>
   <nav>
     <button class="ghost" id="rules">Rules</button>
     <button class="ghost" id="new">{PLUS}<span>New chat</span></button>
@@ -1005,12 +1018,17 @@ ${BASE_CSS}
   <div id="welcome">
     <h1>When is electricity cheapest?</h1>
     <p class="lead">Ask about today's and tomorrow's spot prices, the price forecast and the best time to charge, wash or heat.</p>
+    <div class="cards">
     <section class="today" id="today" hidden>
       <div><span class="label">Right now</span><b id="nowPrice"></b><span class="unit">öre/kWh</span></div>
       <div><span class="label">Cheapest today</span><b id="lowTime"></b><span class="unit" id="lowPrice"></span></div>
       <div class="bars" id="bars" aria-hidden="true"></div>
-      <p class="legend">Today, hour by hour<i style="background: var(--brand)"></i>now<i style="background: var(--green)"></i>cheapest</p>
+      <p class="legend">Today, hour by hour, spot price excl. VAT and fees<i style="background: var(--brand)"></i>now<i style="background: var(--green)"></i>cheapest</p>
     </section>
+    <section class="zone">{MAP}
+      <div><span class="label">Coverage</span><b>SE3</b><p>We currently cover the SE3 bidding zone: central Sweden, incl. Stockholm, Göteborg, Uppsala and Örebro.</p></div>
+    </section>
+    </div>
     <div class="chips">
       <button style="--c: var(--green)"><b>{MOON}</b>When is electricity cheapest tomorrow?</button>
       <button style="--c: var(--amber)"><b>{BOLT}</b>What does electricity cost right now?</button>
@@ -1023,7 +1041,6 @@ ${BASE_CSS}
 <footer><div class="wrap">
   <form id="form"><textarea id="text" rows="1" placeholder="Ask about electricity prices…"></textarea>
     <button id="send" aria-label="Send" disabled><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></form>
-  <p class="note">Covers the SE3 bidding zone (Stockholm, Göteborg, Uppsala, Västerås, Örebro, Linköping…). Spot prices excl. VAT, grid fees and energy tax. Answers can be wrong.</p>
 </div></footer>
 <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
@@ -1177,6 +1194,8 @@ text.focus();
 </script>
 </body>
 </html>`
+  .replaceAll("{MAP}", `<svg viewBox="${SE_ZONES.viewBox}" role="img" aria-label="Map of Sweden's bidding zones, ${ZONES.zone} highlighted">` +
+    ["SE1", "SE2", "SE3", "SE4"].map((z) => `<path class="${z === ZONES.zone ? "in" : ""}" d="${SE_ZONES[z]}"><title>${z}</title></path>`).join("") + "</svg>")
   .replaceAll("{GEAR}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>')
   .replaceAll("{PLUS}", '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>')
   .replaceAll("{BOLT}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>')

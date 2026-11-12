@@ -1,4 +1,4 @@
-# Electricity Advisor
+# Electrosave
 
 Forecasts the hourly electricity spot price in the SE3 zone (Sweden) and answers household questions such as "when is electricity cheapest tomorrow?". Confirmed prices and model forecasts are served to LLMs through an MCP server and a chat page.
 
