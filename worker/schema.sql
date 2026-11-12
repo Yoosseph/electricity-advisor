@@ -36,3 +36,17 @@ CREATE TABLE IF NOT EXISTS api_keys (
   key_hash   TEXT NOT NULL UNIQUE,
   created_at TEXT NOT NULL
 );
+
+-- Latest SMHI weather forecast (sent by pipeline/build.py every hour, served by /api/weather, /forecasts and /mcp).
+-- Kept apart from hourly, whose weather columns are observations. Hours from the newest forecast's first hour on are
+-- replaced by each upload; past hours keep the last forecast made for them, for 30 days. The worker also creates
+-- this table on the first upload, so an existing database needs no migration.
+CREATE TABLE IF NOT EXISTS weather_forecast (
+  time_utc         TEXT PRIMARY KEY,
+  "Time"           TEXT NOT NULL,
+  "Temperature"    REAL,
+  "Wind Speed"     REAL,
+  "Cloud Coverage" REAL,
+  reference_time   TEXT NOT NULL,
+  updated_at       TEXT NOT NULL
+);

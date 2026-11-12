@@ -29,6 +29,16 @@ SMHI = {
     "Radiation":      (11, 64565, True),
 }
 
+# SMHI point forecast (snow1g). Only these three training features have a forecast; each one is taken at the
+# position of the station its training observations come from (see SMHI above), so the values match the model inputs.
+SMHI_FORECAST_URL = "https://opendata-download-metfcst.smhi.se/api/category/snow1g/version/1/geotype/point/lon/{lon}/lat/{lat}/data.json"
+# column: (snow1g parameter, station name, lat, lon)
+SMHI_FORECAST = {
+    "Temperature":    ("air_temperature",     "Visingsö A", 58.0948, 14.4058),   # station 84050, °C at 2 m
+    "Wind Speed":     ("wind_speed",          "Växjö A",    56.8463, 14.8296),   # station 64510, m/s at 10 m
+    "Cloud Coverage": ("cloud_area_fraction", "Falsterbo A", 55.3837, 12.8166),  # station 52240, octas -> %
+}
+
 session = requests.Session()
 session.headers["User-Agent"] = "electricity-advisor (course project)"
 
@@ -140,3 +150,25 @@ def weather(start_utc):
     df = pd.DataFrame(cols)
     df["Cloud Coverage"] = df["Cloud Coverage"].where(df["Cloud Coverage"] != 113, 100)  # 113 = sky not visible
     return df
+
+
+def parse_smhi_forecast(data, parameter):
+    """snow1g point json -> Series on the UTC valid time. Steps are hourly for about 2.5 days, then 3, 6 and 12 h."""
+    points = {pd.Timestamp(t["time"]): t["data"].get(parameter) for t in data["timeSeries"]}
+    return pd.Series(points, dtype=float).sort_index()
+
+
+def weather_forecast():
+    """Latest SMHI forecast of Temperature, Wind Speed and Cloud Coverage (in the training units: °C, m/s, %).
+    Returns (DataFrame on a UTC index, the forecast's referenceTime). The whole parameter set is fetched and the
+    three values picked here, because a comma-separated ?parameters= filter can come back with only the first one."""
+    cols, ref = {}, None
+    for col, (parameter, _, lat, lon) in SMHI_FORECAST.items():
+        r = get(SMHI_FORECAST_URL.format(lat=f"{lat:.4f}", lon=f"{lon:.4f}"))
+        r.raise_for_status()
+        data = r.json()
+        ref = max(ref or data["referenceTime"], data["referenceTime"])
+        cols[col] = parse_smhi_forecast(data, parameter)
+    df = pd.DataFrame(cols)
+    df["Cloud Coverage"] = df["Cloud Coverage"] * 100 / 8  # octas -> % like the observations
+    return df, ref
