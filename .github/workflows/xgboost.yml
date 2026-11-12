@@ -1,11 +1,9 @@
 name: model-xgboost
 
-# On every push to main, and with Run workflow (manual, task "evaluate"): trains and scores both XGBoost variants (posted to /models),
+# With Run workflow (manual, task "evaluate"): trains and scores both XGBoost variants (posted to /models),
 # then retrains the forecaster on all data and releases its forecast if it beats the baseline.
 # The Cloudflare Worker's cron starts it daily after tomorrow's prices with task "forecast" (retrain + forecast only).
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       task:

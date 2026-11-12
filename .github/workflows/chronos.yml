@@ -1,10 +1,8 @@
 name: model-chronos
 
-# On every push to main, and with Run workflow (manual, task "evaluate"): scores Chronos-2 zero-shot (posted to /models) and releases a forecast.
+# With Run workflow (manual, task "evaluate"): scores Chronos-2 zero-shot (posted to /models) and releases a forecast.
 # The Cloudflare Worker's cron starts it daily after tomorrow's prices with task "forecast".
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       task:

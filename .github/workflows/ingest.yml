@@ -1,10 +1,8 @@
 name: ingest
 
-# Started on every push to main, every hour by the Cloudflare Worker's cron (worker/wrangler.toml), or manually with Run workflow.
+# Started every hour by the Cloudflare Worker's cron (worker/wrangler.toml), or manually with Run workflow.
 # Each run also sends the latest SMHI weather forecast to /api/weather (see pipeline/build.py).
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       start:

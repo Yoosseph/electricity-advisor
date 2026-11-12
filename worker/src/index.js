@@ -275,7 +275,7 @@ async function latest(env) {
 const authorized = (req, env) => env.INGEST_TOKEN && req.headers.get("authorization") === `Bearer ${env.INGEST_TOKEN}`;
 
 async function results(env) {
-  const { results } = await env.DB.prepare("SELECT id, created_at, run FROM model_runs ORDER BY id DESC LIMIT 500").all();
+  const { results } = await env.DB.prepare("SELECT id, created_at, run FROM model_runs ORDER BY created_at DESC, id DESC LIMIT 500").all();
   return json(results.map((r) => ({ ...JSON.parse(r.run), id: r.id, created_at: r.created_at })));
 }
 
@@ -289,21 +289,18 @@ async function addResult(req, env) {
   return json({ saved: run.model });
 }
 
-// Keep the newest forecast per model and hour, for a year (used for the live comparison).
+// Keep the newest forecast per model and hour, forever (the history of the live comparison).
 async function addForecast(req, env) {
   if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
   const { model, version, forecast } = await req.json();
   if (typeof model !== "string" || !Array.isArray(forecast) ||
       forecast.some((r) => !/^\d{4}-\d\d-\d\dT\d\d:00:00Z$/.test(r.time_utc) || typeof r.SEK_per_kWh !== "number"))
     return json({ error: "expected model and a forecast list of {time_utc, SEK_per_kWh}" }, 400);
-  await env.DB.batch([
-    env.DB.prepare("DELETE FROM forecasts WHERE model = ?1 AND time_utc < ?2").bind(model, daysAgo(365)),
-    env.DB.prepare(
-      `INSERT INTO forecasts (model, time_utc, "SEK_per_kWh", version, created_at) ` +
-        `SELECT ?1, json_extract(value, '$.time_utc'), json_extract(value, '$.SEK_per_kWh'), ?2, ?3 FROM json_each(?4) WHERE true ` +
-        `ON CONFLICT(model, time_utc) DO UPDATE SET "SEK_per_kWh" = excluded."SEK_per_kWh", version = excluded.version, created_at = excluded.created_at`
-    ).bind(model, version || "", new Date().toISOString(), JSON.stringify(forecast)),
-  ]);
+  await env.DB.prepare(
+    `INSERT INTO forecasts (model, time_utc, "SEK_per_kWh", version, created_at) ` +
+      `SELECT ?1, json_extract(value, '$.time_utc'), json_extract(value, '$.SEK_per_kWh'), ?2, ?3 FROM json_each(?4) WHERE true ` +
+      `ON CONFLICT(model, time_utc) DO UPDATE SET "SEK_per_kWh" = excluded."SEK_per_kWh", version = excluded.version, created_at = excluded.created_at`
+  ).bind(model, version || "", new Date().toISOString(), JSON.stringify(forecast)).run();
   return json({ released: model, hours: forecast.length });
 }
 
@@ -347,7 +344,7 @@ async function addWeather(req, env) {
 // Live comparison: every released forecast hour of the last `days` days and ahead, with the real price once published.
 // For each past hour the stored forecast is the last one made before its price was known, i.e. what /mcp served.
 async function live(url, env) {
-  const days = Math.min(Math.max(parseInt(url.searchParams.get("days")) || 1, 1), 365);
+  const days = Math.min(Math.max(parseInt(url.searchParams.get("days")) || 1, 1), 36500);  // 36500 = all
   const from = new Date(Date.now() - days * 864e5).toISOString().slice(0, 13) + ":00:00Z";
   const { results } = await env.DB.prepare(
     `SELECT f.time_utc, f.model, f."SEK_per_kWh" AS forecast, h."SEK_per_kWh" AS actual
@@ -1438,7 +1435,7 @@ ${BASE_CSS}
      price was known, i.e. exactly what /mcp and the chat served. Upcoming hours show the forecasts until their prices arrive (around 13:00 the day before).</p>
   <div class="bar range"><div>
     <button data-days="1">24 hours</button> <button data-days="7">7 days</button> <button data-days="30">30 days</button>
-    <button data-days="90">3 months</button> <button data-days="365">1 year</button></div><span class="muted" id="period"></span></div>
+    <button data-days="90">3 months</button> <button data-days="365">1 year</button> <button data-days="36500">All</button></div><span class="muted" id="period"></span></div>
   <div class="card overflow"><h2>Scoreboard</h2><p id="verdict" style="margin: 0 0 8px"></p><table id="score"><tr><td>Loading…</td></tr></table></div>
   <div class="card" id="chartcard" hidden><h2>Forecasts and real prices (SEK/kWh)</h2><div class="chart"><canvas id="chart"></canvas></div></div>
   <div class="card" id="hours" hidden><h2>Hour by hour</h2>

@@ -156,7 +156,7 @@ async function forecastPrices(env, { hours = 24, model }) {
 
   // Latest validation MAE per model, from the runs on /models (newest first; test runs are ignored).
   const mae = {};
-  for (const r of (await env.DB.prepare("SELECT run FROM model_runs ORDER BY id DESC").all()).results) {
+  for (const r of (await env.DB.prepare("SELECT run FROM model_runs ORDER BY created_at DESC, id DESC").all()).results) {
     const run = JSON.parse(r.run);
     if (run.evaluated_on === "val" && !(run.model in mae)) mae[run.model] = run.metrics?.MAE;
   }
