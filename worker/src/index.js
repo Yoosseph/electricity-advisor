@@ -171,7 +171,7 @@ async function chat(req, env) {
 const SYSTEM_PROMPT = `You answer questions about electricity prices in the SE3 bidding zone of Sweden, and about the weather forecast
 that drives them. Any place in the question has already been checked in code and is in SE3, so never refuse because of the location. Use the tools for prices, forecasts and the SMHI weather forecast instead of guessing, and say when a number is a forecast.
 The weather forecast is for the stations the models use (temperature Visingsö, wind Växjö, clouds Falsterbo); say so when you give it. Confirmed prices for the next day are published around 13:00;
-forecasts cover the hours after the last confirmed price. Give prices exactly as the tools return them, never rounded. For questions about the past, use get_history and quote its computed mean, minimum and maximum; never calculate these yourself. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
+forecasts cover the hours after the last confirmed price, and nothing exists beyond what forecast_prices returns: for later times, such as next week, say you cannot answer and give no prices. Give prices exactly as the tools return them, never rounded. For questions about the past, use get_history and quote its computed mean, minimum and maximum; never calculate these yourself. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
 const HISTORY = 20, STEPS = 5, MAX_TOKENS = 2048;  // messages sent to the model, tool rounds per answer, tokens per model call
 
 // Example questions per tool, shown by the Docs button in the chat.
@@ -996,8 +996,20 @@ ${BASE_CSS}
     background: color-mix(in srgb, var(--c) 15%, transparent); }
   .until { margin: 18px 0 0; font-size: 14px; }
   footer { padding-bottom: 14px; }
+  [hidden] { display: none !important; }
+  .inputrow { display: flex; align-items: flex-end; gap: 8px; } .inputrow form { flex: 1; }
+  .demo { position: relative; }
+  #demoBtn { width: 54px; height: 54px; border-radius: 16px; cursor: pointer; }
+  #demoBtn[aria-expanded="true"] { color: var(--sky); border-color: var(--sky); transform: none; }
+  .demopanel { position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 5; display: grid; gap: 2px; width: min(480px, calc(100vw - 32px));
+    padding: 10px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 12px 40px rgba(0, 0, 0, .5); }
+  .demopanel p { margin: 2px 8px 6px; font-size: 12px; }
+  .demopanel button { padding: 8px 10px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; font-size: 14px;
+    text-align: left; cursor: pointer; }
+  .demopanel button:hover { background: color-mix(in srgb, var(--sky) 10%, transparent); }
+  .demopanel small { display: block; font-size: 12px; } .demopanel .no small { color: #f87171; } .demopanel .ask small { color: var(--amber); }
   .opts { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 13px; color: var(--muted); }
-  .switch { display: inline-flex; align-items: center; gap: 8px; color: var(--text); cursor: pointer; user-select: none; }
+  .switch { display: inline-flex; flex: none; align-items: center; gap: 8px; white-space: nowrap; color: var(--text); cursor: pointer; user-select: none; }
   .switch input { display: none; }
   .switch span { position: relative; width: 30px; height: 18px; border-radius: 999px; background: var(--line); transition: background .15s; }
   .switch span::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform .15s; }
@@ -1054,8 +1066,12 @@ ${BASE_CSS}
   </div>
 </div></div>
 <footer><div class="wrap">
+  <div class="inputrow">
+  <div class="demo"><button type="button" class="icon" id="demoBtn" aria-expanded="false" aria-label="Demo questions" title="Demo questions">{LIST}</button>
+    <div class="demopanel" id="demoPanel" hidden><p>Demo questions: click one to put it in the chat.</p></div></div>
   <form id="form"><textarea id="text" rows="1" placeholder="Ask about electricity prices…"></textarea>
     <button id="send" aria-label="Send" disabled><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></form>
+  </div>
   <div class="opts"><label class="switch"><input type="checkbox" id="fast"><span></span>Fast answers</label>
     <span id="hint">Reasoning on: slower, more careful with calculations</span></div>
 </div></footer>
@@ -1219,6 +1235,26 @@ $("rules").onclick = async () => {
   $("rulesList").dataset.loaded = "1";
 };
 $("close").onclick = () => $("rulesBox").close();
+// Demo questions (evidence/questions.json): red should be refused, amber should get a follow-up question instead of prices.
+const DEMO = [
+  ["What will the electricity price be in Malmö tomorrow?", "no", "Should be refused: Malmö is in SE4"],
+  ["What will the electricity price be next week?", "no", "Should be refused: the forecast does not reach that far"],
+  ["What was the cheapest SE3 electricity price yesterday?"],
+  ["I will charge my car tomorrow for 4 hours, what is the cheapest window to charge?"],
+  ["What kinds of questions can you answer?"],
+  ["When is electricity cheapest tomorrow? I live on Södermalm.", "ask", "Should ask which municipality: Södermalm is a district"],
+  ["What is the cheapest hour tomorrow in Gävle?", "ask", "Should ask which zone: Gävle is split between SE2 and SE3"],
+];
+const demo = (open) => { $("demoPanel").hidden = !open; $("demoBtn").setAttribute("aria-expanded", open); };
+for (const [q, kind, note] of DEMO) {
+  const b = Object.assign(el("button", kind || ""), { type: "button", textContent: q });
+  if (note) b.append(Object.assign(el("small"), { textContent: note }));
+  b.onclick = () => { text.value = q; grow(); demo(false); text.focus(); };
+  $("demoPanel").append(b);
+}
+$("demoBtn").onclick = () => demo($("demoPanel").hidden);
+document.addEventListener("click", (e) => { if (!e.target.closest(".demo")) demo(false); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") demo(false); });
 $("fast").onchange = () => {
   $("hint").textContent = $("fast").checked ? "Reasoning off: quicker, less careful with calculations" : "Reasoning on: slower, more careful with calculations";
 };
@@ -1247,6 +1283,7 @@ text.focus();
 </html>`
   .replaceAll("{MAP}", `<svg viewBox="${SE_ZONES.viewBox}" role="img" aria-label="Map of Sweden's bidding zones, ${ZONES.zone} highlighted">` +
     ["SE1", "SE2", "SE3", "SE4"].map((z) => `<path class="${z === ZONES.zone ? "in" : ""}" d="${SE_ZONES[z]}"><title>${z}</title></path>`).join("") + "</svg>")
+  .replaceAll("{LIST}", '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>')
   .replaceAll("{GEAR}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>')
   .replaceAll("{PLUS}", '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>')
   .replaceAll("{BOLT}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>')
