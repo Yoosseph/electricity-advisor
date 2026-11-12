@@ -160,18 +160,18 @@ async function forecasts(env) {
 }
 
 async function chat(req, env) {
-  const { messages } = await req.json();
+  const { messages, reasoning = true } = await req.json();
   const { readable, writable } = new TransformStream();
   const writer = writable.getWriter(), encoder = new TextEncoder();
   const send = (event) => writer.write(encoder.encode(JSON.stringify(event) + "\n")).catch(() => {});
-  respond(env, messages, send).catch((e) => send({ error: e.message })).finally(() => writer.close().catch(() => {}));
+  respond(env, messages, send, reasoning).catch((e) => send({ error: e.message })).finally(() => writer.close().catch(() => {}));
   return new Response(readable, { headers: { "content-type": "application/x-ndjson" } });
 }
 
 const SYSTEM_PROMPT = `You answer questions about electricity prices in the SE3 bidding zone of Sweden, and about the weather forecast
 that drives them. Any place in the question has already been checked in code and is in SE3, so never refuse because of the location. Use the tools for prices, forecasts and the SMHI weather forecast instead of guessing, and say when a number is a forecast.
 The weather forecast is for the stations the models use (temperature Visingsö, wind Växjö, clouds Falsterbo); say so when you give it. Confirmed prices for the next day are published around 13:00;
-forecasts cover the hours after the last confirmed price. Give prices exactly as the tools return them, never rounded. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
+forecasts cover the hours after the last confirmed price. Give prices exactly as the tools return them, never rounded. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
 const HISTORY = 20, STEPS = 5, MAX_TOKENS = 2048;  // messages sent to the model, tool rounds per answer, tokens per model call
 
 // Everything that constrains the chat model, shown by the Rules button on /chat.
@@ -185,11 +185,12 @@ function rules(env) {
     examples: examples.map((question) => ({ question, reply: checkScope(question) })),  // real output of the gate
     prompt: SYSTEM_PROMPT.replace("{now}", "<current time>").replace(/\s*\n/g, " "),
     tools: TOOLS.map(({ name, description }) => ({ name, description })),
-    limits: { "Messages sent to the model": HISTORY, "Tool rounds per answer": STEPS, "Tokens per model call": MAX_TOKENS },
+    limits: { "Messages sent to the model": HISTORY, "Tool rounds per answer": STEPS, "Tokens per model call": MAX_TOKENS,
+      "Reasoning": "On, unless the user picks Fast answers" },
   };
 }
 
-async function respond(env, messages, send) {
+async function respond(env, messages, send, reasoning) {
   if (!env.NVIDIA_API_KEY) return send({ text: "The assistant is not connected yet." });
   const outOfScope = checkScope(String(messages.at(-1)?.content || ""));
   if (outOfScope) return send({ text: outOfScope });
@@ -203,7 +204,9 @@ async function respond(env, messages, send) {
     const r = await fetch("https://integrate.api.nvidia.com/v1/chat/completions", {
       method: "POST",
       headers: { authorization: `Bearer ${env.NVIDIA_API_KEY}`, "content-type": "application/json" },
-      body: JSON.stringify({ model: env.NVIDIA_MODEL, messages: history, tools, max_tokens: MAX_TOKENS, stream: true }),
+      body: JSON.stringify({ model: env.NVIDIA_MODEL, messages: history, tools, max_tokens: MAX_TOKENS, stream: true,
+        // "Fast answers" in the chat turns reasoning off: the answer starts sooner, but calculations are less careful.
+        ...(reasoning ? {} : { chat_template_kwargs: { enable_thinking: false, force_nonempty_content: true } }) }),
     });
     if (!r.ok) return send({ error: `The model could not answer (${r.status}): ${(await r.text()).slice(0, 300)}` });
     const { content, calls } = await readModelStream(r.body, send);
@@ -986,7 +989,14 @@ ${BASE_CSS}
   .chips b { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 10px; color: var(--c);
     background: color-mix(in srgb, var(--c) 15%, transparent); }
   .until { margin: 18px 0 0; font-size: 14px; }
-  footer { padding-bottom: 16px; }
+  footer { padding-bottom: 14px; }
+  .opts { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 13px; color: var(--muted); }
+  .switch { display: inline-flex; align-items: center; gap: 8px; color: var(--text); cursor: pointer; user-select: none; }
+  .switch input { display: none; }
+  .switch span { position: relative; width: 30px; height: 18px; border-radius: 999px; background: var(--line); transition: background .15s; }
+  .switch span::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform .15s; }
+  .switch input:checked + span { background: var(--sky); } .switch input:checked + span::after { transform: translateX(12px); }
+  .meta { margin-top: 6px; font-size: 12px; color: var(--muted); }
   form { display: flex; align-items: flex-end; gap: 8px; padding: 8px 8px 8px 16px; border: 1px solid var(--line); border-radius: 18px; background: var(--card);
     transition: border-color .15s, box-shadow .15s; }
   form:focus-within { border-color: var(--violet); box-shadow: 0 0 0 4px color-mix(in srgb, var(--violet) 18%, transparent); }
@@ -1040,6 +1050,8 @@ ${BASE_CSS}
 <footer><div class="wrap">
   <form id="form"><textarea id="text" rows="1" placeholder="Ask about electricity prices…"></textarea>
     <button id="send" aria-label="Send" disabled><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></form>
+  <div class="opts"><label class="switch"><input type="checkbox" id="fast"><span></span>Fast answers</label>
+    <span id="hint">Reasoning on: slower, more careful with calculations</span></div>
 </div></footer>
 <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
@@ -1078,8 +1090,8 @@ async function ask(content) {
   thread.append(user, bot);
   scroll();
   const details = bot.querySelector("details"), thought = details.lastChild, steps = bot.querySelector(".steps"), answer = bot.querySelector(".answer");
-  const started = Date.now();
-  let reply = "";
+  const started = Date.now(), fast = $("fast").checked;
+  let reply = "", first = null;
   const handle = (e) => {
     if (e.think) { details.hidden = false; details.classList.add("live"); thought.textContent += e.think; thought.scrollTop = thought.scrollHeight; }
     if (e.tool) {
@@ -1092,7 +1104,7 @@ async function ask(content) {
       steps.append(step);
     }
     if (e.text) {
-      if (!reply) { details.classList.remove("live"); details.firstChild.textContent = "Thought for " + Math.max(1, Math.round((Date.now() - started) / 1000)) + " s"; }
+      if (!reply) { first = Date.now() - started; details.classList.remove("live"); details.firstChild.textContent = "Thought for " + Math.max(1, Math.round((Date.now() - started) / 1000)) + " s"; }
       reply += e.text;
       answer.innerHTML = DOMPurify.sanitize(marked.parse(reply));
     }
@@ -1100,7 +1112,7 @@ async function ask(content) {
     scroll();
   };
   try {
-    const r = await fetch("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ messages }) });
+    const r = await fetch("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ messages, reasoning: !fast }) });
     const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
     let buffer = "";
     for (;;) {
@@ -1113,6 +1125,10 @@ async function ask(content) {
   } catch { handle({ error: "Could not reach the server. Please try again." }); }
   details.classList.remove("live");
   if (!reply && !answer.classList.contains("error")) answer.textContent = "(no answer)";
+  // Latency of this answer: time to the first word and to the end.
+  const sec = (ms) => (ms / 1000).toFixed(1) + " s";
+  bot.querySelector(".body").append(el("div", "meta", (fast ? "Fast answer" : "Reasoning on") +
+    (first == null ? "" : " · first word after " + sec(first)) + " · done after " + sec(Date.now() - started)));
   messages.push({ role: "assistant", content: reply });
   busy = false;
   grow();
@@ -1187,6 +1203,9 @@ $("rules").onclick = async () => {
   $("rulesList").dataset.loaded = "1";
 };
 $("close").onclick = () => $("rulesBox").close();
+$("fast").onchange = () => {
+  $("hint").textContent = $("fast").checked ? "Reasoning off: quicker, less careful with calculations" : "Reasoning on: slower, more careful with calculations";
+};
 loadToday().catch(() => {});
 loadUntil().catch(() => {});
 text.focus();
