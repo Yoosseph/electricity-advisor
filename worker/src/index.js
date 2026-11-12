@@ -1007,7 +1007,7 @@ ${BASE_CSS}
   .demopanel button { padding: 8px 10px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; font-size: 14px;
     text-align: left; cursor: pointer; }
   .demopanel button:hover { background: color-mix(in srgb, var(--sky) 10%, transparent); }
-  .demopanel small { display: block; font-size: 12px; } .demopanel .no small { color: #f87171; } .demopanel .ask small { color: var(--amber); }
+  .demopanel small { display: block; font-size: 12px; } .demopanel .no small { color: #f87171; } .demopanel .ask small { color: var(--amber); } .demopanel .yes small { color: var(--green); }
   .opts { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 13px; color: var(--muted); }
   .switch { display: inline-flex; flex: none; align-items: center; gap: 8px; white-space: nowrap; color: var(--text); cursor: pointer; user-select: none; }
   .switch input { display: none; }
@@ -1235,13 +1235,13 @@ $("rules").onclick = async () => {
   $("rulesList").dataset.loaded = "1";
 };
 $("close").onclick = () => $("rulesBox").close();
-// Demo questions (evidence/questions.json): red should be refused, amber should get a follow-up question instead of prices.
+// Demo questions (evidence/questions.json): green should be answered, red refused, amber should get a follow-up question instead of prices.
 const DEMO = [
   ["What will the electricity price be in Malmö tomorrow?", "no", "Should be refused: Malmö is in SE4"],
   ["What will the electricity price be next week?", "no", "Should be refused: the forecast does not reach that far"],
-  ["What was the cheapest SE3 electricity price yesterday?"],
-  ["I will charge my car tomorrow for 4 hours, what is the cheapest window to charge?"],
-  ["What kinds of questions can you answer?"],
+  ["What was the cheapest SE3 electricity price yesterday?", "yes", "Should be answered: from past prices"],
+  ["I will charge my car tomorrow for 4 hours, what is the cheapest window to charge?", "yes", "Should be answered: from tomorrow's prices or the forecast"],
+  ["What kinds of questions can you answer?", "yes", "Should be answered: what the assistant covers"],
   ["When is electricity cheapest tomorrow? I live on Södermalm.", "ask", "Should ask which municipality: Södermalm is a district"],
   ["What is the cheapest hour tomorrow in Gävle?", "ask", "Should ask which zone: Gävle is split between SE2 and SE3"],
 ];
