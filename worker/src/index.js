@@ -64,9 +64,8 @@ const q = (c) => `"${c}"`;
 
 // Electrosave logo, used as the favicon of every page.
 const FAVICON = '<link rel="icon" href="data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">' +
-  '<defs><linearGradient id="g" x2="1" y2="1"><stop stop-color="#6366f1"/><stop offset=".55" stop-color="#a855f7"/><stop offset="1" stop-color="#22d3ee"/></linearGradient></defs>' +
-  '<rect width="32" height="32" rx="9" fill="url(#g)"/><circle cx="16" cy="16" r="10" fill="none" stroke="#fff" stroke-opacity=".3" stroke-width="2"/>' +
-  '<path d="M17.5 6 10 18h5.5l-1.5 8 8-12h-5.6z" fill="#fff"/></svg>') + '">';
+  '<rect width="32" height="32" rx="9" fill="#7dd3fc"/><circle cx="16" cy="16" r="10" fill="none" stroke="#0b0b0c" stroke-opacity=".2" stroke-width="2"/>' +
+  '<path d="M17.5 6 10 18h5.5l-1.5 8 8-12h-5.6z" fill="#0b0b0c"/></svg>') + '">';
 
 const PAGES = {
   "/": () => CHAT_PAGE,
@@ -440,7 +439,7 @@ ${BASE_CSS}
 <main>
   <p><a href="/">← Back to chat</a></p>
   <div class="head"><h1>Settings · SE3 electricity data</h1>
-    <nav><a class="btn" href="/settings/data">CSV data</a> <a class="btn" href="/settings/docs">API docs</a> <a class="btn" href="/settings/models">Model results</a> <a class="btn" href="/settings/live">Live comparison</a> <a class="btn extra" href="/settings/forecasts">Forecasts</a></nav></div>
+    <nav><a class="btn" href="/settings/data">CSV data</a> <a class="btn" href="/settings/docs">API docs</a> <a class="btn" href="/settings/models">Model results</a> <a class="btn" href="/settings/live">Live comparison</a> <a class="btn extra" href="/settings/forecasts">MCP Layer</a></nav></div>
   <p>Hourly spot price (elprisetjustnu.se), load forecast (ENTSO-E) and weather (SMHI). Updated every hour.
      API: <a href="/api/hourly?format=csv">/api/hourly</a> · <a href="/api/latest">/api/latest</a> · MCP for LLMs: <a href="/settings/docs#mcp">/mcp</a></p>
   <div class="info" tabindex="0">Current sources <b>?</b>
@@ -898,7 +897,7 @@ const CHAT_PAGE = `<!doctype html>
 <style>
 ${BASE_CSS}
   :root { --brand: #6366f1; --amber: #f59e0b; --green: #10b981; --violet: #8b5cf6; --cyan: #06b6d4;
-    color-scheme: dark; --bg: #0b0b0c; --card: #141416; --line: #26262b; --text: #ededf0; --muted: #8b8b94; }
+    --sky: #7dd3fc; color-scheme: dark; --bg: #0b0b0c; --card: #141416; --line: #26262b; --text: #ededf0; --muted: #8b8b94; }
   body { display: flex; flex-direction: column; height: 100dvh; font-family: Inter, system-ui, sans-serif;
     background: radial-gradient(ellipse 70% 45% at 50% -15%, rgba(99, 102, 241, .16), transparent 70%) var(--bg); }
   .wrap { width: 100%; max-width: 760px; margin: 0 auto; padding: 0 16px; box-sizing: border-box; }
@@ -910,8 +909,8 @@ ${BASE_CSS}
   .icon { display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid var(--line); border-radius: 10px; color: var(--muted);
     background: var(--card); transition: color .15s, border-color .15s, transform .3s; }
   .icon:hover { color: var(--violet); border-color: var(--violet); transform: rotate(45deg); }
-  .logo { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 10px; color: #fff;
-    background: linear-gradient(135deg, #6366f1, #a855f7 55%, #22d3ee); box-shadow: 0 0 0 1px rgba(255, 255, 255, .08) inset, 0 4px 16px rgba(139, 92, 246, .35); }
+  .logo { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 10px; color: var(--bg);
+    background: var(--sky); box-shadow: 0 4px 16px rgba(125, 211, 252, .25); }
   .ghost { display: inline-flex; align-items: center; gap: 6px; height: 36px; border: 1px solid var(--line); background: var(--card); color: var(--text);
     border-radius: 10px; padding: 0 12px; font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; transition: border-color .15s, color .15s; }
   .ghost:hover { border-color: var(--violet); color: var(--violet); }
@@ -961,7 +960,7 @@ ${BASE_CSS}
   .dots span:nth-child(2) { animation-delay: .15s; } .dots span:nth-child(3) { animation-delay: .3s; }
   #welcome { text-align: center; padding: 5vh 0 16px; }
   #welcome h1 { margin: 0 0 8px; font-size: clamp(26px, 5vw, 36px); font-weight: 700; letter-spacing: -.03em; line-height: 1.15;
-    display: inline-block; background: linear-gradient(90deg, #c7d2fe, #c084fc 50%, #67e8f9); -webkit-background-clip: text; background-clip: text; color: transparent; }
+    color: var(--sky); }
   .lead { max-width: 520px; margin: 0 auto 24px; font-size: 15px; }
   .cards { display: grid; grid-template-columns: 1fr 230px; gap: 12px; }
   .zone { display: flex; align-items: center; gap: 14px; padding: 14px 16px; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 16px; }
@@ -1208,7 +1207,7 @@ const FORECASTS_PAGE = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Forecasts</title>
+<title>MCP Layer</title>
 <style>
 ${BASE_CSS}
   table { width: 100%; border-collapse: collapse; font-size: 14px; }
@@ -1226,7 +1225,7 @@ ${BASE_CSS}
 <body>
 <main>
   <p><a href="/settings">← Settings</a></p>
-  <h1>Forecasts</h1>
+  <h1>MCP Layer</h1>
   <div class="range tabs"><button data-tab="prices" class="on">Electricity prices</button><button data-tab="weather">Weather</button></div>
   <section id="prices">
   <p>What <a href="/settings/docs#mcp">/mcp</a> and the chat serve right now: each released model's forecast for the hours after the last published price.
