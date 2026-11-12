@@ -16,9 +16,37 @@
 //   GET  /live                                 live comparison: released forecasts vs real prices
 //   GET  /api/live?days=                        every released forecast hour since then, with the real price once published
 //   GET|POST|DELETE /api/keys?name=             list, create or revoke MCP API keys (same token)
+//   GET  /api/rules                             rules and constraints of the chat model (Rules button on /chat)
 //   POST /mcp                                   MCP server for LLMs, needs "Authorization: Bearer <API key>" (see mcp.js)
 
 import { TOOLS, callTool, handleMcp, sha256 } from "./mcp.js";
+import ZONES from "../../evidence/config/zones.json";
+
+// Scope gate, the same rules as evidence/scope.py: decided in code before the model runs, and it fails closed.
+// A place that isn't confirmed to be in ZONES.zone (SE3) gets a fixed reply instead of prices.
+const PLACES = { ...ZONES.municipalities, ...ZONES.extra_places, ...Object.fromEntries(ZONES.countries.map((c) => [c, "country"])) };
+const NOT_PLACES = new Set(["Chronos", "Naive", "Nord", "Pool", "Open", "Meteo", "Monday", "Tuesday", "Wednesday", "Thursday",
+  "Friday", "Saturday", "Sunday", "January", "February", "March", "April", "May", "June", "July", "August", "September",
+  "October", "November", "December"]);
+const ABSTAIN = `I can only answer questions about electricity prices in the ${ZONES.zone} bidding zone of Sweden, so I can't answer this one.`;
+const CLARIFY = `Which municipality or city do you live in? I can only answer for the ${ZONES.zone} bidding zone and need to check that you are in it.`;
+const whole = (name, flags) => new RegExp(`(?<![\\p{L}\\d_])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\d_])`, flags);
+
+function checkScope(question) {
+  const known = Object.keys(PLACES).filter((name) => whole(name, "iu").test(question));
+  const rest = known.reduce((q, name) => q.replace(whole(name, "giu"), " "), question);
+  const unknown = [...rest.matchAll(/(?<![\p{L}\d_])[A-ZÅÄÖ][a-zåäöé]+(?![\p{L}\d_])/gu)].filter((m) => {
+    const before = rest.slice(0, m.index).trimEnd();  // the first word of a sentence is capitalized anyway
+    return before && !".!?".includes(before.at(-1)) && !NOT_PLACES.has(m[0]);
+  });
+  if (known.some((name) => !PLACES[name].includes("/") && PLACES[name] !== ZONES.zone)) return ABSTAIN;
+  const split = known.find((name) => PLACES[name].includes("/"));
+  if (split) {
+    const [a, b] = PLACES[split].split("/");
+    return `${split} is split between the bidding zones ${a} and ${b}. Your electricity bill shows which one you are in; I can only answer for ${ZONES.zone}.`;
+  }
+  return unknown.length ? CLARIFY : null;  // null: an SE3 place, or no place at all (SE3 is assumed)
+}
 
 // Cloudflare cron (wrangler.toml) -> GitHub workflows to start, with their inputs. Times are UTC.
 const SCHEDULE = {
@@ -42,6 +70,7 @@ export default {
       if (url.pathname === "/forecasts") return new Response(FORECASTS_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/chat") return new Response(CHAT_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/api/chat" && req.method === "POST") return chat(req, env);
+      if (url.pathname === "/api/rules") return json(rules(env));
       if (url.pathname === "/mcp") return handleMcp(req, env);
       if (url.pathname === "/api/forecasts") return req.method === "POST" ? addForecast(req, env) : forecasts(env);
       if (url.pathname === "/api/weather") return req.method === "POST" ? addWeather(req, env) : weather(url, env);
@@ -124,22 +153,45 @@ async function chat(req, env) {
   return new Response(readable, { headers: { "content-type": "application/x-ndjson" } });
 }
 
-async function respond(env, messages, send) {
-  if (!env.NVIDIA_API_KEY) return send({ text: "The assistant is not connected yet." });
-  const now = new Date().toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" }).slice(0, 16);
-  const history = [
-    { role: "system", content: `You answer questions about electricity prices in the SE3 bidding zone of Sweden, and about the weather forecast
+const SYSTEM_PROMPT = `You answer questions about electricity prices in the SE3 bidding zone of Sweden, and about the weather forecast
 that drives them. Use the tools for prices, forecasts and the SMHI weather forecast instead of guessing, and say when a number is a forecast.
 The weather forecast is for the stations the models use (temperature Visingsö, wind Växjö, clouds Falsterbo); say so when you give it. Confirmed prices for the next day are published around 13:00;
-forecasts cover the hours after the last confirmed price. Give prices exactly as the tools return them, never rounded. Never use emojis. Answer briefly. Now it is ${now} Swedish time.` },
-    ...messages.slice(-20).map(({ role, content }) => ({ role: role === "user" ? "user" : "assistant", content: String(content) })),
+forecasts cover the hours after the last confirmed price. Give prices exactly as the tools return them, never rounded. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
+const HISTORY = 20, STEPS = 5, MAX_TOKENS = 2048;  // messages sent to the model, tool rounds per answer, tokens per model call
+
+// Everything that constrains the chat model, shown by the Rules button on /chat.
+function rules(env) {
+  const zone = ZONES.zone, all = Object.values(ZONES.municipalities);
+  return [
+    { title: "Scope gate (checked in code before the model runs)", items: [
+      `Only the ${zone} bidding zone is covered. Places come from evidence/config/zones.json: ${all.length} municipalities, ` +
+        `${all.filter((z) => z === zone).length} of them in ${zone} (${ZONES.source}, retrieved ${ZONES.retrieved}).`,
+      `A municipality in another zone, or another country (${ZONES.countries.join(", ")}), gets: "${ABSTAIN}"`,
+      "A municipality split between two zones gets a reply that names both zones and points to the electricity bill.",
+      `A capitalised word that may be a place but is not in the list gets: "${CLARIFY}"`,
+      `A question without a place is assumed to be about ${zone}. Only the latest message is checked.`] },
+    { title: "System prompt", items: [SYSTEM_PROMPT.replace("{now}", "<current time>").replace(/\s*\n/g, " ")] },
+    { title: "Tools the model can call", items: TOOLS.map((t) => `${t.name}: ${t.description}`) },
+    { title: "Limits", items: [`Model: ${env.NVIDIA_MODEL}`, `The last ${HISTORY} messages are sent to the model`,
+      `At most ${STEPS} tool rounds per answer`, `At most ${MAX_TOKENS} tokens per model call`] },
+  ];
+}
+
+async function respond(env, messages, send) {
+  if (!env.NVIDIA_API_KEY) return send({ text: "The assistant is not connected yet." });
+  const outOfScope = checkScope(String(messages.at(-1)?.content || ""));
+  if (outOfScope) return send({ text: outOfScope });
+  const now = new Date().toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" }).slice(0, 16);
+  const history = [
+    { role: "system", content: SYSTEM_PROMPT.replace("{now}", now) },
+    ...messages.slice(-HISTORY).map(({ role, content }) => ({ role: role === "user" ? "user" : "assistant", content: String(content) })),
   ];
   const tools = TOOLS.map(({ name, description, inputSchema }) => ({ type: "function", function: { name, description, parameters: inputSchema } }));
-  for (let step = 0; step < 5; step++) {
+  for (let step = 0; step < STEPS; step++) {
     const r = await fetch("https://integrate.api.nvidia.com/v1/chat/completions", {
       method: "POST",
       headers: { authorization: `Bearer ${env.NVIDIA_API_KEY}`, "content-type": "application/json" },
-      body: JSON.stringify({ model: env.NVIDIA_MODEL, messages: history, tools, max_tokens: 2048, stream: true }),
+      body: JSON.stringify({ model: env.NVIDIA_MODEL, messages: history, tools, max_tokens: MAX_TOKENS, stream: true }),
     });
     if (!r.ok) return send({ error: `The model could not answer (${r.status}): ${(await r.text()).slice(0, 300)}` });
     const { content, calls } = await readModelStream(r.body, send);
@@ -841,6 +893,12 @@ ${BASE_CSS}
   .ghost { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 8px; padding: 6px 12px; font: inherit; font-size: 14px;
     cursor: pointer; transition: border-color .15s, color .15s; }
   .ghost:hover { border-color: var(--violet); color: var(--violet); }
+  dialog { width: calc(100% - 32px); max-width: 680px; max-height: 80dvh; padding: 20px; border: 1px solid var(--line); border-radius: 14px;
+    background: var(--card); color: var(--text); }
+  dialog::backdrop { background: rgba(0, 0, 0, .5); }
+  .dhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  dialog h3 { margin: 18px 0 6px; font-size: 15px; }
+  dialog ul { margin: 0; padding-left: 20px; } dialog li { margin-bottom: 6px; font-size: 14px; white-space: pre-wrap; }
   #log { flex: 1; overflow-y: auto; }
   #thread { display: flex; flex-direction: column; gap: 22px; padding-top: 24px; padding-bottom: 24px; }
   .user, .bot { animation: rise .25s ease-out; }
@@ -894,8 +952,10 @@ ${BASE_CSS}
 <header><div class="wrap">
   <a href="/">← Dashboard</a>
   <div class="brand"><span class="logo">{BOLT}</span>Electricity Advisor</div>
-  <button class="ghost" id="new">New chat</button>
+  <span><button class="ghost" id="rules">Rules</button> <button class="ghost" id="new">New chat</button></span>
 </div></header>
+<dialog id="rulesBox"><div class="dhead"><b>Rules and constraints of the assistant</b><button class="ghost" id="close">Close</button></div>
+  <div id="rulesList">Loading…</div></dialog>
 <div id="log"><div class="wrap" id="thread">
   <div id="welcome">
     <p>Ask about prices, the forecast, the weather and the cheapest time to use electricity.</p>
@@ -1010,6 +1070,18 @@ $("new").onclick = () => {
   welcome.hidden = false;
   text.focus();
 };
+$("rules").onclick = async () => {
+  $("rulesBox").showModal();
+  if ($("rulesList").dataset.loaded) return;
+  const sections = await (await fetch("/api/rules")).json();
+  $("rulesList").replaceChildren(...sections.flatMap(({ title, items }) => {
+    const list = el("ul");
+    for (const item of items) list.append(Object.assign(el("li"), { textContent: item }));
+    return [Object.assign(el("h3"), { textContent: title }), list];
+  }));
+  $("rulesList").dataset.loaded = "1";
+};
+$("close").onclick = () => $("rulesBox").close();
 loadUntil().catch(() => {});
 text.focus();
 </script>
