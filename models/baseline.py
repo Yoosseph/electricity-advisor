@@ -11,7 +11,7 @@ import time
 import pandas as pd
 from sklearn.metrics import mean_absolute_error, root_mean_squared_error, r2_score
 
-from report import period, report, upload_forecast
+from report import period, report, upload_forecast, window_metrics
 
 URL = "https://electricity-advisor.electricityadvisor.workers.dev/api/hourly"
 HEADERS = {"User-Agent": "electricity-advisor-course-project/0.1"}  # the API rejects Python's default
@@ -48,7 +48,8 @@ def main():
     actual = test if on == "test" else val
     pred = price.shift(freq="24h").reindex(actual.index)
 
-    metrics = {"MAE": mean_absolute_error(actual, pred), "RMSE": root_mean_squared_error(actual, pred), "R2": r2_score(actual, pred)}
+    metrics = {"MAE": mean_absolute_error(actual, pred), "RMSE": root_mean_squared_error(actual, pred), "R2": r2_score(actual, pred),
+               **window_metrics(actual, pred)}
     print('Test results' if on == "test" else 'Validation results')
     for name, value in metrics.items():
         print(f"{name + ':':6}{value:.4f}")

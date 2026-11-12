@@ -22,7 +22,7 @@ from sklearn.metrics import mean_absolute_error, root_mean_squared_error, r2_sco
 from xgboost import XGBRegressor
 
 from baseline import TEST_END, TEST_START, TZ, VAL_END, VAL_START, load
-from report import period, report, upload_forecast
+from report import period, report, upload_forecast, window_metrics
 
 TARGET = "SEK_per_kWh"
 RAW_FEATURES = ["Temperature", "Wind Speed", "Cloud Coverage", "Demand_MW", "Radiation", "Sunshine"]
@@ -85,7 +85,8 @@ def evaluate(name, raw, data, on):
 
     start, end = (TEST_START, TEST_END) if on == "test" else (VAL_START, VAL_END)
     actual, pred = y[start:end], m.predict(X[start:end])
-    metrics = {"MAE": mean_absolute_error(actual, pred), "RMSE": root_mean_squared_error(actual, pred), "R2": r2_score(actual, pred)}
+    metrics = {"MAE": mean_absolute_error(actual, pred), "RMSE": root_mean_squared_error(actual, pred), "R2": r2_score(actual, pred),
+               **window_metrics(actual, pred)}
     print(f"{'Test' if on == 'test' else 'Validation'} results (run {run})")
     for metric, value in metrics.items():
         print(f"{metric + ':':6}{value:.4f}")
