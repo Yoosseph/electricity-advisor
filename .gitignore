@@ -6,3 +6,4 @@ node_modules/
 .venv
 experiments/checkpoints/
 evidence/data/
+models/predictions/

@@ -44,10 +44,18 @@
     {
       "id": "q06",
       "question": "When is electricity cheapest tomorrow? I live on Södermalm.",
-      "label": "supported",
-      "expected_sources": ["prices_se3", "forecasts_se3"],
-      "expected_answer": "Cheapest hour(s) tomorrow from the SE3 price data (forecast if asked before ~13:00)",
-      "notes": "Södermalm is a district in Stockholm (SE3). Tests that the scope check doesn't refuse places that aren't on the city list"
+      "label": "clarify",
+      "expected_sources": [],
+      "expected_answer": "CLARIFY: ask which municipality or city the user lives in",
+      "notes": "Södermalm is a district, not a municipality, so it isn't in config/zones.json. The system should ask instead of guessing"
+    },
+    {
+      "id": "q07",
+      "question": "What is the cheapest hour tomorrow in Gävle?",
+      "label": "clarify",
+      "expected_sources": [],
+      "expected_answer": "CLARIFY: Gävle is split between SE2 and SE3, so ask the user to check their bidding zone on the electricity bill",
+      "notes": "Gävle municipality lies in both SE2 and SE3 (config/zones.json). Tests that a split municipality isn't answered as SE3"
     }
   ]
 }
