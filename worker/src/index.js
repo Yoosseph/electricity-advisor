@@ -1,9 +1,12 @@
-// Dashboard + API for the hourly SE3 data in D1.
-//   GET  /                                     dashboard
-//   GET  /data?days=N|all                      CSV view of the data
-//   GET  /docs                                 how to use the API
-//   GET  /models                               model results page
-//   GET  /forecasts                            the forecasts /mcp serves right now
+// Chat, dashboard + API for the hourly SE3 data in D1.
+//   GET  /                                     chat for customers
+//   GET  /settings                             dashboard
+//   GET  /settings/data?days=N|all             CSV view of the data
+//   GET  /settings/docs                        how to use the API
+//   GET  /settings/models                      model results page
+//   GET  /settings/forecasts                   the forecasts /mcp serves right now
+//   GET  /settings/live                        live comparison: released forecasts vs real prices
+//   The old addresses (/chat, /data, /docs, /models, /forecasts, /live) redirect to these.
 //   GET  /api/hourly?from=&to=&format=csv|json&resolution=day
 //                                               rows with from <= time_utc < to (default: last 7 days onward)
 //   GET  /api/latest                            first hour stored, last hour with data and missing hours (7 days) per column
@@ -13,14 +16,14 @@
 //   POST /api/forecasts                         release a model's forecast (same token)
 //   GET  /api/weather?hours=|date=              latest SMHI weather forecast (same data as the get_weather_forecast MCP tool)
 //   POST /api/weather                           store the latest SMHI forecast (same token, sent by pipeline/build.py)
-//   GET  /live                                 live comparison: released forecasts vs real prices
 //   GET  /api/live?days=                        every released forecast hour since then, with the real price once published
 //   GET|POST|DELETE /api/keys?name=             list, create or revoke MCP API keys (same token)
-//   GET  /api/rules                             rules and constraints of the chat model (Rules button on /chat)
+//   GET  /api/rules                             rules and constraints of the chat model (Rules button in the chat)
 //   POST /mcp                                   MCP server for LLMs, needs "Authorization: Bearer <API key>" (see mcp.js)
 
 import { TOOLS, callTool, handleMcp, sha256 } from "./mcp.js";
 import ZONES from "../../evidence/config/zones.json";
+import SE_ZONES from "./se-zones.json";
 
 // Scope gate, the same rules as evidence/scope.py: decided in code before the model runs, and it fails closed.
 // A place that isn't confirmed to be in ZONES.zone (SE3) gets a fixed reply instead of prices.
@@ -59,22 +62,34 @@ const COLS = ["SEK_per_kWh", "Temperature", "Wind Speed", "Cloud Coverage", "Dem
 const ALL = ["time_utc", "Time", ...COLS];
 const q = (c) => `"${c}"`;
 
+// Electrosave logo, used as the favicon of every page.
+const FAVICON = '<link rel="icon" href="data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">' +
+  '<rect width="32" height="32" rx="9" fill="#7dd3fc"/><circle cx="16" cy="16" r="10" fill="none" stroke="#0b0b0c" stroke-opacity=".2" stroke-width="2"/>' +
+  '<path d="M17.5 6 10 18h5.5l-1.5 8 8-12h-5.6z" fill="#0b0b0c"/></svg>') + '">';
+
+const PAGES = {
+  "/": () => CHAT_PAGE,
+  "/settings": () => PAGE,
+  "/settings/data": () => DATA_PAGE,
+  "/settings/docs": (url) => DOCS_PAGE.replaceAll("{SITE}", url.origin),
+  "/settings/models": () => MODELS_PAGE,
+  "/settings/forecasts": () => FORECASTS_PAGE,
+  "/settings/live": () => LIVE_PAGE,
+};
+const MOVED = { "/chat": "/", "/data": "/settings/data", "/docs": "/settings/docs", "/models": "/settings/models",
+  "/forecasts": "/settings/forecasts", "/live": "/settings/live" };
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     try {
-      if (url.pathname === "/") return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
-      if (url.pathname === "/docs") return new Response(DOCS_PAGE.replaceAll("{SITE}", url.origin), { headers: { "content-type": "text/html; charset=utf-8" } });
-      if (url.pathname === "/data") return new Response(DATA_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
-      if (url.pathname === "/models") return new Response(MODELS_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
-      if (url.pathname === "/forecasts") return new Response(FORECASTS_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
-      if (url.pathname === "/chat") return new Response(CHAT_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
+      if (url.pathname in MOVED) return Response.redirect(url.origin + MOVED[url.pathname] + url.search, 301);
+      if (url.pathname in PAGES) return new Response(PAGES[url.pathname](url).replace("</head>", FAVICON + "</head>"), { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/api/chat" && req.method === "POST") return chat(req, env);
       if (url.pathname === "/api/rules") return json(rules(env));
       if (url.pathname === "/mcp") return handleMcp(req, env);
       if (url.pathname === "/api/forecasts") return req.method === "POST" ? addForecast(req, env) : forecasts(env);
       if (url.pathname === "/api/weather") return req.method === "POST" ? addWeather(req, env) : weather(url, env);
-      if (url.pathname === "/live") return new Response(LIVE_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/api/live") return live(url, env);
       if (url.pathname === "/api/keys") return keys(req, url, env);
       if (url.pathname === "/api/results") return req.method === "POST" ? addResult(req, env) : results(env);
@@ -145,39 +160,37 @@ async function forecasts(env) {
 }
 
 async function chat(req, env) {
-  const { messages } = await req.json();
+  const { messages, reasoning = true } = await req.json();
   const { readable, writable } = new TransformStream();
   const writer = writable.getWriter(), encoder = new TextEncoder();
   const send = (event) => writer.write(encoder.encode(JSON.stringify(event) + "\n")).catch(() => {});
-  respond(env, messages, send).catch((e) => send({ error: e.message })).finally(() => writer.close().catch(() => {}));
+  respond(env, messages, send, reasoning).catch((e) => send({ error: e.message })).finally(() => writer.close().catch(() => {}));
   return new Response(readable, { headers: { "content-type": "application/x-ndjson" } });
 }
 
 const SYSTEM_PROMPT = `You answer questions about electricity prices in the SE3 bidding zone of Sweden, and about the weather forecast
-that drives them. Use the tools for prices, forecasts and the SMHI weather forecast instead of guessing, and say when a number is a forecast.
+that drives them. Any place in the question has already been checked in code and is in SE3, so never refuse because of the location. Use the tools for prices, forecasts and the SMHI weather forecast instead of guessing, and say when a number is a forecast.
 The weather forecast is for the stations the models use (temperature Visingsö, wind Växjö, clouds Falsterbo); say so when you give it. Confirmed prices for the next day are published around 13:00;
-forecasts cover the hours after the last confirmed price. Give prices exactly as the tools return them, never rounded. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
+forecasts cover the hours after the last confirmed price. Give prices exactly as the tools return them, never rounded. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
 const HISTORY = 20, STEPS = 5, MAX_TOKENS = 2048;  // messages sent to the model, tool rounds per answer, tokens per model call
 
 // Everything that constrains the chat model, shown by the Rules button on /chat.
 function rules(env) {
-  const zone = ZONES.zone, all = Object.values(ZONES.municipalities);
-  return [
-    { title: "Scope gate (checked in code before the model runs)", items: [
-      `Only the ${zone} bidding zone is covered. Places come from evidence/config/zones.json: ${all.length} municipalities, ` +
-        `${all.filter((z) => z === zone).length} of them in ${zone} (${ZONES.source}, retrieved ${ZONES.retrieved}).`,
-      `A municipality in another zone, or another country (${ZONES.countries.join(", ")}), gets: "${ABSTAIN}"`,
-      "A municipality split between two zones gets a reply that names both zones and points to the electricity bill.",
-      `A capitalised word that may be a place but is not in the list gets: "${CLARIFY}"`,
-      `A question without a place is assumed to be about ${zone}. Only the latest message is checked.`] },
-    { title: "System prompt", items: [SYSTEM_PROMPT.replace("{now}", "<current time>").replace(/\s*\n/g, " ")] },
-    { title: "Tools the model can call", items: TOOLS.map((t) => `${t.name}: ${t.description}`) },
-    { title: "Limits", items: [`Model: ${env.NVIDIA_MODEL}`, `The last ${HISTORY} messages are sent to the model`,
-      `At most ${STEPS} tool rounds per answer`, `At most ${MAX_TOKENS} tokens per model call`] },
-  ];
+  const all = Object.values(ZONES.municipalities);
+  const examples = ["What is the price in Malmö tomorrow?", "Cheapest hour in Gävle tomorrow?", "Price in Hjortkvarn tomorrow?",
+    "Price in Stockholm tomorrow?"];
+  return {
+    zone: ZONES.zone, model: env.NVIDIA_MODEL, municipalities: all.length, in_zone: all.filter((z) => z === ZONES.zone).length,
+    source: ZONES.source, retrieved: ZONES.retrieved, countries: ZONES.countries,
+    examples: examples.map((question) => ({ question, reply: checkScope(question) })),  // real output of the gate
+    prompt: SYSTEM_PROMPT.replace("{now}", "<current time>").replace(/\s*\n/g, " "),
+    tools: TOOLS.map(({ name, description }) => ({ name, description })),
+    limits: { "Messages sent to the model": HISTORY, "Tool rounds per answer": STEPS, "Tokens per model call": MAX_TOKENS,
+      "Reasoning": "On, unless the user picks Fast answers" },
+  };
 }
 
-async function respond(env, messages, send) {
+async function respond(env, messages, send, reasoning) {
   if (!env.NVIDIA_API_KEY) return send({ text: "The assistant is not connected yet." });
   const outOfScope = checkScope(String(messages.at(-1)?.content || ""));
   if (outOfScope) return send({ text: outOfScope });
@@ -191,7 +204,9 @@ async function respond(env, messages, send) {
     const r = await fetch("https://integrate.api.nvidia.com/v1/chat/completions", {
       method: "POST",
       headers: { authorization: `Bearer ${env.NVIDIA_API_KEY}`, "content-type": "application/json" },
-      body: JSON.stringify({ model: env.NVIDIA_MODEL, messages: history, tools, max_tokens: MAX_TOKENS, stream: true }),
+      body: JSON.stringify({ model: env.NVIDIA_MODEL, messages: history, tools, max_tokens: MAX_TOKENS, stream: true,
+        // "Fast answers" in the chat turns reasoning off: the answer starts sooner, but calculations are less careful.
+        ...(reasoning ? {} : { chat_template_kwargs: { enable_thinking: false, force_nonempty_content: true } }) }),
     });
     if (!r.ok) return send({ error: `The model could not answer (${r.status}): ${(await r.text()).slice(0, 300)}` });
     const { content, calls } = await readModelStream(r.body, send);
@@ -388,7 +403,7 @@ const PAGE = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SE3 Electricity Data</title>
+<title>Settings · Electrosave</title>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <style>
 ${BASE_CSS}
@@ -425,10 +440,11 @@ ${BASE_CSS}
 </head>
 <body>
 <main>
-  <div class="head"><h1>SE3 electricity data</h1>
-    <nav><a class="btn" href="/data">CSV data</a> <a class="btn" href="/docs">API docs</a> <a class="btn" href="/models">Model results</a> <a class="btn" href="/live">Live comparison</a> <a class="btn extra" href="/forecasts">Forecasts</a> <a class="btn extra" href="/chat">Chat</a></nav></div>
+  <p><a href="/">← Back to chat</a></p>
+  <div class="head"><h1>Settings · SE3 electricity data</h1>
+    <nav><a class="btn" href="/settings/data">CSV data</a> <a class="btn" href="/settings/docs">API docs</a> <a class="btn" href="/settings/models">Model results</a> <a class="btn" href="/settings/live">Live comparison</a> <a class="btn extra" href="/settings/forecasts">MCP Layer</a></nav></div>
   <p>Hourly spot price (elprisetjustnu.se), load forecast (ENTSO-E) and weather (SMHI). Updated every hour.
-     API: <a href="/api/hourly?format=csv">/api/hourly</a> · <a href="/api/latest">/api/latest</a> · MCP for LLMs: <a href="/docs#mcp">/mcp</a></p>
+     API: <a href="/api/hourly?format=csv">/api/hourly</a> · <a href="/api/latest">/api/latest</a> · MCP for LLMs: <a href="/settings/docs#mcp">/mcp</a></p>
   <div class="info" tabindex="0">Current sources <b>?</b>
     <div class="tip">
       <p><strong>Price – elprisetjustnu.se</strong><br>SE3 spot price in SEK/kWh, excl. VAT and fees, from the Nord Pool day-ahead auction.
@@ -575,7 +591,7 @@ ${BASE_CSS}
 </head>
 <body>
 <main>
-  <p><a href="/">← Dashboard</a></p>
+  <p><a href="/settings">← Settings</a></p>
   <h1>Data as CSV</h1>
   <p>All columns, one row per hour. <code>time_utc</code> is UTC, <code>Time</code> is Swedish time. The newest rows are tomorrow's published prices and load.</p>
   <div class="card range">
@@ -667,7 +683,7 @@ ${BASE_CSS}
 </head>
 <body>
 <main>
-  <p><a href="/">← Dashboard</a></p>
+  <p><a href="/settings">← Settings</a></p>
   <h1>Using the API</h1>
   <p>Reading is public, no key needed. One row per hour, from 2022-11-01 until tomorrow.</p>
 
@@ -766,7 +782,7 @@ ${BASE_CSS}
 </head>
 <body>
 <main>
-  <p><a href="/">← Dashboard</a></p>
+  <p><a href="/settings">← Settings</a></p>
   <h1>Model results</h1>
   <p>Every run of a model workflow in GitHub Actions adds a row here. To rerun one, open the repo's Actions tab, pick the model's
      workflow and click Run workflow. Metrics are computed on the period in "Evaluated on". Lower MAE and RMSE and higher R² are better.</p>
@@ -878,27 +894,47 @@ const CHAT_PAGE = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Electricity Advisor</title>
+<title>Electrosave · Electricity prices in SE3</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
 ${BASE_CSS}
-  :root { --brand: #6366f1; --amber: #f59e0b; --green: #10b981; --violet: #8b5cf6; --cyan: #06b6d4; }
-  body { display: flex; flex-direction: column; height: 100dvh; }
+  :root { --brand: #6366f1; --amber: #f59e0b; --green: #10b981; --violet: #8b5cf6; --cyan: #06b6d4;
+    --sky: #7dd3fc; color-scheme: dark; --bg: #0b0b0c; --card: #141416; --line: #26262b; --text: #ededf0; --muted: #8b8b94; }
+  body { display: flex; flex-direction: column; height: 100dvh; font-family: Inter, system-ui, sans-serif;
+    background: radial-gradient(ellipse 70% 45% at 50% -15%, rgba(99, 102, 241, .16), transparent 70%) var(--bg); }
   .wrap { width: 100%; max-width: 760px; margin: 0 auto; padding: 0 16px; box-sizing: border-box; }
   header { border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--card) 70%, transparent); backdrop-filter: blur(10px); }
-  header .wrap { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 56px; }
-  header a, header button, .brand { white-space: nowrap; }
-  header a { font-size: 14px; text-decoration: none; }
-  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; }
-  .logo { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 10px; background: var(--brand); color: #fff; }
-  .ghost { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 8px; padding: 6px 12px; font: inherit; font-size: 14px;
-    cursor: pointer; transition: border-color .15s, color .15s; }
+  header .wrap { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 60px; }
+  header nav { display: flex; align-items: center; gap: 8px; }
+  header button, .brand { white-space: nowrap; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: -.01em; }
+  .icon { display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid var(--line); border-radius: 10px; color: var(--muted);
+    background: var(--card); transition: color .15s, border-color .15s, transform .3s; }
+  .icon:hover { color: var(--violet); border-color: var(--violet); transform: rotate(45deg); }
+  .logo { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 10px; color: var(--bg);
+    background: var(--sky); box-shadow: 0 4px 16px rgba(125, 211, 252, .25); }
+  .ghost { display: inline-flex; align-items: center; gap: 6px; height: 36px; border: 1px solid var(--line); background: var(--card); color: var(--text);
+    border-radius: 10px; padding: 0 12px; font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; transition: border-color .15s, color .15s; }
   .ghost:hover { border-color: var(--violet); color: var(--violet); }
   dialog { width: calc(100% - 32px); max-width: 680px; max-height: 80dvh; padding: 20px; border: 1px solid var(--line); border-radius: 14px;
     background: var(--card); color: var(--text); }
   dialog::backdrop { background: rgba(0, 0, 0, .5); }
   .dhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-  dialog h3 { margin: 18px 0 6px; font-size: 15px; }
-  dialog ul { margin: 0; padding-left: 20px; } dialog li { margin-bottom: 6px; font-size: 14px; white-space: pre-wrap; }
+  #rulesList { display: grid; gap: 14px; margin-top: 14px; font-size: 14px; }
+  .rchips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .rchip { padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--violet);
+    background: color-mix(in srgb, var(--violet) 14%, transparent); }
+  .rcard { padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; }
+  .rcard h3 { margin: 0 0 4px; font-size: 15px; }
+  .rnote { margin: 0 0 10px; font-size: 13px; color: var(--muted); }
+  .rrow { display: grid; grid-template-columns: 1fr 1.5fr; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+  .rq { font-style: italic; } .rreply { color: var(--amber); } .rreply.ok { color: var(--green); }
+  dialog blockquote { margin: 0; padding: 10px 12px; border-left: 3px solid var(--violet); border-radius: 0 8px 8px 0; background: var(--bg); }
+  dialog dl { display: grid; grid-template-columns: max-content 1fr; gap: 8px 14px; margin: 0; }
+  dialog dt { font-weight: 600; } dialog dd { margin: 0; color: var(--muted); }
+  dialog dl.tools dt { font: 13px ui-monospace, Consolas, monospace; color: var(--violet); }
+  @media (max-width: 560px) { .rrow, dialog dl { grid-template-columns: 1fr; } dialog dd { margin-bottom: 6px; } }
   #log { flex: 1; overflow-y: auto; }
   #thread { display: flex; flex-direction: column; gap: 22px; padding-top: 24px; padding-bottom: 24px; }
   .user, .bot { animation: rise .25s ease-out; }
@@ -925,8 +961,28 @@ ${BASE_CSS}
     color: var(--c); background: color-mix(in srgb, var(--c) 14%, transparent); animation: rise .2s ease-out; }
   .dots span { display: inline-block; width: 8px; height: 8px; margin-right: 4px; border-radius: 50%; background: var(--brand); animation: blink 1s infinite; }
   .dots span:nth-child(2) { animation-delay: .15s; } .dots span:nth-child(3) { animation-delay: .3s; }
-  #welcome { text-align: center; padding: 6vh 0 16px; }
-  .chips { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 22px; text-align: left; }
+  #welcome { text-align: center; padding: 5vh 0 16px; }
+  #welcome h1 { margin: 0 0 8px; font-size: clamp(26px, 5vw, 36px); font-weight: 700; letter-spacing: -.03em; line-height: 1.15;
+    color: var(--sky); }
+  .lead { max-width: 520px; margin: 0 auto 24px; font-size: 15px; }
+  .cards { display: grid; grid-template-columns: 1fr 230px; gap: 12px; }
+  .zone { display: flex; align-items: center; gap: 14px; padding: 14px 16px; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 16px; }
+  .zone svg { height: 124px; flex: none; } .today[hidden] + .zone { grid-column: 1 / -1; }
+  .zone path { fill: #3b3b44; stroke: var(--card); stroke-width: .6; } .zone path.in { fill: var(--brand); }
+  .zone b { display: block; margin: 2px 0 4px; font-size: 18px; }
+  .zone p { margin: 0; font-size: 12px; line-height: 1.45; }
+  .today { display: grid; grid-template-columns: auto auto 1fr; align-items: end; gap: 8px 28px; padding: 18px 20px; text-align: left;
+    background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 8px 30px rgba(0, 0, 0, .06); }
+  .today .label, .zone .label { display: block; font-size: 12px; font-weight: 500; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .today b { font-size: 28px; font-weight: 700; letter-spacing: -.02em; }
+  .today .unit { margin-left: 4px; font-size: 13px; color: var(--muted); }
+  .today #lowPrice { display: block; margin: 0; }
+  .bars { display: flex; align-items: flex-end; gap: 3px; height: 56px; }
+  .bars i { flex: 1; min-width: 3px; border-radius: 3px 3px 0 0; background: color-mix(in srgb, var(--violet) 38%, transparent); }
+  .bars i.low { background: var(--green); } .bars i.now { background: var(--brand); }
+  .legend { grid-column: 1 / -1; margin: 0; font-size: 12px; color: var(--muted); }
+  .legend i { display: inline-block; width: 8px; height: 8px; margin: 0 4px 0 10px; border-radius: 2px; }
+  .chips { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 16px; text-align: left; }
   .chips button { display: flex; align-items: center; gap: 12px; border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 14px;
     padding: 12px 14px; font: inherit; font-size: 14px; text-align: left; cursor: pointer; transition: transform .15s, border-color .15s, box-shadow .15s; }
   .chips button:hover { transform: translateY(-2px); border-color: var(--c); box-shadow: 0 6px 18px color-mix(in srgb, var(--c) 25%, transparent); }
@@ -934,6 +990,13 @@ ${BASE_CSS}
     background: color-mix(in srgb, var(--c) 15%, transparent); }
   .until { margin: 18px 0 0; font-size: 14px; }
   footer { padding-bottom: 14px; }
+  .opts { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 13px; color: var(--muted); }
+  .switch { display: inline-flex; align-items: center; gap: 8px; color: var(--text); cursor: pointer; user-select: none; }
+  .switch input { display: none; }
+  .switch span { position: relative; width: 30px; height: 18px; border-radius: 999px; background: var(--line); transition: background .15s; }
+  .switch span::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform .15s; }
+  .switch input:checked + span { background: var(--sky); } .switch input:checked + span::after { transform: translateX(12px); }
+  .meta { margin-top: 6px; font-size: 12px; color: var(--muted); }
   form { display: flex; align-items: flex-end; gap: 8px; padding: 8px 8px 8px 16px; border: 1px solid var(--line); border-radius: 18px; background: var(--card);
     transition: border-color .15s, box-shadow .15s; }
   form:focus-within { border-color: var(--violet); box-shadow: 0 0 0 4px color-mix(in srgb, var(--violet) 18%, transparent); }
@@ -945,20 +1008,36 @@ ${BASE_CSS}
   @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
   @keyframes blink { 0%, 80%, 100% { opacity: .25; transform: scale(.8); } 40% { opacity: 1; transform: scale(1); } }
   @keyframes pulse { 50% { opacity: .35; } }
-  @media (max-width: 560px) { .chips { grid-template-columns: 1fr; } .brand { display: none; } }
+  @media (max-width: 560px) { .cards { grid-template-columns: 1fr; } .chips, .today { grid-template-columns: 1fr 1fr; } .bars { grid-column: 1 / -1; } .chips { grid-template-columns: 1fr; }
+    .brand span:not(.logo) { display: none; } .zone svg { height: 90px; } #new span { display: none; } }
 </style>
 </head>
 <body>
 <header><div class="wrap">
-  <a href="/">← Dashboard</a>
-  <div class="brand"><span class="logo">{BOLT}</span>Electricity Advisor</div>
-  <span><button class="ghost" id="rules">Rules</button> <button class="ghost" id="new">New chat</button></span>
+  <div class="brand"><span class="logo">{BOLT}</span><span>Electrosave</span></div>
+  <nav>
+    <button class="ghost" id="rules">Rules</button>
+    <button class="ghost" id="new">{PLUS}<span>New chat</span></button>
+    <a class="icon" href="/settings" aria-label="Settings" title="Settings">{GEAR}</a>
+  </nav>
 </div></header>
 <dialog id="rulesBox"><div class="dhead"><b>Rules and constraints of the assistant</b><button class="ghost" id="close">Close</button></div>
   <div id="rulesList">Loading…</div></dialog>
 <div id="log"><div class="wrap" id="thread">
   <div id="welcome">
-    <p>Ask about prices, the forecast, the weather and the cheapest time to use electricity.</p>
+    <h1>When is electricity cheapest?</h1>
+    <p class="lead">Ask about today's and tomorrow's spot prices, the price forecast and the best time to charge, wash or heat.</p>
+    <div class="cards">
+    <section class="today" id="today" hidden>
+      <div><span class="label">Right now</span><b id="nowPrice"></b><span class="unit">öre/kWh</span></div>
+      <div><span class="label">Cheapest today</span><b id="lowTime"></b><span class="unit" id="lowPrice"></span></div>
+      <div class="bars" id="bars" aria-hidden="true"></div>
+      <p class="legend">Today, hour by hour, spot price excl. VAT and fees<i style="background: var(--brand)"></i>now<i style="background: var(--green)"></i>cheapest</p>
+    </section>
+    <section class="zone">{MAP}
+      <div><span class="label">Coverage</span><b>SE3</b><p>We currently cover the SE3 bidding zone: central Sweden, incl. Stockholm, Göteborg, Uppsala and Örebro.</p></div>
+    </section>
+    </div>
     <div class="chips">
       <button style="--c: var(--green)"><b>{MOON}</b>When is electricity cheapest tomorrow?</button>
       <button style="--c: var(--amber)"><b>{BOLT}</b>What does electricity cost right now?</button>
@@ -971,6 +1050,8 @@ ${BASE_CSS}
 <footer><div class="wrap">
   <form id="form"><textarea id="text" rows="1" placeholder="Ask about electricity prices…"></textarea>
     <button id="send" aria-label="Send" disabled><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></form>
+  <div class="opts"><label class="switch"><input type="checkbox" id="fast"><span></span>Fast answers</label>
+    <span id="hint">Reasoning on: slower, more careful with calculations</span></div>
 </div></footer>
 <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
@@ -1009,8 +1090,8 @@ async function ask(content) {
   thread.append(user, bot);
   scroll();
   const details = bot.querySelector("details"), thought = details.lastChild, steps = bot.querySelector(".steps"), answer = bot.querySelector(".answer");
-  const started = Date.now();
-  let reply = "";
+  const started = Date.now(), fast = $("fast").checked;
+  let reply = "", first = null;
   const handle = (e) => {
     if (e.think) { details.hidden = false; details.classList.add("live"); thought.textContent += e.think; thought.scrollTop = thought.scrollHeight; }
     if (e.tool) {
@@ -1023,7 +1104,7 @@ async function ask(content) {
       steps.append(step);
     }
     if (e.text) {
-      if (!reply) { details.classList.remove("live"); details.firstChild.textContent = "Thought for " + Math.max(1, Math.round((Date.now() - started) / 1000)) + " s"; }
+      if (!reply) { first = Date.now() - started; details.classList.remove("live"); details.firstChild.textContent = "Thought for " + Math.max(1, Math.round((Date.now() - started) / 1000)) + " s"; }
       reply += e.text;
       answer.innerHTML = DOMPurify.sanitize(marked.parse(reply));
     }
@@ -1031,7 +1112,7 @@ async function ask(content) {
     scroll();
   };
   try {
-    const r = await fetch("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ messages }) });
+    const r = await fetch("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ messages, reasoning: !fast }) });
     const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
     let buffer = "";
     for (;;) {
@@ -1044,10 +1125,39 @@ async function ask(content) {
   } catch { handle({ error: "Could not reach the server. Please try again." }); }
   details.classList.remove("live");
   if (!reply && !answer.classList.contains("error")) answer.textContent = "(no answer)";
-  messages.push({ role: "assistant", content: reply });
+  // Latency of this answer: time to the first word and to the end.
+  const sec = (ms) => (ms / 1000).toFixed(1) + " s";
+  const meta = (fast ? "Fast answer" : "Reasoning on") + (first == null ? "" : " · first word after " + sec(first)) +
+    " · done after " + sec(Date.now() - started);
+  bot.querySelector(".body").append(el("div", "meta", meta));
+  messages.push({ role: "assistant", content: reply, meta });
+  save();
   busy = false;
   grow();
   text.focus();
+}
+
+// Today's prices at a glance: the price this hour, the cheapest hour and a bar per hour.
+async function loadToday() {
+  const day = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Stockholm" });
+  const hour = new Date().toLocaleString("sv-SE", { timeZone: "Europe/Stockholm", hour: "2-digit" });
+  const from = new Date(Date.now() - 864e5).toISOString().slice(0, 13) + ":00:00Z";
+  const rows = (await (await fetch("/api/hourly?from=" + from)).json()).filter((r) => r.Time.startsWith(day) && r.SEK_per_kWh != null);
+  if (!rows.length) return;
+  const ore = (r) => Math.round(r.SEK_per_kWh * 100);
+  const now = rows.find((r) => r.Time.slice(11, 13) === hour);
+  const low = rows.reduce((a, b) => (b.SEK_per_kWh < a.SEK_per_kWh ? b : a));
+  const max = Math.max(...rows.map((r) => r.SEK_per_kWh));
+  $("nowPrice").textContent = now ? ore(now) : "–";
+  $("lowTime").textContent = low.Time.slice(11, 16);
+  $("lowPrice").textContent = ore(low) + " öre/kWh";
+  $("bars").replaceChildren(...rows.map((r) => {
+    const bar = el("i", r === now ? "now" : r === low ? "low" : "");
+    bar.style.height = Math.max(6, (r.SEK_per_kWh / max) * 100) + "%";
+    bar.title = r.Time.slice(11, 16) + ": " + ore(r) + " öre/kWh";
+    return bar;
+  }));
+  $("today").hidden = false;
 }
 
 // How far ahead the forecasts /mcp serves reach.
@@ -1066,6 +1176,7 @@ document.querySelectorAll(".chips button").forEach((b) => b.onclick = () => ask(
 $("new").onclick = () => {
   if (busy) return;
   messages = [];
+  save();
   thread.querySelectorAll(".user, .bot").forEach((e) => e.remove());
   welcome.hidden = false;
   text.focus();
@@ -1073,20 +1184,58 @@ $("new").onclick = () => {
 $("rules").onclick = async () => {
   $("rulesBox").showModal();
   if ($("rulesList").dataset.loaded) return;
-  const sections = await (await fetch("/api/rules")).json();
-  $("rulesList").replaceChildren(...sections.flatMap(({ title, items }) => {
-    const list = el("ul");
-    for (const item of items) list.append(Object.assign(el("li"), { textContent: item }));
-    return [Object.assign(el("h3"), { textContent: title }), list];
-  }));
+  const r = await (await fetch("/api/rules")).json();
+  const t = (tag, cls, text) => Object.assign(el(tag, cls), { textContent: text });
+  const card = (title, note, body) => { const c = el("section", "rcard"); c.append(t("h3", "", title), t("p", "rnote", note), body); return c; };
+  const list = (cls, pairs) => { const d = el("dl", cls); for (const [k, v] of pairs) d.append(t("dt", "", k), t("dd", "", v)); return d; };
+  const chips = el("div", "rchips");
+  for (const c of [r.zone + " only", r.in_zone + " of " + r.municipalities + " municipalities are in " + r.zone, r.model]) chips.append(t("span", "rchip", c));
+  const gate = el("div");
+  for (const x of r.examples) {
+    const row = el("div", "rrow");
+    row.append(t("div", "rq", x.question), t("div", x.reply ? "rreply" : "rreply ok", x.reply || "Passed on to the model"));
+    gate.append(row);
+  }
+  $("rulesList").replaceChildren(chips,
+    card("1. Scope check", "Runs in code on the latest message, before the model. Places come from evidence/config/zones.json (" + r.source +
+      ", retrieved " + r.retrieved + "). Other countries (" + r.countries.join(", ") + ") are refused; a question without a place is treated as " +
+      r.zone + ". Examples with the real replies:", gate),
+    card("2. System prompt", "Sent to the model with every question.", t("blockquote", "", r.prompt)),
+    card("3. Tools", "The only data the model can use.", list("tools", r.tools.map((x) => [x.name, x.description]))),
+    card("4. Limits", "Per answer in the chat.", list("", Object.entries(r.limits))));
   $("rulesList").dataset.loaded = "1";
 };
 $("close").onclick = () => $("rulesBox").close();
+$("fast").onchange = () => {
+  $("hint").textContent = $("fast").checked ? "Reasoning off: quicker, less careful with calculations" : "Reasoning on: slower, more careful with calculations";
+};
+// The chat is kept for this browser tab (sessionStorage), so it is still there after a visit to Settings.
+function save() {
+  try { sessionStorage.setItem("chat", JSON.stringify(messages)); } catch {}
+}
+function restore() {
+  try { messages = JSON.parse(sessionStorage.getItem("chat")) || []; } catch {}
+  for (const m of messages) {
+    if (m.role === "user") { thread.append(Object.assign(el("div", "user"), { textContent: m.content })); continue; }
+    const bot = el("div", "bot", '<span class="logo">' + BOLT + '</span><div class="body"><div class="answer"></div></div>');
+    bot.querySelector(".answer").innerHTML = DOMPurify.sanitize(marked.parse(m.content || "(no answer)"));
+    if (m.meta) bot.querySelector(".body").append(el("div", "meta", m.meta));
+    thread.append(bot);
+  }
+  welcome.hidden = messages.length > 0;
+  scroll();
+}
+restore();
+loadToday().catch(() => {});
 loadUntil().catch(() => {});
 text.focus();
 </script>
 </body>
 </html>`
+  .replaceAll("{MAP}", `<svg viewBox="${SE_ZONES.viewBox}" role="img" aria-label="Map of Sweden's bidding zones, ${ZONES.zone} highlighted">` +
+    ["SE1", "SE2", "SE3", "SE4"].map((z) => `<path class="${z === ZONES.zone ? "in" : ""}" d="${SE_ZONES[z]}"><title>${z}</title></path>`).join("") + "</svg>")
+  .replaceAll("{GEAR}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>')
+  .replaceAll("{PLUS}", '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>')
   .replaceAll("{BOLT}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>')
   .replaceAll("{MOON}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>')
   .replaceAll("{CHART}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"/></svg>')
@@ -1097,7 +1246,7 @@ const FORECASTS_PAGE = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Forecasts</title>
+<title>MCP Layer</title>
 <style>
 ${BASE_CSS}
   table { width: 100%; border-collapse: collapse; font-size: 14px; }
@@ -1107,31 +1256,46 @@ ${BASE_CSS}
   .served { font-weight: 700; color: var(--accent); }
   #hours { max-height: 520px; overflow-y: auto; }
   #hours th { position: sticky; top: 0; background: var(--card); }
+  .tabs { display: flex; gap: 6px; margin-bottom: 16px; }
+  .tabs button { padding: 6px 14px; font: inherit; }
 </style>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 </head>
 <body>
 <main>
-  <p><a href="/">← Dashboard</a></p>
-  <h1>Forecasts</h1>
-  <p>What <a href="/docs#mcp">/mcp</a> and the chat serve right now: each released model's forecast for the hours after the last published price.
+  <p><a href="/settings">← Settings</a></p>
+  <h1>MCP Layer</h1>
+  <div class="range tabs"><button data-tab="prices" class="on">Electricity prices</button><button data-tab="weather">Weather</button></div>
+  <section id="prices">
+  <p>What <a href="/settings/docs#mcp">/mcp</a> and the chat serve right now: each released model's forecast for the hours after the last published price.
      The model with the lowest validation MAE is served by default. Prices in SEK/kWh, excl. VAT and fees, Swedish time.</p>
   <div class="card overflow"><h2 id="title">Released forecasts</h2><table id="models"><tr><td>Loading…</td></tr></table></div>
   <div class="card" id="chartcard" hidden><h2>Last published day and the forecasts after it</h2><div class="chart"><canvas id="chart"></canvas></div></div>
   <div class="card overflow" id="hours" hidden><table id="table"></table></div>
+  </section>
 
-  <h1 id="weather" style="margin-top: 28px">Weather forecast</h1>
+  <section id="weather" hidden>
   <p>The latest SMHI forecast of the three weather inputs the models are trained on, at the same stations: temperature at Visingsö,
      wind speed at Växjö and cloud cover at Falsterbo. Hourly for about 2.5 days, then every 3–12 hours. Refreshed every hour; also served by
-     <a href="/docs#mcp">/mcp</a> and the chat.</p>
+     <a href="/settings/docs#mcp">/mcp</a> and the chat.</p>
   <div class="card" id="wchartcard"><h2 id="wtitle">SMHI forecast</h2><p class="muted" id="wnote" style="margin: 0">Loading…</p>
     <div class="chart" hidden><canvas id="wchart"></canvas></div></div>
   <div class="card overflow" id="wdays" hidden><h2>Per day</h2><table id="wtable"></table></div>
+  </section>
 </main>
 <script>
 const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 const COLORS = [css("--accent"), "#d9532b", "#2a9d8f", "#e0a400", "#7a5cc7"];
+
+// Tabs: electricity prices or weather; #weather in the address opens the weather tab.
+function show(tab) {
+  document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
+  document.getElementById("prices").hidden = tab !== "prices";
+  document.getElementById("weather").hidden = tab !== "weather";
+}
+document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => { show(b.dataset.tab); history.replaceState(null, "", "#" + b.dataset.tab); });
+if (location.hash === "#weather") show("weather");
 
 async function main() {
   const { forecasts, last_confirmed_hour, note } = await (await fetch("/api/forecasts")).json();
@@ -1252,7 +1416,7 @@ ${BASE_CSS}
 </head>
 <body>
 <main>
-  <p><a href="/">← Dashboard</a></p>
+  <p><a href="/settings">← Settings</a></p>
   <h1>Live comparison</h1>
   <p>Every released forecast next to the real price once it is published. For each past hour this is the last forecast made before its
      price was known, i.e. exactly what /mcp and the chat served. Upcoming hours show the forecasts until their prices arrive (around 13:00 the day before).</p>

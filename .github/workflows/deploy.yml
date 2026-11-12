@@ -1,0 +1,23 @@
+name: deploy
+
+# Deploys the Cloudflare Worker (worker/) on every push to main that changes it, or manually with Run workflow.
+# zones.json is bundled into the Worker by the chat's scope gate, so a change there deploys too.
+# Needs the repository secrets CLOUDFLARE_API_TOKEN (template "Edit Cloudflare Workers") and CLOUDFLARE_ACCOUNT_ID.
+on:
+  push:
+    branches: [main]
+    paths: [worker/**, evidence/config/zones.json]
+  workflow_dispatch:
+
+concurrency: deploy
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: worker

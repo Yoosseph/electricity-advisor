@@ -1,4 +1,4 @@
-# Electricity Advisor
+# Electrosave
 
 [![ingest](https://github.com/Yoosseph/electricity-advisor/actions/workflows/ingest.yml/badge.svg)](https://github.com/Yoosseph/electricity-advisor/actions/workflows/ingest.yml) [![model-baseline](https://github.com/Yoosseph/electricity-advisor/actions/workflows/baseline.yml/badge.svg)](https://github.com/Yoosseph/electricity-advisor/actions/workflows/baseline.yml) [![model-xgboost](https://github.com/Yoosseph/electricity-advisor/actions/workflows/xgboost.yml/badge.svg)](https://github.com/Yoosseph/electricity-advisor/actions/workflows/xgboost.yml) [![model-chronos](https://github.com/Yoosseph/electricity-advisor/actions/workflows/chronos.yml/badge.svg)](https://github.com/Yoosseph/electricity-advisor/actions/workflows/chronos.yml)
 
@@ -9,14 +9,14 @@ Forecasts the hourly electricity spot price in the SE3 zone (Sweden) and answers
 ```
 elprisetjustnu.se, ENTSO-E, SMHI
   -> ingest (hourly, GitHub Actions)  -> Cloudflare Worker + D1 (dataset, dashboard, API)
-  -> models (daily, GitHub Actions)   -> released forecasts + results on /models
-  -> /mcp and /chat                   -> confirmed prices and forecasts for LLMs and users
+  -> models (daily, GitHub Actions)   -> released forecasts + results on /settings/models
+  -> /mcp and the chat on /           -> confirmed prices and forecasts for LLMs and users
 ```
 
 - **Data sources:** elprisetjustnu.se (SE3 day-ahead prices; from 2025-10-01 the four 15-minute prices of each hour are averaged), ENTSO-E (day-ahead load forecast) and SMHI (weather).
 - **Ingest:** `pipeline/` (converted from the KNIME workflow `XGboost 1.knwf`) builds one row per UTC hour and uploads it to the Worker. Missing values stay empty instead of dropping the hour, and timestamps carry a UTC offset, so DST days have no duplicates.
 - **Models:** `models/` scores each model on the same split and releases forecasts for the 24 hours after the last known price.
-- **Site:** `worker/` stores everything in D1 and serves the dashboard `/`, the CSV view `/data`, the API docs `/docs`, model results `/models`, released forecasts `/forecasts`, the live comparison `/live` and the chat `/chat`.
+- **Site:** `worker/` stores everything in D1 and serves the chat `/` and, under Settings, the dashboard `/settings`, the CSV view `/settings/data`, the API docs `/settings/docs`, model results `/settings/models`, released forecasts `/settings/forecasts` and the live comparison `/settings/live`. The old addresses redirect.
 
 ## Repository
 
@@ -35,9 +35,9 @@ elprisetjustnu.se, ENTSO-E, SMHI
 | `model-xgboost` | `models/xgboost_hourly_price.py` | `XGBoost`: weather, demand, calendar and lagged prices (evaluation only, since same-hour weather is not known in advance). `XGBoost forecaster`: calendar and lagged prices only, retrained on all data for each forecast |
 | `model-chronos` | `models/chronos2.py` | Chronos-2 (amazon/chronos-2), pretrained, zero-shot on the price history |
 
-Every model uses the same train/validation/test split (defined in `models/baseline.py`). Running a workflow with task `evaluate` scores the model on validation (or on `test`, once, at the end) and posts its parameters, split, runtime and MAE/RMSE/R² to `/models`.
+Every model uses the same train/validation/test split (defined in `models/baseline.py`). Running a workflow with task `evaluate` scores the model on validation (or on `test`, once, at the end) and posts its parameters, split, runtime and MAE/RMSE/R² to `/settings/models`.
 
-A model other than the baseline is only released if its latest validation MAE is at least as good as the baseline's (`models/report.py`). `/live` compares every released forecast with the real price once it is published.
+A model other than the baseline is only released if its latest validation MAE is at least as good as the baseline's (`models/report.py`). `/settings/live` compares every released forecast with the real price once it is published.
 
 ## Schedule
 
@@ -48,7 +48,7 @@ GitHub's own schedule skips runs when GitHub is busy, so the Worker's cron (`wor
 
 ## MCP server and chat
 
-`POST /mcp` is an MCP server (Streamable HTTP) with two tools: `get_prices(date)` for confirmed prices and `forecast_prices(hours, model)` for forecasts. By default it uses the released model with the lowest validation MAE. `/chat` answers with the same tools using an NVIDIA Nemotron model (`NVIDIA_MODEL` in `worker/wrangler.toml`).
+`POST /mcp` is an MCP server (Streamable HTTP) with two tools: `get_prices(date)` for confirmed prices and `forecast_prices(hours, model)` for forecasts. By default it uses the released model with the lowest validation MAE. The chat on `/` answers with the same tools using an NVIDIA Nemotron model (`NVIDIA_MODEL` in `worker/wrangler.toml`).
 
 API keys are created with the `INGEST_TOKEN` and shown once. `-X DELETE` revokes a key, and a plain GET lists them:
 
@@ -66,7 +66,7 @@ npx wrangler d1 create electricity-advisor          # paste the database_id into
 npx wrangler d1 execute electricity-advisor --remote --file schema.sql
 npx wrangler secret put INGEST_TOKEN                # any long random string
 npx wrangler secret put GITHUB_TOKEN                # fine-grained token for this repo, Actions: Read and write
-npx wrangler secret put NVIDIA_API_KEY              # optional, for /chat: a free key from build.nvidia.com
+npx wrangler secret put NVIDIA_API_KEY              # optional, for the chat: a free key from build.nvidia.com
 npx wrangler deploy                                 # prints the site URL
 ```
 
