@@ -1218,6 +1218,8 @@ ${BASE_CSS}
   .served { font-weight: 700; color: var(--accent); }
   #hours { max-height: 520px; overflow-y: auto; }
   #hours th { position: sticky; top: 0; background: var(--card); }
+  .tabs { display: flex; gap: 6px; margin-bottom: 16px; }
+  .tabs button { padding: 6px 14px; font: inherit; }
 </style>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 </head>
@@ -1225,24 +1227,37 @@ ${BASE_CSS}
 <main>
   <p><a href="/settings">← Settings</a></p>
   <h1>Forecasts</h1>
+  <div class="range tabs"><button data-tab="prices" class="on">Electricity prices</button><button data-tab="weather">Weather</button></div>
+  <section id="prices">
   <p>What <a href="/settings/docs#mcp">/mcp</a> and the chat serve right now: each released model's forecast for the hours after the last published price.
      The model with the lowest validation MAE is served by default. Prices in SEK/kWh, excl. VAT and fees, Swedish time.</p>
   <div class="card overflow"><h2 id="title">Released forecasts</h2><table id="models"><tr><td>Loading…</td></tr></table></div>
   <div class="card" id="chartcard" hidden><h2>Last published day and the forecasts after it</h2><div class="chart"><canvas id="chart"></canvas></div></div>
   <div class="card overflow" id="hours" hidden><table id="table"></table></div>
+  </section>
 
-  <h1 id="weather" style="margin-top: 28px">Weather forecast</h1>
+  <section id="weather" hidden>
   <p>The latest SMHI forecast of the three weather inputs the models are trained on, at the same stations: temperature at Visingsö,
      wind speed at Växjö and cloud cover at Falsterbo. Hourly for about 2.5 days, then every 3–12 hours. Refreshed every hour; also served by
      <a href="/settings/docs#mcp">/mcp</a> and the chat.</p>
   <div class="card" id="wchartcard"><h2 id="wtitle">SMHI forecast</h2><p class="muted" id="wnote" style="margin: 0">Loading…</p>
     <div class="chart" hidden><canvas id="wchart"></canvas></div></div>
   <div class="card overflow" id="wdays" hidden><h2>Per day</h2><table id="wtable"></table></div>
+  </section>
 </main>
 <script>
 const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 const COLORS = [css("--accent"), "#d9532b", "#2a9d8f", "#e0a400", "#7a5cc7"];
+
+// Tabs: electricity prices or weather; #weather in the address opens the weather tab.
+function show(tab) {
+  document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
+  document.getElementById("prices").hidden = tab !== "prices";
+  document.getElementById("weather").hidden = tab !== "weather";
+}
+document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => { show(b.dataset.tab); history.replaceState(null, "", "#" + b.dataset.tab); });
+if (location.hash === "#weather") show("weather");
 
 async function main() {
   const { forecasts, last_confirmed_hour, note } = await (await fetch("/api/forecasts")).json();
