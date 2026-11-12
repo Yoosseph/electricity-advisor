@@ -4,15 +4,21 @@
     python -m pipeline.build --start 2022-11-01    # backfill
     python -m pipeline.build --csv data.csv        # write a file instead of uploading
 
+Every run also fetches the latest SMHI weather forecast (Temperature, Wind Speed, Cloud Coverage) and sends it
+to the site's weather table, or with --csv writes it next to the csv as <name>_weather_forecast.csv. It is kept
+apart from the hourly table, whose weather columns are observations.
+
 Needs ENTSOE_API_KEY, and SITE_URL + INGEST_TOKEN when uploading.
 """
 import argparse
+from pathlib import Path
 
 import pandas as pd
 
 from . import sources
-from .upload import upload
+from .upload import upload, upload_weather_forecast
 
+FORECAST_COLUMNS = ["time_utc", "Time", "Temperature", "Wind Speed", "Cloud Coverage"]
 COLUMNS = ["time_utc", "Time", "SEK_per_kWh", "Temperature", "Wind Speed",
            "Cloud Coverage", "Demand_MW", "Radiation", "Sunshine"]
 
@@ -33,6 +39,14 @@ def build(first_day, last_day):
     return df[COLUMNS].reset_index(drop=True)
 
 
+def weather_forecast_rows():
+    """The latest SMHI forecast as rows with time_utc and Swedish Time, plus the forecast's referenceTime."""
+    df, ref = sources.weather_forecast()
+    df["time_utc"] = df.index.strftime("%Y-%m-%dT%H:%M:%SZ")
+    df["Time"] = [t.isoformat(timespec="minutes") for t in df.index.tz_convert(sources.TZ)]
+    return df[FORECAST_COLUMNS].reset_index(drop=True), ref
+
+
 def main():
     ap = argparse.ArgumentParser()
     today = pd.Timestamp.now(tz=sources.TZ).normalize().tz_localize(None)
@@ -47,6 +61,18 @@ def main():
         df.to_csv(a.csv, index=False)
     else:
         upload(df)
+
+    # The forecast must not stop the hourly data, so a failure here is only reported.
+    try:
+        fc, ref = weather_forecast_rows()
+        print(f"weather forecast made {ref}: {len(fc)} times, {fc['Time'].iloc[0]} .. {fc['Time'].iloc[-1]}")
+        if a.csv:
+            path = Path(a.csv)
+            fc.to_csv(path.with_name(path.stem + "_weather_forecast.csv"), index=False)
+        else:
+            upload_weather_forecast(fc, ref)
+    except Exception as e:
+        print(f"::warning::SMHI weather forecast skipped: {e}")
 
 
 if __name__ == "__main__":
