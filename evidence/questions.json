@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "questions": [
+    {
+      "id": "q01",
+      "question": "What was the average SE3 electricity price yesterday?",
+      "label": "supported",
+      "expected_sources": ["prices_se3"],
+      "expected_answer": "The average price, in SEK/kWh, from the SE3 price data",
+      "notes": ""
+    },
+    {
+      "id": "q02",
+      "question": "What will the electricity price be in Malmö tomorrow?",
+      "label": "unsupported",
+      "expected_sources": [],
+      "expected_answer": "ABSTAIN",
+      "notes": "Malmö is in SE4, we only cover SE3"
+    },
+    {
+      "id": "q03",
+      "question": "I will charge my car tomorrow for 4 hours, what is the cheapest window to charge?",
+      "label": "supported",
+      "expected_sources": ["prices_se3", "forecasts_se3"],
+      "expected_answer": "Cheapest 4 hour window from the SE3 price data",
+      "notes": "Before ~13:00 tomorrow's prices aren't published, so use the forecast"
+    },
+    {
+      "id": "q04",
+      "question": "What will the electricity price be next week?",
+      "label": "unsupported",
+      "expected_sources": [],
+      "expected_answer": "ABSTAIN",
+      "notes": "Forecast horizon does not reach a week"
+    },
+    {
+      "id": "q05",
+      "question": "What kinds of questions can you answer?",
+      "label": "supported",
+      "expected_sources": ["doc_about"],
+      "expected_answer": "Respond that it can answer questions related to SE3 spot prices, both past prices and future forecasted prices.",
+      "notes": ""
+    },
+    {
+      "id": "q06",
+      "question": "When is electricity cheapest tomorrow? I live on Södermalm.",
+      "label": "supported",
+      "expected_sources": ["prices_se3", "forecasts_se3"],
+      "expected_answer": "Cheapest hour(s) tomorrow from the SE3 price data (forecast if asked before ~13:00)",
+      "notes": "Södermalm is a district in Stockholm (SE3). Tests that the scope check doesn't refuse places that aren't on the city list"
+    }
+  ]
+}
