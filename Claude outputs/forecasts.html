@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MCP Layer</title>
+<style>
+
+  :root { --bg: #f7f7f5; --card: #fff; --text: #1d1d1b; --muted: #6b6b66; --line: #e3e3de; --accent: #2a6fdb; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #161615; --card: #1f1f1d; --text: #ececea; --muted: #9a9a94; --line: #33332f; --accent: #6ea0ff; } }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px 16px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p { color: var(--muted); margin: 0 0 20px; }
+  a { color: var(--accent); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  .card h2 { font-size: 15px; margin: 0 0 8px; }
+  .range button { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+  .range button.on { border-color: var(--accent); color: var(--accent); }
+  .range input { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 3px 6px; font: inherit; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  .overflow { overflow-x: auto; }
+  .chart { height: 320px; }
+  .served { font-weight: 700; color: var(--accent); }
+  #hours { max-height: 520px; overflow-y: auto; }
+  #hours th { position: sticky; top: 0; background: var(--card); }
+  .tabs { display: flex; gap: 6px; margin-bottom: 16px; }
+  .tabs button { padding: 6px 14px; font: inherit; }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Crect%20width%3D%2232%22%20height%3D%2232%22%20rx%3D%229%22%20fill%3D%22%237dd3fc%22%2F%3E%3Ccircle%20cx%3D%2216%22%20cy%3D%2216%22%20r%3D%2210%22%20fill%3D%22none%22%20stroke%3D%22%230b0b0c%22%20stroke-opacity%3D%22.2%22%20stroke-width%3D%222%22%2F%3E%3Cpath%20d%3D%22M17.5%206%2010%2018h5.5l-1.5%208%208-12h-5.6z%22%20fill%3D%22%230b0b0c%22%2F%3E%3C%2Fsvg%3E"></head>
+<body>
+<main>
+  <p><a href="/settings">← Settings</a></p>
+  <h1>MCP Layer</h1>
+  <div class="range tabs"><button data-tab="prices" class="on">Electricity prices</button><button data-tab="weather">Weather</button></div>
+  <section id="prices">
+  <p>What <a href="/settings/docs#mcp">/mcp</a> and the chat serve right now: each released model's forecast for the hours after the last published price.
+     The model with the lowest validation MAE is served by default. Prices in SEK/kWh, excl. VAT and fees, Swedish time.</p>
+  <div class="card overflow"><h2 id="title">Released forecasts</h2><table id="models"><tr><td>Loading…</td></tr></table></div>
+  <div class="card" id="chartcard" hidden><h2>Last published day and the forecasts after it</h2><div class="chart"><canvas id="chart"></canvas></div></div>
+  <div class="card overflow" id="hours" hidden><table id="table"></table></div>
+  </section>
+
+  <section id="weather" hidden>
+  <p>The latest SMHI forecast of the three weather inputs the models are trained on, at the same stations: temperature at Visingsö,
+     wind speed at Växjö and cloud cover at Falsterbo. Hourly for about 2.5 days, then every 3–12 hours. Refreshed every hour; also served by
+     <a href="/settings/docs#mcp">/mcp</a> and the chat.</p>
+  <div class="card" id="wchartcard"><h2 id="wtitle">SMHI forecast</h2><p class="muted" id="wnote" style="margin: 0">Loading…</p>
+    <div class="chart" hidden><canvas id="wchart"></canvas></div></div>
+  <div class="card overflow" id="wdays" hidden><h2>Per day</h2><table id="wtable"></table></div>
+  </section>
+</main>
+<script>
+const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const COLORS = [css("--accent"), "#d9532b", "#2a9d8f", "#e0a400", "#7a5cc7"];
+
+// Tabs: electricity prices or weather; #weather in the address opens the weather tab.
+function show(tab) {
+  document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
+  document.getElementById("prices").hidden = tab !== "prices";
+  document.getElementById("weather").hidden = tab !== "weather";
+}
+document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => { show(b.dataset.tab); history.replaceState(null, "", "#" + b.dataset.tab); });
+if (location.hash === "#weather") show("weather");
+
+async function main() {
+  const { forecasts, last_confirmed_hour, note } = await (await fetch("/api/forecasts")).json();
+  const models = document.getElementById("models");
+  if (!forecasts.length) {
+    models.innerHTML = "<tr><td>" + esc(note || "No forecast released.") + " A forecast appears here once a model has run after the latest prices were published.</td></tr>";
+    return;
+  }
+  document.getElementById("title").textContent = "Released forecasts after " + last_confirmed_hour;
+  models.innerHTML = "<tr><th>Model</th><th>Served by /mcp</th><th>Validation MAE</th><th>Hours</th><th>Made</th><th>Version</th></tr>" +
+    forecasts.map((f, i) => "<tr><td" + (i ? "" : ' class="served"') + ">" + esc(f.model) + "</td><td>" + (i ? "" : "Default") + "</td><td>" +
+      (f.validation_MAE == null ? "–" : f.validation_MAE.toFixed(4)) + "</td><td>" + f.forecast.length + "</td><td>" + esc(f.created) +
+      "</td><td><code>" + esc(f.model_version) + "</code></td></tr>").join("");
+
+  // Hour table: one column per model.
+  const times = [...new Set(forecasts.flatMap((f) => f.forecast.map((p) => p.time)))].sort();
+  const value = forecasts.map((f) => Object.fromEntries(f.forecast.map((p) => [p.time, p.price])));
+  document.getElementById("table").innerHTML = "<tr><th>Time</th>" + forecasts.map((f, i) => "<th" + (i ? "" : ' class="served"') + ">" + esc(f.model) + "</th>").join("") + "</tr>" +
+    times.map((t) => "<tr><td>" + esc(t) + "</td>" + value.map((v, i) => "<td" + (i ? "" : ' class="served"') + ">" + (v[t] == null ? "–" : v[t].toFixed(3)) + "</td>").join("") + "</tr>").join("");
+  document.getElementById("hours").hidden = false;
+
+  // Chart: the last 24 published hours, then every model's forecast.
+  const from = new Date(Date.now() - 3 * 864e5).toISOString().slice(0, 13) + ":00:00Z";
+  const known = (await (await fetch("/api/hourly?from=" + from)).json())
+    .filter((r) => r.SEK_per_kWh != null).slice(-24).map((r) => ({ time: r.Time.replace("T", " ").slice(0, 16), price: r.SEK_per_kWh }));
+  const labels = [...known.map((p) => p.time), ...times];
+  const series = (points) => labels.map((l) => (points.find((p) => p.time === l) || {}).price ?? null);
+  new Chart(document.getElementById("chart"), {
+    type: "line",
+    data: { labels, datasets: [
+      { label: "Published price", data: series(known), borderColor: css("--muted"), backgroundColor: css("--muted"), stepped: true },
+      ...forecasts.map((f, i) => ({ label: f.model + (i ? "" : " (served)"), data: series(f.forecast), borderColor: COLORS[i % COLORS.length],
+        backgroundColor: COLORS[i % COLORS.length], borderWidth: i ? 1.5 : 3, borderDash: i ? [4, 3] : [] })),
+    ] },
+    options: {
+      animation: false, maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
+      elements: { point: { radius: 0 }, line: { borderWidth: 1.5 } },
+      plugins: { legend: { labels: { color: css("--muted") } } },
+      scales: { x: { ticks: { color: css("--muted"), maxTicksLimit: 10 }, grid: { color: css("--line") } },
+                y: { ticks: { color: css("--muted") }, grid: { color: css("--line") } } },
+    },
+  });
+  document.getElementById("chartcard").hidden = false;
+}
+main().catch((e) => { document.getElementById("models").innerHTML = "<tr><td>Could not load the forecasts: " + esc(e.message) + "</td></tr>"; });
+
+// SMHI weather forecast: temperature and wind on the left axis, cloud cover (%) on the right. The x axis is real time,
+// because the forecast steps grow from 1 to 12 hours.
+async function weather() {
+  const w = await (await fetch("/api/weather")).json();
+  const note = document.getElementById("wnote");
+  if (!w.forecast.length) { note.textContent = w.note || "No weather forecast stored yet."; return; }
+  note.textContent = "Made " + w.made + " (Swedish time).";
+  const ms = (t) => Date.parse(t.replace(" ", "T") + ":00");  // Swedish wall time; only used for spacing and labels
+  const pts = (k) => w.forecast.map((p) => ({ x: ms(p.time), y: p[k] }));
+  const label = (v) => new Date(v).toLocaleDateString("sv-SE", { weekday: "short", day: "numeric", month: "numeric" });
+  // One tick per day at midnight.
+  const midnights = (axis) => {
+    const d = new Date(axis.min); d.setHours(24, 0, 0, 0);
+    const ticks = [];
+    for (; d.getTime() <= axis.max; d.setDate(d.getDate() + 1)) ticks.push({ value: d.getTime() });
+    axis.ticks = ticks;
+  };
+  const box = document.querySelector("#wchartcard .chart");
+  box.hidden = false;
+  new Chart(document.getElementById("wchart"), {
+    type: "line",
+    data: { datasets: [
+      { label: "Temperature (°C)", data: pts("temperature"), borderColor: "#d9532b", backgroundColor: "#d9532b", yAxisID: "y" },
+      { label: "Wind speed (m/s)", data: pts("wind_speed"), borderColor: "#2a9d8f", backgroundColor: "#2a9d8f", yAxisID: "y" },
+      { label: "Cloud cover (%)", data: pts("cloud_cover"), borderColor: css("--muted"), backgroundColor: css("--muted"), borderDash: [4, 3], yAxisID: "y1" },
+    ] },
+    options: {
+      animation: false, maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
+      elements: { point: { radius: 0 }, line: { borderWidth: 2 } },
+      plugins: { legend: { labels: { color: css("--muted") } }, tooltip: { callbacks: { title: (items) => w.forecast[items[0].dataIndex].time } } },
+      scales: {
+        x: { type: "linear", afterBuildTicks: midnights, ticks: { color: css("--muted"), autoSkip: false, callback: label }, grid: { color: css("--line") } },
+        y: { position: "left", title: { display: true, text: "°C / m/s", color: css("--muted") }, ticks: { color: css("--muted") }, grid: { color: css("--line") } },
+        y1: { position: "right", min: 0, max: 100, title: { display: true, text: "Cloud %", color: css("--muted") }, ticks: { color: css("--muted") }, grid: { display: false } },
+      },
+    },
+  });
+  const f = (v, d = 1) => (v == null ? "–" : v.toFixed(d));
+  document.getElementById("wtable").innerHTML =
+    "<tr><th>Date</th><th>Temp min</th><th>Temp max</th><th>Wind mean</th><th>Wind max</th><th>Cloud mean</th><th>Forecast times</th></tr>" +
+    w.daily.map((d) => "<tr><td>" + esc(d.date) + "</td><td>" + f(d.temperature_min) + " °C</td><td>" + f(d.temperature_max) + " °C</td><td>" +
+      f(d.wind_speed_mean) + " m/s</td><td>" + f(d.wind_speed_max) + " m/s</td><td>" + f(d.cloud_cover_mean, 0) + " %</td><td>" + d.times + "</td></tr>").join("");
+  document.getElementById("wdays").hidden = false;
+}
+weather().catch((e) => { document.getElementById("wnote").textContent = "Could not load the weather forecast: " + e.message; });
+</script>
+</body>
+</html>
