@@ -173,7 +173,6 @@ that drives them. Any place in the question has already been checked in code and
 The weather forecast is for the stations the models use (temperature Visingsö, wind Växjö, clouds Falsterbo); say so when you give it. Confirmed prices for the next day are published around 13:00;
 forecasts cover the hours after the last confirmed price. Give prices exactly as the tools return them, never rounded. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
 const HISTORY = 20, STEPS = 5, MAX_TOKENS = 2048;  // messages sent to the model, tool rounds per answer, tokens per model call
-const TEMPERATURE = 0;  // always pick the most likely token, so the same question gets (nearly) the same answer
 
 // Everything that constrains the chat model, shown by the Rules button on /chat.
 function rules(env) {
@@ -186,7 +185,7 @@ function rules(env) {
     examples: examples.map((question) => ({ question, reply: checkScope(question) })),  // real output of the gate
     prompt: SYSTEM_PROMPT.replace("{now}", "<current time>").replace(/\s*\n/g, " "),
     tools: TOOLS.map(({ name, description }) => ({ name, description })),
-    limits: { "Messages sent to the model": HISTORY, "Tool rounds per answer": STEPS, "Tokens per model call": MAX_TOKENS, "Temperature": TEMPERATURE,
+    limits: { "Messages sent to the model": HISTORY, "Tool rounds per answer": STEPS, "Tokens per model call": MAX_TOKENS,
       "Reasoning": "On, unless the user picks Fast answers" },
   };
 }
@@ -205,7 +204,7 @@ async function respond(env, messages, send, reasoning) {
     const r = await fetch("https://integrate.api.nvidia.com/v1/chat/completions", {
       method: "POST",
       headers: { authorization: `Bearer ${env.NVIDIA_API_KEY}`, "content-type": "application/json" },
-      body: JSON.stringify({ model: env.NVIDIA_MODEL, messages: history, tools, max_tokens: MAX_TOKENS, temperature: TEMPERATURE, stream: true,
+      body: JSON.stringify({ model: env.NVIDIA_MODEL, messages: history, tools, max_tokens: MAX_TOKENS, stream: true,
         // "Fast answers" in the chat turns reasoning off: the answer starts sooner, but calculations are less careful.
         ...(reasoning ? {} : { chat_template_kwargs: { enable_thinking: false, force_nonempty_content: true } }) }),
     });
