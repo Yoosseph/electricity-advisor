@@ -11,6 +11,8 @@
 //   GET  /api/results, POST /api/results        model runs (POST needs the same token)
 //   GET  /api/forecasts                         the released forecasts for the hours after the last published price
 //   POST /api/forecasts                         release a model's forecast (same token)
+//   GET  /api/weather?hours=|date=              latest SMHI weather forecast (same data as the get_weather_forecast MCP tool)
+//   POST /api/weather                           store the latest SMHI forecast (same token, sent by pipeline/build.py)
 //   GET  /live                                 live comparison: released forecasts vs real prices
 //   GET  /api/live?days=                        every released forecast hour since then, with the real price once published
 //   GET|POST|DELETE /api/keys?name=             list, create or revoke MCP API keys (same token)
@@ -42,6 +44,7 @@ export default {
       if (url.pathname === "/api/chat" && req.method === "POST") return chat(req, env);
       if (url.pathname === "/mcp") return handleMcp(req, env);
       if (url.pathname === "/api/forecasts") return req.method === "POST" ? addForecast(req, env) : forecasts(env);
+      if (url.pathname === "/api/weather") return req.method === "POST" ? addWeather(req, env) : weather(url, env);
       if (url.pathname === "/live") return new Response(LIVE_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/api/live") return live(url, env);
       if (url.pathname === "/api/keys") return keys(req, url, env);
@@ -125,8 +128,9 @@ async function respond(env, messages, send) {
   if (!env.NVIDIA_API_KEY) return send({ text: "The assistant is not connected yet." });
   const now = new Date().toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" }).slice(0, 16);
   const history = [
-    { role: "system", content: `You answer questions about electricity prices in the SE3 bidding zone of Sweden. Use the tools for prices
-and forecasts instead of guessing, and say when a number is a forecast. Confirmed prices for the next day are published around 13:00;
+    { role: "system", content: `You answer questions about electricity prices in the SE3 bidding zone of Sweden, and about the weather forecast
+that drives them. Use the tools for prices, forecasts and the SMHI weather forecast instead of guessing, and say when a number is a forecast.
+The weather forecast is for the stations the models use (temperature Visingsö, wind Växjö, clouds Falsterbo); say so when you give it. Confirmed prices for the next day are published around 13:00;
 forecasts cover the hours after the last confirmed price. Give prices exactly as the tools return them, never rounded. Never use emojis. Answer briefly. Now it is ${now} Swedish time.` },
     ...messages.slice(-20).map(({ role, content }) => ({ role: role === "user" ? "user" : "assistant", content: String(content) })),
   ];
@@ -226,6 +230,43 @@ async function addForecast(req, env) {
     ).bind(model, version || "", new Date().toISOString(), JSON.stringify(forecast)),
   ]);
   return json({ released: model, hours: forecast.length });
+}
+
+// The latest SMHI weather forecast, from the same tool as /mcp. ?date=YYYY-MM-DD or ?hours=N (default 264, i.e. all of it).
+async function weather(url, env) {
+  const date = url.searchParams.get("date") || undefined;
+  try {
+    return json(await callTool(env, "get_weather_forecast", { date, hours: url.searchParams.get("hours") || 264 }));
+  } catch (e) {
+    return json({ forecast: [], daily: [], note: e.message }, /must be/.test(e.message) ? 400 : 200);
+  }
+}
+
+// Store the latest SMHI forecast: its hours replace everything stored from its first hour on, so the future always
+// holds exactly one forecast. Past hours keep the last forecast made for them, for 30 days.
+const WEATHER_COLS = ["Temperature", "Wind Speed", "Cloud Coverage"];
+async function addWeather(req, env) {
+  if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
+  const { reference_time, forecast } = await req.json();
+  if (typeof reference_time !== "string" || !Array.isArray(forecast) || !forecast.length ||
+      forecast.some((r) => !/^\d{4}-\d\d-\d\dT\d\d:00:00Z$/.test(r.time_utc) || !r.Time))
+    return json({ error: "expected reference_time and a non-empty forecast list of rows with time_utc and Time" }, 400);
+  const first = forecast.map((r) => r.time_utc).sort()[0];
+  await env.DB.batch([
+    env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS weather_forecast (time_utc TEXT PRIMARY KEY, "Time" TEXT NOT NULL, ` +
+        `${WEATHER_COLS.map((c) => `${q(c)} REAL`).join(", ")}, reference_time TEXT NOT NULL, updated_at TEXT NOT NULL)`
+    ),
+    env.DB.prepare("DELETE FROM weather_forecast WHERE time_utc >= ?1 OR time_utc < ?2").bind(first, daysAgo(30)),
+    env.DB.prepare(
+      `INSERT INTO weather_forecast (time_utc, "Time", ${WEATHER_COLS.map(q).join(", ")}, reference_time, updated_at) ` +
+        `SELECT json_extract(value, '$.time_utc'), json_extract(value, '$.Time'), ` +
+        `${WEATHER_COLS.map((c) => `json_extract(value, '$."${c}"')`).join(", ")}, ?2, ?3 FROM json_each(?1) WHERE true ` +
+        `ON CONFLICT(time_utc) DO UPDATE SET ${WEATHER_COLS.map((c) => `${q(c)} = excluded.${q(c)}`).join(", ")}, ` +
+        `"Time" = excluded."Time", reference_time = excluded.reference_time, updated_at = excluded.updated_at`
+    ).bind(JSON.stringify(forecast), reference_time, new Date().toISOString()),
+  ]);
+  return json({ stored: forecast.length, reference_time });
 }
 
 // Live comparison: every released forecast hour of the last `days` days and ahead, with the real price once published.
@@ -617,6 +658,7 @@ all_data = pd.concat(load(f"{y}-01-01", f"{y + 1}-01-01") for y in range(2022, 2
       <tr><th>Tool</th><th>Returns</th></tr>
       <tr><td><code>get_prices(date)</code></td><td>Confirmed hourly prices for a Swedish date (default today).</td></tr>
       <tr><td><code>forecast_prices(hours, model)</code></td><td>Forecast for the hours after the last confirmed price (default 24 h, released model with the best validation MAE). All models refresh daily, after tomorrow's prices are published.</td></tr>
+      <tr><td><code>get_weather_forecast(date, hours)</code></td><td>Latest SMHI weather forecast (temperature, wind speed, cloud cover) per time and per day, for a Swedish date or the next <code>hours</code> (default 48). Refreshed every hour; also at <code>GET /api/weather</code>.</td></tr>
     </table>
 <pre># Claude Code
 claude mcp add --transport http electricity-advisor {SITE}/mcp --header "Authorization: Bearer &lt;API key&gt;"</pre>
@@ -637,7 +679,8 @@ claude mcp add --transport http electricity-advisor {SITE}/mcp --header "Authori
   <div class="card"><h2>Things to know</h2>
     <ul>
       <li>The newest rows are tomorrow: price and load are filled in, weather is empty. Cut at the present before training, e.g. <code>df[df.index &lt; pd.Timestamp.now("UTC")]</code>.</li>
-      <li>Weather columns are observations. Use them only as past inputs, or the model sees the future. <code>Demand_MW</code> is a forecast and fine as a known future input.</li>
+      <li>Weather columns are observations. Use them only as past inputs, or the model sees the future. <code>Demand_MW</code> is a forecast and fine as a known future input.
+        The SMHI forecast of Temperature, Wind Speed and Cloud Coverage (same stations and units) is at <code>GET /api/weather</code>, for about 10 days ahead.</li>
       <li>Weather lags 1–2 hours behind the clock. New data arrives every hour at about :17.</li>
       <li>Dates in <code>from</code> and <code>to</code> are UTC, so a day starts 1–2 hours before Swedish midnight.</li>
     </ul>
@@ -855,7 +898,7 @@ ${BASE_CSS}
 </div></header>
 <div id="log"><div class="wrap" id="thread">
   <div id="welcome">
-    <p>Ask about prices, the forecast and the cheapest time to use electricity.</p>
+    <p>Ask about prices, the forecast, the weather and the cheapest time to use electricity.</p>
     <div class="chips">
       <button style="--c: var(--green)"><b>{MOON}</b>When is electricity cheapest tomorrow?</button>
       <button style="--c: var(--amber)"><b>{BOLT}</b>What does electricity cost right now?</button>
@@ -882,6 +925,7 @@ const grow = () => { text.style.height = "auto"; text.style.height = text.scroll
 const STEP = {
   get_prices: (a) => ["Checked prices" + (a.date ? " for " + a.date : ""), "var(--green)"],
   forecast_prices: (a) => ["Loaded the forecast" + (a.model ? " (" + a.model + ")" : ""), "var(--violet)"],
+  get_weather_forecast: (a) => ["Checked the weather forecast" + (a.date ? " for " + a.date : ""), "var(--cyan)"],
 };
 
 function el(tag, cls, html) {
@@ -1003,6 +1047,14 @@ ${BASE_CSS}
   <div class="card overflow"><h2 id="title">Released forecasts</h2><table id="models"><tr><td>Loading…</td></tr></table></div>
   <div class="card" id="chartcard" hidden><h2>Last published day and the forecasts after it</h2><div class="chart"><canvas id="chart"></canvas></div></div>
   <div class="card overflow" id="hours" hidden><table id="table"></table></div>
+
+  <h1 id="weather" style="margin-top: 28px">Weather forecast</h1>
+  <p>The latest SMHI forecast of the three weather inputs the models are trained on, at the same stations: temperature at Visingsö,
+     wind speed at Växjö and cloud cover at Falsterbo. Hourly for about 2.5 days, then every 3–12 hours. Refreshed every hour; also served by
+     <a href="/docs#mcp">/mcp</a> and the chat.</p>
+  <div class="card" id="wchartcard"><h2 id="wtitle">SMHI forecast</h2><p class="muted" id="wnote" style="margin: 0">Loading…</p>
+    <div class="chart" hidden><canvas id="wchart"></canvas></div></div>
+  <div class="card overflow" id="wdays" hidden><h2>Per day</h2><table id="wtable"></table></div>
 </main>
 <script>
 const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -1053,6 +1105,52 @@ async function main() {
   document.getElementById("chartcard").hidden = false;
 }
 main().catch((e) => { document.getElementById("models").innerHTML = "<tr><td>Could not load the forecasts: " + esc(e.message) + "</td></tr>"; });
+
+// SMHI weather forecast: temperature and wind on the left axis, cloud cover (%) on the right. The x axis is real time,
+// because the forecast steps grow from 1 to 12 hours.
+async function weather() {
+  const w = await (await fetch("/api/weather")).json();
+  const note = document.getElementById("wnote");
+  if (!w.forecast.length) { note.textContent = w.note || "No weather forecast stored yet."; return; }
+  note.textContent = "Made " + w.made + " (Swedish time).";
+  const ms = (t) => Date.parse(t.replace(" ", "T") + ":00");  // Swedish wall time; only used for spacing and labels
+  const pts = (k) => w.forecast.map((p) => ({ x: ms(p.time), y: p[k] }));
+  const label = (v) => new Date(v).toLocaleDateString("sv-SE", { weekday: "short", day: "numeric", month: "numeric" });
+  // One tick per day at midnight.
+  const midnights = (axis) => {
+    const d = new Date(axis.min); d.setHours(24, 0, 0, 0);
+    const ticks = [];
+    for (; d.getTime() <= axis.max; d.setDate(d.getDate() + 1)) ticks.push({ value: d.getTime() });
+    axis.ticks = ticks;
+  };
+  const box = document.querySelector("#wchartcard .chart");
+  box.hidden = false;
+  new Chart(document.getElementById("wchart"), {
+    type: "line",
+    data: { datasets: [
+      { label: "Temperature (°C)", data: pts("temperature"), borderColor: "#d9532b", backgroundColor: "#d9532b", yAxisID: "y" },
+      { label: "Wind speed (m/s)", data: pts("wind_speed"), borderColor: "#2a9d8f", backgroundColor: "#2a9d8f", yAxisID: "y" },
+      { label: "Cloud cover (%)", data: pts("cloud_cover"), borderColor: css("--muted"), backgroundColor: css("--muted"), borderDash: [4, 3], yAxisID: "y1" },
+    ] },
+    options: {
+      animation: false, maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
+      elements: { point: { radius: 0 }, line: { borderWidth: 2 } },
+      plugins: { legend: { labels: { color: css("--muted") } }, tooltip: { callbacks: { title: (items) => w.forecast[items[0].dataIndex].time } } },
+      scales: {
+        x: { type: "linear", afterBuildTicks: midnights, ticks: { color: css("--muted"), autoSkip: false, callback: label }, grid: { color: css("--line") } },
+        y: { position: "left", title: { display: true, text: "°C / m/s", color: css("--muted") }, ticks: { color: css("--muted") }, grid: { color: css("--line") } },
+        y1: { position: "right", min: 0, max: 100, title: { display: true, text: "Cloud %", color: css("--muted") }, ticks: { color: css("--muted") }, grid: { display: false } },
+      },
+    },
+  });
+  const f = (v, d = 1) => (v == null ? "–" : v.toFixed(d));
+  document.getElementById("wtable").innerHTML =
+    "<tr><th>Date</th><th>Temp min</th><th>Temp max</th><th>Wind mean</th><th>Wind max</th><th>Cloud mean</th><th>Forecast times</th></tr>" +
+    w.daily.map((d) => "<tr><td>" + esc(d.date) + "</td><td>" + f(d.temperature_min) + " °C</td><td>" + f(d.temperature_max) + " °C</td><td>" +
+      f(d.wind_speed_mean) + " m/s</td><td>" + f(d.wind_speed_max) + " m/s</td><td>" + f(d.cloud_cover_mean, 0) + " %</td><td>" + d.times + "</td></tr>").join("");
+  document.getElementById("wdays").hidden = false;
+}
+weather().catch((e) => { document.getElementById("wnote").textContent = "Could not load the weather forecast: " + e.message; });
 </script>
 </body>
 </html>`;

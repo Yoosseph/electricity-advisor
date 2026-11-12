@@ -5,6 +5,7 @@ Run from the project root:
     python models/baseline.py --test       # evaluate on the test period instead (use once, at the end)
     python models/baseline.py --forecast   # release a forecast for the hours after the last known price (/mcp)
 """
+import os
 import sys
 import time
 
@@ -13,7 +14,9 @@ from sklearn.metrics import mean_absolute_error, root_mean_squared_error, r2_sco
 
 from report import period, report, upload_forecast, window_metrics
 
-URL = "https://electricity-advisor.electricityadvisor.workers.dev/api/hourly"
+# The site the pipeline uploads to. SITE_URL (set in the workflows) wins, so moving the site only needs that secret changed.
+SITE_URL = os.environ.get("SITE_URL") or "https://electricity-advisor.electroadvisor.workers.dev"
+URL = SITE_URL.rstrip("/") + "/api/hourly"
 HEADERS = {"User-Agent": "electricity-advisor-course-project/0.1"}  # the API rejects Python's default
 
 # Time-based split in Swedish local time, both ends included
