@@ -14,3 +14,4 @@ crons = ["17 * * * *", "45 13 * * *"]
 [vars]
 GITHUB_REPO = "Yoosseph/electricity-advisor"
 NVIDIA_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"  # used by /chat
+# deployed by GitHub Actions (.github/workflows/deploy.yml)
