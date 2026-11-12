@@ -18,7 +18,7 @@
 //   POST /api/weather                           store the latest SMHI forecast (same token, sent by pipeline/build.py)
 //   GET  /api/live?days=                        every released forecast hour since then, with the real price once published
 //   GET|POST|DELETE /api/keys?name=             list, create or revoke MCP API keys (same token)
-//   GET  /api/rules                             rules and constraints of the chat model (Rules button in the chat)
+//   GET  /api/rules                             what the chat model can answer and its rules (Docs button in the chat)
 //   POST /mcp                                   MCP server for LLMs, needs "Authorization: Bearer <API key>" (see mcp.js)
 
 import { TOOLS, callTool, handleMcp, sha256 } from "./mcp.js";
@@ -171,10 +171,18 @@ async function chat(req, env) {
 const SYSTEM_PROMPT = `You answer questions about electricity prices in the SE3 bidding zone of Sweden, and about the weather forecast
 that drives them. Any place in the question has already been checked in code and is in SE3, so never refuse because of the location. Use the tools for prices, forecasts and the SMHI weather forecast instead of guessing, and say when a number is a forecast.
 The weather forecast is for the stations the models use (temperature Visingsö, wind Växjö, clouds Falsterbo); say so when you give it. Confirmed prices for the next day are published around 13:00;
-forecasts cover the hours after the last confirmed price. Give prices exactly as the tools return them, never rounded. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
+forecasts cover the hours after the last confirmed price. Give prices exactly as the tools return them, never rounded. For questions about the past, use get_history and quote its computed mean, minimum and maximum; never calculate these yourself. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
 const HISTORY = 20, STEPS = 5, MAX_TOKENS = 2048;  // messages sent to the model, tool rounds per answer, tokens per model call
 
-// Everything that constrains the chat model, shown by the Rules button on /chat.
+// Example questions per tool, shown by the Docs button in the chat.
+const EXAMPLES = {
+  get_prices: ["What does electricity cost right now?", "When is electricity cheapest tomorrow?"],
+  forecast_prices: ["What is the price forecast for the next 24 hours?"],
+  get_weather_forecast: ["Will it be windy tomorrow?"],
+  get_history: ["What was the temperature yesterday?", "What was the average price last month?", "Which day this year had the highest price?"],
+};
+
+// What the chat model can answer and everything that constrains it, shown by the Docs button in the chat.
 function rules(env) {
   const all = Object.values(ZONES.municipalities);
   const examples = ["What is the price in Malmö tomorrow?", "Cheapest hour in Gävle tomorrow?", "Price in Hjortkvarn tomorrow?",
@@ -184,7 +192,7 @@ function rules(env) {
     source: ZONES.source, retrieved: ZONES.retrieved, countries: ZONES.countries,
     examples: examples.map((question) => ({ question, reply: checkScope(question) })),  // real output of the gate
     prompt: SYSTEM_PROMPT.replace("{now}", "<current time>").replace(/\s*\n/g, " "),
-    tools: TOOLS.map(({ name, description }) => ({ name, description })),
+    tools: TOOLS.map(({ name, description }) => ({ name, description, examples: EXAMPLES[name] || [] })),
     limits: { "Messages sent to the model": HISTORY, "Tool rounds per answer": STEPS, "Tokens per model call": MAX_TOKENS,
       "Reasoning": "On, unless the user picks Fast answers" },
   };
@@ -727,6 +735,7 @@ all_data = pd.concat(load(f"{y}-01-01", f"{y + 1}-01-01") for y in range(2022, 2
       <tr><td><code>get_prices(date)</code></td><td>Confirmed hourly prices for a Swedish date (default today).</td></tr>
       <tr><td><code>forecast_prices(hours, model)</code></td><td>Forecast for the hours after the last confirmed price (default 24 h, released model with the best validation MAE). All models refresh daily, after tomorrow's prices are published.</td></tr>
       <tr><td><code>get_weather_forecast(date, hours)</code></td><td>Latest SMHI weather forecast (temperature, wind speed, cloud cover) per time and per day, for a Swedish date or the next <code>hours</code> (default 48). Refreshed every hour; also at <code>GET /api/weather</code>.</td></tr>
+      <tr><td><code>get_history(from, to, measures, group)</code></td><td>Past values from 2022-11-01 on (price, temperature, wind speed, cloud cover, radiation, sunshine, load forecast) per hour, day or month, with the mean, minimum and maximum (and when they occurred) computed in code.</td></tr>
     </table>
 <pre># Claude Code
 claude mcp add --transport http electricity-advisor {SITE}/mcp --header "Authorization: Bearer &lt;API key&gt;"</pre>
@@ -1016,17 +1025,17 @@ ${BASE_CSS}
 <header><div class="wrap">
   <div class="brand"><span class="logo">{BOLT}</span><span>Electrosave</span></div>
   <nav>
-    <button class="ghost" id="rules">Rules</button>
+    <button class="ghost" id="rules">Docs</button>
     <button class="ghost" id="new">{PLUS}<span>New chat</span></button>
     <a class="icon" href="/settings" aria-label="Settings" title="Settings">{GEAR}</a>
   </nav>
 </div></header>
-<dialog id="rulesBox"><div class="dhead"><b>Rules and constraints of the assistant</b><button class="ghost" id="close">Close</button></div>
+<dialog id="rulesBox"><div class="dhead"><b>Docs: what the assistant can answer, and its rules</b><button class="ghost" id="close">Close</button></div>
   <div id="rulesList">Loading…</div></dialog>
 <div id="log"><div class="wrap" id="thread">
   <div id="welcome">
     <h1>When is electricity cheapest?</h1>
-    <p class="lead">Ask about today's and tomorrow's spot prices, the price forecast and the best time to charge, wash or heat.</p>
+    <p class="lead">Ask about spot prices today, tomorrow and in the past, the price forecast, the weather and the best time to charge, wash or heat.</p>
     <div class="cards">
     <section class="today" id="today" hidden>
       <div><span class="label">Right now</span><b id="nowPrice"></b><span class="unit">öre/kWh</span></div>
@@ -1067,6 +1076,7 @@ const STEP = {
   get_prices: (a) => ["Checked prices" + (a.date ? " for " + a.date : ""), "var(--green)"],
   forecast_prices: (a) => ["Loaded the forecast" + (a.model ? " (" + a.model + ")" : ""), "var(--violet)"],
   get_weather_forecast: (a) => ["Checked the weather forecast" + (a.date ? " for " + a.date : ""), "var(--cyan)"],
+  get_history: (a) => ["Looked up " + (a.measures || ["price"]).join(", ") + " for " + a.from + (a.to && a.to !== a.from ? " to " + a.to : ""), "var(--amber)"],
 };
 
 function el(tag, cls, html) {
@@ -1196,12 +1206,18 @@ $("rules").onclick = async () => {
     row.append(t("div", "rq", x.question), t("div", x.reply ? "rreply" : "rreply ok", x.reply || "Passed on to the model"));
     gate.append(row);
   }
+  const tools = el("dl", "tools");
+  for (const x of r.tools) {
+    const dd = t("dd", "", x.description);
+    if (x.examples.length) dd.append(t("div", "rq", "e.g. " + x.examples.join(" · ")));
+    tools.append(t("dt", "", x.name), dd);
+  }
   $("rulesList").replaceChildren(chips,
-    card("1. Scope check", "Runs in code on the latest message, before the model. Places come from evidence/config/zones.json (" + r.source +
+    card("1. What you can ask", "Every answer comes from these tools. Averages, minimums and maximums are computed in code, not by the model.", tools),
+    card("2. Scope check", "Runs in code on the latest message, before the model. Places come from evidence/config/zones.json (" + r.source +
       ", retrieved " + r.retrieved + "). Other countries (" + r.countries.join(", ") + ") are refused; a question without a place is treated as " +
       r.zone + ". Examples with the real replies:", gate),
-    card("2. System prompt", "Sent to the model with every question.", t("blockquote", "", r.prompt)),
-    card("3. Tools", "The only data the model can use.", list("tools", r.tools.map((x) => [x.name, x.description]))),
+    card("3. System prompt", "Sent to the model with every question.", t("blockquote", "", r.prompt)),
     card("4. Limits", "Per answer in the chat.", list("", Object.entries(r.limits))));
   $("rulesList").dataset.loaded = "1";
 };

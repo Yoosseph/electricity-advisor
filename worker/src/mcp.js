@@ -5,6 +5,17 @@ const TZ = "Europe/Stockholm";
 const UNIT = "SEK/kWh, SE3 spot price excl. VAT and fees, times in Swedish time";
 const local = (t) => new Date(t).toLocaleString("sv-SE", { timeZone: TZ }).slice(0, 16);
 
+// Hourly measurements in D1 that get_history can read: column, unit, where the values come from.
+const MEASURES = {
+  price: ["SEK_per_kWh", "SEK/kWh", "SE3 spot price excl. VAT and fees (elprisetjustnu.se)"],
+  temperature: ["Temperature", "°C", "SMHI observation at Visingsö A"],
+  wind_speed: ["Wind Speed", "m/s", "SMHI observation at Växjö A"],
+  cloud_cover: ["Cloud Coverage", "%", "SMHI observation at Falsterbo A"],
+  radiation: ["Radiation", "W/m²", "SMHI observation at Växjö Sol, mean over the hour"],
+  sunshine: ["Sunshine", "seconds of sun per hour", "SMHI observation at Växjö Sol"],
+  demand: ["Demand_MW", "MW", "ENTSO-E day-ahead load forecast for SE3"],
+};
+
 export const TOOLS = [
   {
     name: "get_prices",
@@ -38,6 +49,25 @@ export const TOOLS = [
       properties: {
         date: { type: "string", description: "Swedish date YYYY-MM-DD. Default: the next `hours` hours from now." },
         hours: { type: "integer", minimum: 1, maximum: 264, description: "Hours ahead from now when no date is given. Default 48, at most 264 (11 days)." },
+      },
+    },
+  },
+  {
+    name: "get_history",
+    description: "Past hourly data from 2022-11-01 on, with the statistics already computed: SE3 spot price, temperature, wind speed, " +
+      "cloud cover, solar radiation, sunshine and the SE3 load forecast. Returns the mean, the minimum and maximum with the hour they " +
+      "occurred, and one row per hour, day or month. Use it for any question about the past, like the temperature yesterday, the average " +
+      "price last month or the coldest day this year, and quote its numbers instead of computing your own. Weather is measured at fixed " +
+      "SMHI stations, not at the user's location.",
+    inputSchema: {
+      type: "object",
+      required: ["from"],
+      properties: {
+        from: { type: "string", description: "First Swedish date, YYYY-MM-DD." },
+        to: { type: "string", description: "Last Swedish date, YYYY-MM-DD, included. Default: the same as from." },
+        measures: { type: "array", items: { type: "string", enum: Object.keys(MEASURES) }, description: 'Default: ["price"].' },
+        group: { type: "string", enum: ["hour", "day", "month"],
+          description: "One row per hour, day or month. Default: hour for up to 2 days, day for up to 62 days, otherwise month." },
       },
     },
   },
@@ -93,7 +123,7 @@ export async function handleMcp(req, env) {
   }
 }
 
-const TOOL_FUNCTIONS = { get_prices: getPrices, forecast_prices: forecastPrices, get_weather_forecast: getWeatherForecast };
+const TOOL_FUNCTIONS = { get_prices: getPrices, forecast_prices: forecastPrices, get_weather_forecast: getWeatherForecast, get_history: getHistory };
 
 export function callTool(env, name, args) {
   return TOOL_FUNCTIONS[name](env, args);
@@ -190,4 +220,39 @@ async function getWeatherForecast(env, { date, hours = 48 }) {
     times: "Swedish time", daily, forecast,
     ...(forecast.length ? {} : { note: "No forecast for this period. SMHI forecasts reach about 10 days ahead." }),
   };
+}
+
+// Past values with their statistics computed here, so the model never does the arithmetic itself.
+async function getHistory(env, { from, to = from, measures = ["price"], group }) {
+  if (![from, to].every((d) => /^\d{4}-\d\d-\d\d$/.test(d || ""))) throw new Error("from and to must be YYYY-MM-DD");
+  if (to < from) [from, to] = [to, from];
+  const unknown = measures.filter((m) => !(m in MEASURES));
+  if (unknown.length) throw new Error("Unknown measures: " + unknown.join(", ") + ". Use: " + Object.keys(MEASURES).join(", "));
+  const days = (Date.parse(to) - Date.parse(from)) / 864e5 + 1;
+  group ||= days <= 2 ? "hour" : days <= 62 ? "day" : "month";
+  const key = { hour: 16, day: 10, month: 7 }[group];
+  if (!key) throw new Error("group must be hour, day or month");
+  if (group === "hour" && days > 7) throw new Error("Use group day or month for more than 7 days.");
+  // Same wide UTC window as getPrices; the Swedish days are picked out below.
+  const { results } = await env.DB.prepare(
+    `SELECT "Time", ${measures.map((m) => `"${MEASURES[m][0]}"`).join(", ")} FROM hourly WHERE time_utc >= ?1 AND time_utc <= ?2 ORDER BY time_utc`
+  ).bind(new Date(Date.parse(from + "T00:00:00Z") - 3 * 36e5).toISOString().slice(0, 19) + "Z", to + "T23:00:00Z").all();
+  const rows = results.filter((r) => r.Time.slice(0, 10) >= from && r.Time.slice(0, 10) <= to);
+  const out = { from, to, group, times: "Swedish time" };
+  for (const m of measures) {
+    const [col, unit, source] = MEASURES[m];
+    const points = rows.filter((r) => r[col] != null).map((r) => ({ time: r.Time.replace("T", " ").slice(0, 16), value: r[col] }));
+    const groups = {};
+    for (const p of points) (groups[p.time.slice(0, key)] ||= []).push(p);
+    out[m] = { unit, source, ...stats(points),
+      rows: group === "hour" ? points : Object.entries(groups).map(([period, ps]) => ({ period, ...stats(ps) })) };
+  }
+  return out;
+}
+
+// Mean, and the minimum and maximum with the hour they occurred.
+function stats(points) {
+  if (!points.length) return { hours: 0, note: "No data for this period." };
+  const min = points.reduce((a, b) => (b.value < a.value ? b : a)), max = points.reduce((a, b) => (b.value > a.value ? b : a));
+  return { hours: points.length, mean: Math.round((points.reduce((sum, p) => sum + p.value, 0) / points.length) * 1e4) / 1e4, min, max };
 }

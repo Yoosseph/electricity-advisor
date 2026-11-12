@@ -46,7 +46,7 @@ GitHub's own schedule skips runs when GitHub is busy, so the Worker's cron (`wor
 
 ## MCP server and chat
 
-`POST /mcp` is an MCP server (Streamable HTTP) with two tools: `get_prices(date)` for confirmed prices and `forecast_prices(hours, model)` for forecasts. By default it uses the released model with the lowest validation MAE. The chat on `/` answers with the same tools using an NVIDIA Nemotron model (`NVIDIA_MODEL` in `worker/wrangler.toml`).
+`POST /mcp` is an MCP server (Streamable HTTP) with four tools: `get_prices(date)` for confirmed prices, `forecast_prices(hours, model)` for forecasts, `get_weather_forecast(date, hours)` for the SMHI forecast and `get_history(from, to, measures, group)` for past prices, weather and load with the mean, minimum and maximum computed in code. By default it uses the released model with the lowest validation MAE. The chat on `/` answers with the same tools using an NVIDIA Nemotron model (`NVIDIA_MODEL` in `worker/wrangler.toml`).
 
 API keys are created with the `INGEST_TOKEN` and shown once. `-X DELETE` revokes a key, and a plain GET lists them:
 
