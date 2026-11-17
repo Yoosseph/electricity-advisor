@@ -1,5 +1,6 @@
 // Minimal MCP server for LLM clients: Streamable HTTP, JSON responses, no sessions.
 // Connect to <site>/mcp with the header "Authorization: Bearer <API key>" (keys are made with POST /api/keys).
+import { MAX_WINDOW } from "./summaries.js";
 
 const TZ = "Europe/Stockholm";
 const UNIT = "SEK/kWh, SE3 spot price excl. VAT and fees, times in Swedish time";
@@ -14,6 +15,15 @@ const MEASURES = {
   radiation: ["Radiation", "W/m²", "SMHI observation at Växjö Sol, mean over the hour"],
   sunshine: ["Sunshine", "seconds of sun per hour", "SMHI observation at Växjö Sol"],
   demand: ["Demand_MW", "MW", "ENTSO-E day-ahead load forecast for SE3"],
+};
+
+// Shared by the four tools that serve the price summaries computed at release time (summaries.js).
+const SUMMARY_NOTE = "Uses the confirmed prices once they are released (tomorrow's around 13:00), otherwise the released forecast, and " +
+  "says which. The numbers were computed once when those prices or that forecast were released; quote them instead of computing your own.";
+const SUMMARY_PROPERTIES = {
+  date: { type: "string", description: "Swedish date YYYY-MM-DD. Default: today." },
+  model: { type: "string", description: "Only for forecasts: a model name as on /models, to use its forecast even when confirmed prices exist. " +
+    "Default: the confirmed prices, or else the released model with the lowest validation MAE." },
 };
 
 export const TOOLS = [
@@ -71,6 +81,43 @@ export const TOOLS = [
       },
     },
   },
+  {
+    name: "get_price_stats",
+    description: "Average, lowest and highest SE3 spot price of one Swedish calendar day, with the hours of the lowest and highest price. " +
+      "Use it for questions like the average price tomorrow or how expensive it gets today. " + SUMMARY_NOTE,
+    inputSchema: { type: "object", properties: SUMMARY_PROPERTIES },
+  },
+  {
+    name: "get_cheapest_window",
+    description: `The cheapest block of 1 to ${MAX_WINDOW} consecutive hours within one Swedish calendar day, with its start, end, average ` +
+      "price and how far below the day's average it is. Use it for questions like when to run the dishwasher for 2 hours or charge the " +
+      "car for 4 hours. The block does not cross midnight. " + SUMMARY_NOTE,
+    inputSchema: {
+      type: "object",
+      properties: { hours: { type: "integer", minimum: 1, maximum: MAX_WINDOW, description: "Length of the block in hours. Default 2." },
+        ...SUMMARY_PROPERTIES },
+    },
+  },
+  {
+    name: "get_cheapest_hours",
+    description: "The cheapest and the most expensive single hours of one Swedish calendar day (not necessarily consecutive), and " +
+      "optionally every hour below a price. Use it for questions like which hours to avoid tomorrow or when the price is under 0.50 SEK/kWh. " +
+      SUMMARY_NOTE,
+    inputSchema: {
+      type: "object",
+      properties: {
+        count: { type: "integer", minimum: 1, maximum: 12, description: "Hours in each list. Default 3." },
+        below: { type: "number", description: "Also list every hour with a price below this, in SEK/kWh." },
+        ...SUMMARY_PROPERTIES,
+      },
+    },
+  },
+  {
+    name: "compare_to_recent_days",
+    description: "How one Swedish day's average price compares with the confirmed prices of the 7 and 30 days before it: their average, " +
+      "the difference in SEK/kWh and in percent. Use it for questions like whether tomorrow is expensive or cheap. " + SUMMARY_NOTE,
+    inputSchema: { type: "object", properties: SUMMARY_PROPERTIES },
+  },
 ];
 
 // Where each forecast value is taken (the training stations, see pipeline/sources.py).
@@ -123,7 +170,8 @@ export async function handleMcp(req, env) {
   }
 }
 
-const TOOL_FUNCTIONS = { get_prices: getPrices, forecast_prices: forecastPrices, get_weather_forecast: getWeatherForecast, get_history: getHistory };
+const TOOL_FUNCTIONS = { get_prices: getPrices, forecast_prices: forecastPrices, get_weather_forecast: getWeatherForecast, get_history: getHistory,
+  get_price_stats: priceStats, get_cheapest_window: cheapestWindow, get_cheapest_hours: cheapestHours, compare_to_recent_days: compareToRecent };
 
 export function callTool(env, name, args) {
   return TOOL_FUNCTIONS[name](env, args);
@@ -154,12 +202,7 @@ async function forecastPrices(env, { hours = 24, model }) {
   ).bind(last).all();
   if (!released.length) throw new Error("No forecast has been released yet.");
 
-  // Latest validation MAE per model, from the runs on /models (newest first; test runs are ignored).
-  const mae = {};
-  for (const r of (await env.DB.prepare("SELECT run FROM model_runs ORDER BY created_at DESC, id DESC").all()).results) {
-    const run = JSON.parse(r.run);
-    if (run.evaluated_on === "val" && !(run.model in mae)) mae[run.model] = run.metrics?.MAE;
-  }
+  const mae = await validationMae(env);
   const pick = model
     ? released.find((r) => r.model === model)
     : released.reduce((a, b) => ((mae[b.model] ?? Infinity) < (mae[a.model] ?? Infinity) ? b : a));
@@ -173,6 +216,74 @@ async function forecastPrices(env, { hours = 24, model }) {
     created: local(pick.created_at), last_confirmed_hour: local(last), other_models: released.map((r) => r.model).filter((m) => m !== pick.model),
     forecast: results.map((r) => ({ time: local(r.time_utc), price: r.SEK_per_kWh })),
   };
+}
+
+// Latest validation MAE per model, from the runs on /models (newest first; test runs are ignored).
+async function validationMae(env) {
+  const mae = {};
+  for (const r of (await env.DB.prepare("SELECT run FROM model_runs ORDER BY created_at DESC, id DESC").all()).results) {
+    const run = JSON.parse(r.run);
+    if (run.evaluated_on === "val" && !(run.model in mae)) mae[run.model] = run.metrics?.MAE;
+  }
+  return mae;
+}
+
+// The summary stored for a Swedish day at release time (summaries.js): the confirmed prices once released, otherwise
+// the forecast of `model`, or of the released model with the lowest validation MAE. Returns [common fields, summary].
+async function storedSummary(env, { date, model }) {
+  const day = date || new Date().toLocaleDateString("sv-SE", { timeZone: TZ });
+  if (!/^\d{4}-\d\d-\d\d$/.test(day)) throw new Error("date must be YYYY-MM-DD");
+  let rows = [];
+  try {
+    ({ results: rows } = await env.DB.prepare("SELECT kind, model, summary, created_at FROM price_summaries WHERE date = ?1").bind(day).all());
+  } catch (e) {
+    if (!/no such table/.test(e.message)) throw e;
+  }
+  const forecasts = rows.filter((r) => r.kind === "forecast");
+  let row = model ? forecasts.find((r) => r.model === model) : rows.find((r) => r.kind === "confirmed");
+  if (model && !row)
+    throw new Error(`No released forecast of ${model} for ${day}.` + (forecasts.length ? " Released: " + forecasts.map((r) => r.model).join(", ") : ""));
+  if (!row && forecasts.length) {
+    const mae = await validationMae(env);
+    row = forecasts.reduce((a, b) => ((mae[b.model] ?? Infinity) < (mae[a.model] ?? Infinity) ? b : a));
+  }
+  if (!row) throw new Error(`No released prices or forecast for ${day}. Tomorrow's prices are published around 13:00, forecasts around 13:45.`);
+  const s = JSON.parse(row.summary);
+  return [{
+    kind: row.kind, date: day, unit: UNIT,
+    ...(row.kind === "forecast" ? { model: row.model, note: "Model estimate, not market prices." } : { source: "elprisetjustnu.se (Nord Pool day-ahead)" }),
+    computed: local(row.created_at), hours: s.hours, ...(s.complete ? {} : { incomplete: `Covers only ${s.hours} hours of this day.` }),
+  }, s];
+}
+
+async function priceStats(env, args) {
+  const [head, s] = await storedSummary(env, args);
+  return { ...head, mean: s.mean, min: s.min, max: s.max, range: s.range };
+}
+
+async function cheapestWindow(env, { hours = 2, ...args }) {
+  hours = Math.min(Math.max(parseInt(hours) || 2, 1), MAX_WINDOW);
+  const [head, s] = await storedSummary(env, args);
+  const window = s.cheapest_windows.find((w) => w.hours === hours);
+  if (!window) throw new Error(`There are no ${hours} consecutive hours with prices on ${head.date}.`);
+  return { ...head, day_mean: s.mean, window };
+}
+
+async function cheapestHours(env, { count = 3, below, ...args }) {
+  count = Math.min(Math.max(parseInt(count) || 3, 1), 12);
+  const [head, s] = await storedSummary(env, args);
+  const out = { ...head, day_mean: s.mean, cheapest: s.ranked.slice(0, count), most_expensive: s.ranked.slice(-count).reverse() };
+  if (below != null && below !== "") {
+    const price = Number(below);
+    if (!Number.isFinite(price)) throw new Error("below must be a number in SEK/kWh");
+    out.below = { price, hours: s.ranked.filter((p) => p.price < price).sort((a, b) => a.time.localeCompare(b.time)) };
+  }
+  return out;
+}
+
+async function compareToRecent(env, args) {
+  const [head, s] = await storedSummary(env, args);
+  return { ...head, mean: s.mean, ...s.compared_with };
 }
 
 async function getWeatherForecast(env, { date, hours = 48 }) {
