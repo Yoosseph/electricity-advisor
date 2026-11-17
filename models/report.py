@@ -59,11 +59,11 @@ def window_metrics(actual, pred, windows=(1, 2, 3, 4)):
 BASELINE = "Naive baseline"
 
 
-def upload_forecast(model, forecast):
+def upload_forecast(model, forecast, gate=True):
     """Release a forecast (SEK/kWh series indexed by UTC hour) to the site, where /mcp serves it.
 
     Gate: any model other than the baseline is only released if its latest validation MAE on
-    /models is at least as good as the baseline's.
+    /models is at least as good as the baseline's. gate=False skips it, for models that can't be scored.
     """
     env = os.environ
     rows = [{"time_utc": t.strftime("%Y-%m-%dT%H:%M:%SZ"), "SEK_per_kWh": round(float(v), 5)} for t, v in forecast.items()]
@@ -71,7 +71,7 @@ def upload_forecast(model, forecast):
     if not rows or not (env.get("SITE_URL") and env.get("INGEST_TOKEN")):
         return
     site = env["SITE_URL"].rstrip("/")
-    if model != BASELINE:
+    if gate and model != BASELINE:
         mae = {}
         for run in requests.get(site + "/api/results", timeout=30).json():  # newest first; the gate uses validation only
             if run.get("evaluated_on") == "val":

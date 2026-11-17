@@ -80,6 +80,13 @@ export const TOOLS = [
           description: "One row per hour, day or month. Default: hour for up to 2 days, day for up to 62 days, otherwise month." },
       },
     },
+  },  {
+    name: "get_news_sentiment",
+    description: "The latest news sentiment run (daily at 14:30 UTC): the last two days of Swedish headlines about " +
+      "electricity, each scored by an LLM from -1 (pushes SE3 prices down) to +1 (pushes them up), their average, and how much it " +
+      "shifted the forecast. The shifted forecast is the model \"News sentiment\" in forecast_prices. Use it for questions about the news " +
+      "or what could move prices. The scores are an LLM's reading of headlines, not a measured effect.",
+    inputSchema: { type: "object", properties: {} },
   },
   {
     name: "get_average_price",
@@ -182,7 +189,8 @@ export async function handleMcp(req, env) {
 }
 
 const TOOL_FUNCTIONS = { get_prices: getPrices, forecast_prices: forecastPrices, get_weather_forecast: getWeatherForecast, get_history: getHistory,
-  get_average_price: averagePrice, get_max_price: maxPrice, get_min_price: minPrice, get_cheapest_window: cheapestWindow, get_cheapest_hours: cheapestHours, compare_to_recent_days: compareToRecent };
+  get_average_price: averagePrice, get_max_price: maxPrice, get_min_price: minPrice, get_cheapest_window: cheapestWindow, get_cheapest_hours: cheapestHours, compare_to_recent_days: compareToRecent,
+  get_news_sentiment: newsSentiment };
 
 export function callTool(env, name, args) {
   return TOOL_FUNCTIONS[name](env, args);
@@ -305,6 +313,23 @@ async function cheapestHours(env, { count = 3, below, ...args }) {
 async function compareToRecent(env, args) {
   const [head, s] = await storedSummary(env, args);
   return { ...head, mean: s.mean, ...s.compared_with };
+}
+
+// The latest run of models/news_sentiment.py (POST /api/sentiment), without the prompt and the raw reply.
+async function newsSentiment(env) {
+  const { prompt, reply, ...run } = await latestSentiment(env);
+  return { ...run, note: "LLM scores of headlines, not a measured effect. The shifted forecast is the model \"News sentiment\"." };
+}
+
+export async function latestSentiment(env) {
+  let row = null;
+  try {
+    row = await env.DB.prepare("SELECT created_at, run FROM sentiment_runs ORDER BY id DESC LIMIT 1").first();
+  } catch (e) {
+    if (!/no such table/.test(e.message)) throw e;
+  }
+  if (!row) throw new Error("No news sentiment run yet. It runs daily at 14:30 UTC.");
+  return { created: local(row.created_at), ...JSON.parse(row.run) };
 }
 
 async function getWeatherForecast(env, { date, hours = 48 }) {
