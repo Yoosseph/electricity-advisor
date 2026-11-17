@@ -17,7 +17,7 @@ const MEASURES = {
   demand: ["Demand_MW", "MW", "ENTSO-E day-ahead load forecast for SE3"],
 };
 
-// Shared by the four tools that serve the price summaries computed at release time (summaries.js).
+// Shared by the six tools that serve the price summaries computed at release time (summaries.js).
 const SUMMARY_NOTE = "Uses the confirmed prices once they are released (tomorrow's around 13:00), otherwise the released forecast, and " +
   "says which. The numbers were computed once when those prices or that forecast were released; quote them instead of computing your own.";
 const SUMMARY_PROPERTIES = {
@@ -82,9 +82,20 @@ export const TOOLS = [
     },
   },
   {
-    name: "get_price_stats",
-    description: "Average, lowest and highest SE3 spot price of one Swedish calendar day, with the hours of the lowest and highest price. " +
-      "Use it for questions like the average price tomorrow or how expensive it gets today. " + SUMMARY_NOTE,
+    name: "get_average_price",
+    description: "The average SE3 spot price of one Swedish calendar day. Use it for questions like the average price tomorrow. " + SUMMARY_NOTE,
+    inputSchema: { type: "object", properties: SUMMARY_PROPERTIES },
+  },
+  {
+    name: "get_max_price",
+    description: "The highest SE3 spot price of one Swedish calendar day and the hour it occurs. Use it for questions like how expensive " +
+      "it gets today. " + SUMMARY_NOTE,
+    inputSchema: { type: "object", properties: SUMMARY_PROPERTIES },
+  },
+  {
+    name: "get_min_price",
+    description: "The lowest SE3 spot price of one Swedish calendar day and the hour it occurs. Use it for questions like how low the " +
+      "price goes tomorrow. " + SUMMARY_NOTE,
     inputSchema: { type: "object", properties: SUMMARY_PROPERTIES },
   },
   {
@@ -171,7 +182,7 @@ export async function handleMcp(req, env) {
 }
 
 const TOOL_FUNCTIONS = { get_prices: getPrices, forecast_prices: forecastPrices, get_weather_forecast: getWeatherForecast, get_history: getHistory,
-  get_price_stats: priceStats, get_cheapest_window: cheapestWindow, get_cheapest_hours: cheapestHours, compare_to_recent_days: compareToRecent };
+  get_average_price: averagePrice, get_max_price: maxPrice, get_min_price: minPrice, get_cheapest_window: cheapestWindow, get_cheapest_hours: cheapestHours, compare_to_recent_days: compareToRecent };
 
 export function callTool(env, name, args) {
   return TOOL_FUNCTIONS[name](env, args);
@@ -256,9 +267,19 @@ async function storedSummary(env, { date, model }) {
   }, s];
 }
 
-async function priceStats(env, args) {
+async function averagePrice(env, args) {
   const [head, s] = await storedSummary(env, args);
-  return { ...head, mean: s.mean, min: s.min, max: s.max, range: s.range };
+  return { ...head, mean: s.mean };
+}
+
+async function maxPrice(env, args) {
+  const [head, s] = await storedSummary(env, args);
+  return { ...head, max: s.max };
+}
+
+async function minPrice(env, args) {
+  const [head, s] = await storedSummary(env, args);
+  return { ...head, min: s.min };
 }
 
 async function cheapestWindow(env, { hours = 2, ...args }) {

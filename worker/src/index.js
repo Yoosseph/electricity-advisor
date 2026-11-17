@@ -175,7 +175,7 @@ async function chat(req, env) {
 const SYSTEM_PROMPT = `You answer questions about electricity prices in the SE3 bidding zone of Sweden, and about the weather forecast
 that drives them. Any place in the question has already been checked in code and is in SE3, so never refuse because of the location. Use the tools for prices, forecasts and the SMHI weather forecast instead of guessing, and say when a number is a forecast.
 The weather forecast is for the stations the models use (temperature Visingsö, wind Växjö, clouds Falsterbo); say so when you give it. Confirmed prices for the next day are published around 13:00;
-forecasts cover the hours after the last confirmed price, and nothing exists beyond what forecast_prices returns: for later times, such as next week, say you cannot answer and give no prices. Give prices exactly as the tools return them, never rounded. For questions about the past, use get_history and quote its computed mean, minimum and maximum; never calculate these yourself. For one day's average, lowest and highest price, cheapest block of hours, cheapest or most expensive hours, or how it compares with recent days, use get_price_stats, get_cheapest_window, get_cheapest_hours and compare_to_recent_days and quote their numbers. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
+forecasts cover the hours after the last confirmed price, and nothing exists beyond what forecast_prices returns: for later times, such as next week, say you cannot answer and give no prices. Give prices exactly as the tools return them, never rounded. For questions about the past, use get_history and quote its computed mean, minimum and maximum; never calculate these yourself. For one day's average, lowest and highest price, cheapest block of hours, cheapest or most expensive hours, or how it compares with recent days, use get_average_price, get_max_price, get_min_price, get_cheapest_window, get_cheapest_hours and compare_to_recent_days and quote their numbers. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
 const HISTORY = 20, STEPS = 5, MAX_TOKENS = 2048;  // messages sent to the model, tool rounds per answer, tokens per model call
 
 // Example questions per tool, shown by the Docs button in the chat.
@@ -184,7 +184,9 @@ const EXAMPLES = {
   forecast_prices: ["What is the price forecast for the next 24 hours?"],
   get_weather_forecast: ["Will it be windy tomorrow?"],
   get_history: ["What was the temperature yesterday?", "What was the average price last month?", "Which day this year had the highest price?"],
-  get_price_stats: ["What is the average price tomorrow?", "How expensive does it get today?"],
+  get_average_price: ["What is the average price tomorrow?"],
+  get_max_price: ["How expensive does it get today?"],
+  get_min_price: ["How low does the price go tomorrow?"],
   get_cheapest_window: ["When should I run the dishwasher tomorrow?", "Which 4 hours are cheapest to charge the car tonight?"],
   get_cheapest_hours: ["Which hours should I avoid tomorrow?", "When is the price under 0.50 SEK/kWh today?"],
   compare_to_recent_days: ["Is electricity expensive tomorrow?", "Is today cheaper than usual?"],
@@ -753,12 +755,14 @@ all_data = pd.concat(load(f"{y}-01-01", f"{y + 1}-01-01") for y in range(2022, 2
       <tr><td><code>forecast_prices(hours, model)</code></td><td>Forecast for the hours after the last confirmed price (default 24 h, released model with the best validation MAE). All models refresh daily, after tomorrow's prices are published.</td></tr>
       <tr><td><code>get_weather_forecast(date, hours)</code></td><td>Latest SMHI weather forecast (temperature, wind speed, cloud cover) per time and per day, for a Swedish date or the next <code>hours</code> (default 48). Refreshed every hour; also at <code>GET /api/weather</code>.</td></tr>
       <tr><td><code>get_history(from, to, measures, group)</code></td><td>Past values from 2022-11-01 on (price, temperature, wind speed, cloud cover, radiation, sunshine, load forecast) per hour, day or month, with the mean, minimum and maximum (and when they occurred) computed in code.</td></tr>
-      <tr><td><code>get_price_stats(date, model)</code></td><td>Average, lowest and highest price of a Swedish day, with the hours of the lowest and highest. Confirmed prices once released, otherwise the released forecast.</td></tr>
+      <tr><td><code>get_average_price(date, model)</code></td><td>Average price of a Swedish day. Confirmed prices once released, otherwise the released forecast (as for the tools below).</td></tr>
+      <tr><td><code>get_max_price(date, model)</code></td><td>Highest price of a day and the hour it occurs.</td></tr>
+      <tr><td><code>get_min_price(date, model)</code></td><td>Lowest price of a day and the hour it occurs.</td></tr>
       <tr><td><code>get_cheapest_window(date, hours, model)</code></td><td>The cheapest block of 1-8 consecutive hours in a day (default 2), its average price and how far below the day's average it is.</td></tr>
       <tr><td><code>get_cheapest_hours(date, count, below, model)</code></td><td>The cheapest and most expensive single hours of a day (default 3 each), and optionally every hour below a price.</td></tr>
       <tr><td><code>compare_to_recent_days(date, model)</code></td><td>A day's average price against the confirmed prices of the 7 and 30 days before it, in SEK/kWh and percent.</td></tr>
     </table>
-    <p style="margin: 8px 0">The last four are computed once when prices are released: confirmed prices when a day's prices are complete (tomorrow's around 13:00), forecasts when a model releases one (around 13:45).</p>
+    <p style="margin: 8px 0">The last six are computed once when prices are released: confirmed prices when a day's prices are complete (tomorrow's around 13:00), forecasts when a model releases one (around 13:45).</p>
 <pre># Claude Code
 claude mcp add --transport http electricity-advisor {SITE}/mcp --header "Authorization: Bearer &lt;API key&gt;"</pre>
   </div>

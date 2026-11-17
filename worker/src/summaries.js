@@ -1,5 +1,6 @@
 // Price summaries per Swedish day, computed once when prices are released and stored in D1 (price_summaries).
-// The MCP tools get_price_stats, get_cheapest_window, get_cheapest_hours and compare_to_recent_days serve them (mcp.js).
+// The MCP tools get_average_price, get_max_price, get_min_price, get_cheapest_window, get_cheapest_hours and
+// compare_to_recent_days serve them (mcp.js).
 //   Confirmed prices: POST /api/ingest summarizes every day in the upload whose hourly prices are complete
 //                     (tomorrow's appear with the ingest after ~13:00).
 //   Forecasts:        POST /api/forecasts summarizes every day the released forecast covers, per model.
