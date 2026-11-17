@@ -1,8 +1,8 @@
 // Price summaries per Swedish day, computed once when prices are released and stored in D1 (price_summaries).
 // The MCP tools get_average_price, get_max_price, get_min_price, get_cheapest_window, get_cheapest_hours and
 // compare_to_recent_days serve them (mcp.js).
-//   Confirmed prices: POST /api/ingest summarizes every day in the upload whose hourly prices are complete
-//                     (tomorrow's appear with the ingest after ~13:00).
+//   Confirmed prices: POST /api/ingest summarizes every day in the upload that has prices; a day with missing hours
+//                     is marked incomplete (tomorrow's appear with the ingest after ~13:00).
 //   Forecasts:        POST /api/forecasts summarizes every day the released forecast covers, per model.
 //   POST /api/summaries?from=&to= recomputes stored days, e.g. once for the history after deploying.
 // A summary is only rewritten when its numbers change, so created_at stays the time its release arrived.
@@ -76,12 +76,13 @@ async function confirmedByDay(env, from, to) {
   return days;
 }
 
-// Summarize the confirmed prices of these Swedish days; days without a complete set of prices are skipped.
+// Summarize the confirmed prices of these Swedish days. A day with missing hours is still summarized (marked
+// incomplete), so the tools answer from the real prices rather than a forecast.
 export async function summarizeConfirmed(env, days) {
   days = [...new Set(days)].sort();
   if (!days.length) return [];
   const confirmed = await confirmedByDay(env, addDays(days[0], -30), days.at(-1));
-  const done = days.filter((d) => confirmed[d]?.length === hoursInDay(d));
+  const done = days.filter((d) => confirmed[d]?.length > 0);
   await store(env, "confirmed", "", done.map((d) => [d, summarize(d, confirmed[d], confirmed)]));
   return done;
 }

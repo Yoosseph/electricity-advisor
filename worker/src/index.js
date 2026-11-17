@@ -311,7 +311,13 @@ async function addForecast(req, env) {
       `SELECT ?1, json_extract(value, '$.time_utc'), json_extract(value, '$.SEK_per_kWh'), ?2, ?3 FROM json_each(?4) WHERE true ` +
       `ON CONFLICT(model, time_utc) DO UPDATE SET "SEK_per_kWh" = excluded."SEK_per_kWh", version = excluded.version, created_at = excluded.created_at`
   ).bind(model, version || "", new Date().toISOString(), JSON.stringify(forecast)).run();
-  const summarized = await summarizeForecast(env, model, daysOf(forecast.map((r) => r.time_utc)));
+  // The forecast is saved; a failed summary must not fail the release (rebuild later with POST /api/summaries).
+  let summarized = [];
+  try {
+    summarized = await summarizeForecast(env, model, daysOf(forecast.map((r) => r.time_utc)));
+  } catch (e) {
+    console.error("summarizeForecast failed", e);
+  }
   return json({ released: model, hours: forecast.length, summarized });
 }
 
@@ -395,8 +401,14 @@ async function ingest(req, env) {
       COLS.map((c) => `${q(c)} = COALESCE(excluded.${q(c)}, ${q(c)})`).join(", ") +
       `, updated_at = excluded.updated_at`
   ).bind(JSON.stringify(rows), new Date().toISOString()).run();
-  // A day's confirmed prices are released when all its hours have a price; summarize those days now.
-  const summarized = await summarizeConfirmed(env, rows.filter((r) => r.SEK_per_kWh != null).map((r) => r.Time.slice(0, 10)));
+  // Summarize the days that got prices. The rows are saved; a failed summary must not fail the upload
+  // (that would stop the remaining batches of a backfill). Rebuild later with POST /api/summaries.
+  let summarized = [];
+  try {
+    summarized = await summarizeConfirmed(env, rows.filter((r) => r.SEK_per_kWh != null).map((r) => r.Time.slice(0, 10)));
+  } catch (e) {
+    console.error("summarizeConfirmed failed", e);
+  }
   return json({ upserted: rows.length, summarized });
 }
 
