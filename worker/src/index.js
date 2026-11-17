@@ -10,10 +10,12 @@
 //   GET  /api/hourly?from=&to=&format=csv|json&resolution=day
 //                                               rows with from <= time_utc < to (default: last 7 days onward)
 //   GET  /api/latest                            first hour stored, last hour with data and missing hours (7 days) per column
-//   POST /api/ingest                            upsert rows, needs "Authorization: Bearer <INGEST_TOKEN>"
+//   POST /api/ingest                            upsert rows, needs "Authorization: Bearer <INGEST_TOKEN>"; also stores the
+//                                               price summaries of the days whose prices are complete (summaries.js)
+//   POST /api/summaries?from=&to=               recompute the stored price summaries of these Swedish days (same token, at most 92 days)
 //   GET  /api/results, POST /api/results        model runs (POST needs the same token)
 //   GET  /api/forecasts                         the released forecasts for the hours after the last published price
-//   POST /api/forecasts                         release a model's forecast (same token)
+//   POST /api/forecasts                         release a model's forecast (same token), and store its price summaries
 //   GET  /api/weather?hours=|date=              latest SMHI weather forecast (same data as the get_weather_forecast MCP tool)
 //   POST /api/weather                           store the latest SMHI forecast (same token, sent by pipeline/build.py)
 //   GET  /api/live?days=                        every released forecast hour since then, with the real price once published
@@ -22,6 +24,7 @@
 //   POST /mcp                                   MCP server for LLMs, needs "Authorization: Bearer <API key>" (see mcp.js)
 
 import { TOOLS, callTool, handleMcp, sha256 } from "./mcp.js";
+import { daysOf, rebuildSummaries, summarizeConfirmed, summarizeForecast } from "./summaries.js";
 import ZONES from "../../evidence/config/zones.json";
 import SE_ZONES from "./se-zones.json";
 
@@ -96,6 +99,7 @@ export default {
       if (url.pathname === "/api/hourly") return hourly(url, env);
       if (url.pathname === "/api/latest") return latest(env);
       if (url.pathname === "/api/ingest" && req.method === "POST") return ingest(req, env);
+      if (url.pathname === "/api/summaries" && req.method === "POST") return summaries(url, req, env);
       return new Response("Not found", { status: 404 });
     } catch (e) {
       return json({ error: String(e) }, 500);
@@ -171,7 +175,7 @@ async function chat(req, env) {
 const SYSTEM_PROMPT = `You answer questions about electricity prices in the SE3 bidding zone of Sweden, and about the weather forecast
 that drives them. Any place in the question has already been checked in code and is in SE3, so never refuse because of the location. Use the tools for prices, forecasts and the SMHI weather forecast instead of guessing, and say when a number is a forecast.
 The weather forecast is for the stations the models use (temperature Visingsö, wind Växjö, clouds Falsterbo); say so when you give it. Confirmed prices for the next day are published around 13:00;
-forecasts cover the hours after the last confirmed price, and nothing exists beyond what forecast_prices returns: for later times, such as next week, say you cannot answer and give no prices. Give prices exactly as the tools return them, never rounded. For questions about the past, use get_history and quote its computed mean, minimum and maximum; never calculate these yourself. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
+forecasts cover the hours after the last confirmed price, and nothing exists beyond what forecast_prices returns: for later times, such as next week, say you cannot answer and give no prices. Give prices exactly as the tools return them, never rounded. For questions about the past, use get_history and quote its computed mean, minimum and maximum; never calculate these yourself. For one day's average, lowest and highest price, cheapest block of hours, cheapest or most expensive hours, or how it compares with recent days, use get_average_price, get_max_price, get_min_price, get_cheapest_window, get_cheapest_hours and compare_to_recent_days and quote their numbers. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
 const HISTORY = 20, STEPS = 5, MAX_TOKENS = 2048;  // messages sent to the model, tool rounds per answer, tokens per model call
 
 // Example questions per tool, shown by the Docs button in the chat.
@@ -180,6 +184,12 @@ const EXAMPLES = {
   forecast_prices: ["What is the price forecast for the next 24 hours?"],
   get_weather_forecast: ["Will it be windy tomorrow?"],
   get_history: ["What was the temperature yesterday?", "What was the average price last month?", "Which day this year had the highest price?"],
+  get_average_price: ["What is the average price tomorrow?"],
+  get_max_price: ["How expensive does it get today?"],
+  get_min_price: ["How low does the price go tomorrow?"],
+  get_cheapest_window: ["When should I run the dishwasher tomorrow?", "Which 4 hours are cheapest to charge the car tonight?"],
+  get_cheapest_hours: ["Which hours should I avoid tomorrow?", "When is the price under 0.50 SEK/kWh today?"],
+  compare_to_recent_days: ["Is electricity expensive tomorrow?", "Is today cheaper than usual?"],
 };
 
 // What the chat model can answer and everything that constrains it, shown by the Docs button in the chat.
@@ -301,7 +311,14 @@ async function addForecast(req, env) {
       `SELECT ?1, json_extract(value, '$.time_utc'), json_extract(value, '$.SEK_per_kWh'), ?2, ?3 FROM json_each(?4) WHERE true ` +
       `ON CONFLICT(model, time_utc) DO UPDATE SET "SEK_per_kWh" = excluded."SEK_per_kWh", version = excluded.version, created_at = excluded.created_at`
   ).bind(model, version || "", new Date().toISOString(), JSON.stringify(forecast)).run();
-  return json({ released: model, hours: forecast.length });
+  // The forecast is saved; a failed summary must not fail the release (rebuild later with POST /api/summaries).
+  let summarized = [];
+  try {
+    summarized = await summarizeForecast(env, model, daysOf(forecast.map((r) => r.time_utc)));
+  } catch (e) {
+    console.error("summarizeForecast failed", e);
+  }
+  return json({ released: model, hours: forecast.length, summarized });
 }
 
 // The latest SMHI weather forecast, from the same tool as /mcp. ?date=YYYY-MM-DD or ?hours=N (default 264, i.e. all of it).
@@ -384,7 +401,24 @@ async function ingest(req, env) {
       COLS.map((c) => `${q(c)} = COALESCE(excluded.${q(c)}, ${q(c)})`).join(", ") +
       `, updated_at = excluded.updated_at`
   ).bind(JSON.stringify(rows), new Date().toISOString()).run();
-  return json({ upserted: rows.length });
+  // Summarize the days that got prices. The rows are saved; a failed summary must not fail the upload
+  // (that would stop the remaining batches of a backfill). Rebuild later with POST /api/summaries.
+  let summarized = [];
+  try {
+    summarized = await summarizeConfirmed(env, rows.filter((r) => r.SEK_per_kWh != null).map((r) => r.Time.slice(0, 10)));
+  } catch (e) {
+    console.error("summarizeConfirmed failed", e);
+  }
+  return json({ upserted: rows.length, summarized });
+}
+
+// Recompute the stored price summaries of the Swedish days from..to, e.g. for the history after deploying.
+async function summaries(url, req, env) {
+  if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
+  const from = url.searchParams.get("from"), to = url.searchParams.get("to") || from;
+  if (![from, to].every((d) => /^\d{4}-\d\d-\d\d$/.test(d || "")) || to < from) return json({ error: "add ?from=YYYY-MM-DD&to=YYYY-MM-DD" }, 400);
+  if ((Date.parse(to) - Date.parse(from)) / 864e5 >= 92) return json({ error: "at most 92 days per request" }, 400);
+  return json(await rebuildSummaries(env, from, to));
 }
 
 // Shared by the dashboard and the /data page.
@@ -733,7 +767,14 @@ all_data = pd.concat(load(f"{y}-01-01", f"{y + 1}-01-01") for y in range(2022, 2
       <tr><td><code>forecast_prices(hours, model)</code></td><td>Forecast for the hours after the last confirmed price (default 24 h, released model with the best validation MAE). All models refresh daily, after tomorrow's prices are published.</td></tr>
       <tr><td><code>get_weather_forecast(date, hours)</code></td><td>Latest SMHI weather forecast (temperature, wind speed, cloud cover) per time and per day, for a Swedish date or the next <code>hours</code> (default 48). Refreshed every hour; also at <code>GET /api/weather</code>.</td></tr>
       <tr><td><code>get_history(from, to, measures, group)</code></td><td>Past values from 2022-11-01 on (price, temperature, wind speed, cloud cover, radiation, sunshine, load forecast) per hour, day or month, with the mean, minimum and maximum (and when they occurred) computed in code.</td></tr>
+      <tr><td><code>get_average_price(date, model)</code></td><td>Average price of a Swedish day. Confirmed prices once released, otherwise the released forecast (as for the tools below).</td></tr>
+      <tr><td><code>get_max_price(date, model)</code></td><td>Highest price of a day and the hour it occurs.</td></tr>
+      <tr><td><code>get_min_price(date, model)</code></td><td>Lowest price of a day and the hour it occurs.</td></tr>
+      <tr><td><code>get_cheapest_window(date, hours, model)</code></td><td>The cheapest block of 1-8 consecutive hours in a day (default 2), its average price and how far below the day's average it is.</td></tr>
+      <tr><td><code>get_cheapest_hours(date, count, below, model)</code></td><td>The cheapest and most expensive single hours of a day (default 3 each), and optionally every hour below a price.</td></tr>
+      <tr><td><code>compare_to_recent_days(date, model)</code></td><td>A day's average price against the confirmed prices of the 7 and 30 days before it, in SEK/kWh and percent.</td></tr>
     </table>
+    <p style="margin: 8px 0">The last six are computed once when prices are released: confirmed prices when a day's prices are complete (tomorrow's around 13:00), forecasts when a model releases one (around 13:45).</p>
 <pre># Claude Code
 claude mcp add --transport http electricity-advisor {SITE}/mcp --header "Authorization: Bearer &lt;API key&gt;"</pre>
   </div>

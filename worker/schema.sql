@@ -50,3 +50,18 @@ CREATE TABLE IF NOT EXISTS weather_forecast (
   reference_time   TEXT NOT NULL,
   updated_at       TEXT NOT NULL
 );
+
+-- Price summaries per Swedish day, computed once when prices are released (worker/src/summaries.js) and served by the
+-- get_average_price, get_max_price, get_min_price, get_cheapest_window, get_cheapest_hours and compare_to_recent_days
+-- MCP tools. kind is "confirmed"
+-- (model "") or "forecast" (one row per model). summary holds the JSON: hours, mean, min, max, every hour ranked by
+-- price, the cheapest windows of 1-8 hours and the comparison with the 7 and 30 days before. The worker also creates
+-- this table on first use, so an existing database needs no migration.
+CREATE TABLE IF NOT EXISTS price_summaries (
+  kind       TEXT NOT NULL,
+  model      TEXT NOT NULL,
+  date       TEXT NOT NULL,
+  summary    TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (kind, model, date)
+);

@@ -48,7 +48,11 @@ GitHub's own schedule skips runs when GitHub is busy, so the Worker's cron (`wor
 
 ## MCP server and chat
 
-`POST /mcp` is an MCP server (Streamable HTTP) with four tools: `get_prices(date)` for confirmed prices, `forecast_prices(hours, model)` for forecasts, `get_weather_forecast(date, hours)` for the SMHI forecast and `get_history(from, to, measures, group)` for past prices, weather and load with the mean, minimum and maximum computed in code. By default it uses the released model with the lowest validation MAE. The chat on `/` answers with the same tools using an NVIDIA Nemotron model (`NVIDIA_MODEL` in `worker/wrangler.toml`).
+`POST /mcp` is an MCP server (Streamable HTTP) with ten tools: `get_prices(date)` for confirmed prices, `forecast_prices(hours, model)` for forecasts, `get_weather_forecast(date, hours)` for the SMHI forecast and `get_history(from, to, measures, group)` for past prices, weather and load with the mean, minimum and maximum computed in code.
+
+Six more tools answer questions about one Swedish day from a summary computed once when its prices are released (`worker/src/summaries.js`): `get_average_price`, `get_max_price` and `get_min_price` (the latter two with the hour it occurs), `get_cheapest_window` (cheapest block of 1-8 consecutive hours), `get_cheapest_hours` (cheapest and most expensive hours, and hours below a price) and `compare_to_recent_days` (against the 7 and 30 days before). Confirmed prices are summarized by `/api/ingest` once all hours of a day have a price, forecasts by `/api/forecasts` when a model releases one. They use the confirmed prices when they exist and otherwise the forecast. To fill in the history after deploying, call `POST /api/summaries?from=YYYY-MM-DD&to=YYYY-MM-DD` (same token as ingest, at most 92 days per call).
+
+By default it uses the released model with the lowest validation MAE. The chat on `/` answers with the same tools using an NVIDIA Nemotron model (`NVIDIA_MODEL` in `worker/wrangler.toml`).
 
 API keys are created with the `INGEST_TOKEN` and shown once. `-X DELETE` revokes a key, and a plain GET lists them:
 
