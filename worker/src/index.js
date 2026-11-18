@@ -508,6 +508,9 @@ const BASE_CSS = `
   .range button { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
   .range button.on { border-color: var(--accent); color: var(--accent); }
   .range input { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 3px 6px; font: inherit; }
+  .back { display: inline-block; padding: 6px 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--card);
+    color: var(--text); font-weight: 600; font-size: 14px; text-decoration: none; }
+  .back:hover { border-color: var(--accent); color: var(--accent); }
 `;
 
 const PAGE = `<!doctype html>
@@ -552,9 +555,9 @@ ${BASE_CSS}
 </head>
 <body>
 <main>
-  <p><a href="/">← Back to chat</a></p>
+  <p><a class="back" href="/">← Back to chat</a></p>
   <div class="head"><h1>Settings · SE3 electricity data</h1>
-    <nav><a class="btn" href="/settings/data">CSV data</a> <a class="btn" href="/settings/docs">API docs</a> <a class="btn" href="/settings/models">Model results</a> <a class="btn" href="/settings/live">Live comparison</a> <a class="btn extra" href="/settings/forecasts">MCP Layer</a> <a class="btn" href="/settings/sentiment">News sentiment</a></nav></div>
+    <nav><a class="btn" href="/settings/data">CSV data</a> <a class="btn" href="/settings/docs">API docs</a> <a class="btn" href="/settings/models">Model results</a> <a class="btn" href="/settings/live">Live comparison</a> <a class="btn" href="/settings/sentiment">News sentiment</a> <a class="btn extra" href="/settings/forecasts">MCP Layer</a></nav></div>
   <p>Hourly spot price (elprisetjustnu.se), load forecast (ENTSO-E) and weather (SMHI). Updated every hour.
      API: <a href="/api/hourly?format=csv">/api/hourly</a> · <a href="/api/latest">/api/latest</a> · MCP for LLMs: <a href="/settings/docs#mcp">/mcp</a></p>
   <div class="info" tabindex="0">Current sources <b>?</b>
@@ -703,7 +706,7 @@ ${BASE_CSS}
 </head>
 <body>
 <main>
-  <p><a href="/settings">← Settings</a></p>
+  <p><a class="back" href="/settings">← Settings</a></p>
   <h1>Data as CSV</h1>
   <p>All columns, one row per hour. <code>time_utc</code> is UTC, <code>Time</code> is Swedish time. The newest rows are tomorrow's published prices and load.</p>
   <div class="card range">
@@ -795,7 +798,7 @@ ${BASE_CSS}
 </head>
 <body>
 <main>
-  <p><a href="/settings">← Settings</a></p>
+  <p><a class="back" href="/settings">← Settings</a></p>
   <h1>Using the API</h1>
   <p>Reading is public, no key needed. One row per hour, from 2022-11-01 until tomorrow.</p>
 
@@ -902,7 +905,7 @@ ${BASE_CSS}
 </head>
 <body>
 <main>
-  <p><a href="/settings">← Settings</a></p>
+  <p><a class="back" href="/settings">← Settings</a></p>
   <h1>Model results</h1>
   <p>Every run of a model workflow in GitHub Actions adds a row here. To rerun one, open the repo's Actions tab, pick the model's
      workflow and click Run workflow. Metrics are computed on the period in "Evaluated on". Lower MAE and RMSE and higher R² are better.</p>
@@ -1439,7 +1442,7 @@ ${BASE_CSS}
 </head>
 <body>
 <main>
-  <p><a href="/settings">← Settings</a></p>
+  <p><a class="back" href="/settings">← Settings</a></p>
   <h1>MCP Layer</h1>
   <div class="range tabs"><button data-tab="prices" class="on">Electricity prices</button><button data-tab="summary">Day summaries</button><button data-tab="weather">Weather</button></div>
   <section id="prices">
@@ -1664,7 +1667,7 @@ ${BASE_CSS}
 </head>
 <body>
 <main>
-  <p><a href="/settings">← Settings</a></p>
+  <p><a class="back" href="/settings">← Settings</a></p>
   <h1>Live comparison</h1>
   <p>Every released forecast next to the real price once it is published. For each past hour this is the last forecast made before its
      price was known, i.e. exactly what /mcp and the chat served. Upcoming hours show the forecasts until their prices arrive (around 13:00 the day before).</p>
@@ -1805,7 +1808,7 @@ ${BASE_CSS}
 </head>
 <body>
 <main>
-  <p><a href="/settings">← Settings</a></p>
+  <p><a class="back" href="/settings">← Settings</a></p>
   <h1>News sentiment</h1>
   <p>The latest run of models/news_sentiment.py: what was read, how it was scored, how it shifted the forecast and what the chat and /mcp get.
      It runs only when started, here or with the model-news workflow on GitHub. Run now needs the site's INGEST_TOKEN.</p>
