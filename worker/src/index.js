@@ -26,7 +26,7 @@
 //   GET  /api/rules                             what the chat model can answer and its rules (Docs button in the chat)
 //   POST /mcp                                   MCP server for LLMs, needs "Authorization: Bearer <API key>" (see mcp.js)
 
-import { TOOLS, callTool, handleMcp, latestSentiment, sha256 } from "./mcp.js";
+import { TOOLS, callTool, handleMcp, sha256 } from "./mcp.js";
 import { MAX_WINDOW, daysOf, rebuildSummaries, summarizeConfirmed, summarizeForecast } from "./summaries.js";
 import ZONES from "../../evidence/config/zones.json";
 import SE_ZONES from "./se-zones.json";
@@ -62,6 +62,7 @@ const SCHEDULE = {
   "17 * * * *": [["ingest.yml", {}]],  // new data every hour
   "45 13 * * *": [["baseline.yml", { task: "forecast" }], ["xgboost.yml", { task: "forecast" }],
                   ["chronos.yml", { task: "forecast" }]],  // daily, after tomorrow's prices
+  "30 14 * * *": [["news.yml", {}]],  // daily news sentiment, after the forecasts (/settings/sentiment only)
 };
 
 const COLS = ["SEK_per_kWh", "Temperature", "Wind Speed", "Cloud Coverage", "Demand_MW", "Radiation", "Sunshine"];
@@ -185,7 +186,7 @@ async function chat(req, env) {
 const SYSTEM_PROMPT = `You answer questions about electricity prices in the SE3 bidding zone of Sweden, and about the weather forecast
 that drives them. Any place in the question has already been checked in code and is in SE3, so never refuse because of the location. Use the tools for prices, forecasts and the SMHI weather forecast instead of guessing, and say when a number is a forecast.
 The weather forecast is for the stations the models use (temperature Visingsö, wind Växjö, clouds Falsterbo); say so when you give it. Confirmed prices for the next day are published around 13:00;
-forecasts cover the hours after the last confirmed price, and nothing exists beyond what forecast_prices returns: for later times, such as next week, say you cannot answer and give no prices. Give prices exactly as the tools return them, never rounded. For questions about the past, use get_history and quote its computed mean, minimum and maximum; never calculate these yourself. For one day's average, lowest and highest price, cheapest block of hours, cheapest or most expensive hours, or how it compares with recent days, use get_average_price, get_max_price, get_min_price, get_cheapest_window, get_cheapest_hours and compare_to_recent_days and quote their numbers. For questions about the news or what could move prices, use get_news_sentiment and say the scores are an LLM's reading of headlines. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
+forecasts cover the hours after the last confirmed price, and nothing exists beyond what forecast_prices returns: for later times, such as next week, say you cannot answer and give no prices. Give prices exactly as the tools return them, never rounded. For questions about the past, use get_history and quote its computed mean, minimum and maximum; never calculate these yourself. For one day's average, lowest and highest price, cheapest block of hours, cheapest or most expensive hours, or how it compares with recent days, use get_average_price, get_max_price, get_min_price, get_cheapest_window, get_cheapest_hours and compare_to_recent_days and quote their numbers. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
 const HISTORY = 20, STEPS = 5, MAX_TOKENS = 2048;  // messages sent to the model, tool rounds per answer, tokens per model call
 
 // Example questions per tool, shown by the Docs button in the chat.
@@ -200,7 +201,6 @@ const EXAMPLES = {
   get_cheapest_window: ["When should I run the dishwasher tomorrow?", "Which 4 hours are cheapest to charge the car tonight?"],
   get_cheapest_hours: ["Which hours should I avoid tomorrow?", "When is the price under 0.50 SEK/kWh today?"],
   compare_to_recent_days: ["Is electricity expensive tomorrow?", "Is today cheaper than usual?"],
-  get_news_sentiment: ["What does the news say about electricity prices?", "Is there news that could push prices up?"],
 };
 
 // What the chat model can answer and everything that constrains it, shown by the Docs button in the chat.
@@ -333,19 +333,20 @@ async function addForecast(req, env) {
 }
 
 // News sentiment (models/news_sentiment.py). Every daily run is stored whole in sentiment_runs (see schema.sql):
-// GET returns the latest one for /settings/sentiment, and the get_news_sentiment tool reads the same row.
+// GET returns the latest one for /settings/sentiment. Nothing of it reaches the chat or /mcp until it is calibrated.
 const SENTIMENT_TABLE = "CREATE TABLE IF NOT EXISTS sentiment_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, run TEXT NOT NULL)";
 
-// GET /api/sentiment: the latest run, with what the get_news_sentiment tool returns for it (mcp_result), or a note before the first run.
+// GET /api/sentiment: the latest run with its time in Swedish time, or a note before the first run.
 async function sentiment(env) {
-  let run;
+  let row = null;
   try {
-    run = await latestSentiment(env);
+    row = await env.DB.prepare("SELECT created_at, run FROM sentiment_runs ORDER BY id DESC LIMIT 1").first();
   } catch (e) {
-    return json({ headlines: [], note: e.message });
+    if (!/no such table/.test(e.message)) throw e;  // the table is created by the first upload
   }
-  const mcp_result = await callTool(env, "get_news_sentiment", {}).catch((e) => ({ error: e.message }));
-  return json({ ...run, mcp_result });
+  if (!row) return json({ headlines: [], note: "No news sentiment run yet. It runs daily at 14:30 UTC (workflow model-news)." });
+  const created = new Date(row.created_at).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" }).slice(0, 16);
+  return json({ created, ...JSON.parse(row.run) });
 }
 
 // POST /api/sentiment/run: start the model-news workflow (INGEST_TOKEN). The run is posted back to /api/sentiment when it ends.
@@ -1798,8 +1799,17 @@ ${BASE_CSS}
     background: color-mix(in srgb, var(--accent) 14%, transparent); }
   .row { display: grid; grid-template-columns: 1fr auto; gap: 12px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 14px; }
   .link { display: block; font-size: 12px; color: var(--muted); }
-  .pre { white-space: pre-wrap; font: 12px/1.5 ui-monospace, Consolas, monospace; margin: 0 0 10px; padding: 10px 12px;
-    border-left: 3px solid var(--accent); background: var(--bg); }
+  .pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, Consolas, monospace; margin: 0 0 10px;
+    padding: 10px 12px; border-left: 3px solid var(--accent); background: var(--bg); }
+  /* Clickable sections: each step, and the long parts inside a step, open on click */
+  details > summary { cursor: pointer; list-style: none; }
+  details > summary::-webkit-details-marker { display: none; }
+  details > summary::before { content: "▸"; display: inline-block; width: 1em; color: var(--muted); transition: transform .15s; }
+  details[open] > summary::before { transform: rotate(90deg); }
+  details.card > summary h2 { display: inline; margin: 0; }
+  details.card[open] > summary { margin-bottom: 8px; }
+  details.sub { margin: 8px 0; } details.sub > summary { font-size: 14px; font-weight: 600; }
+  details.sub[open] > summary { margin-bottom: 6px; }
   .score { font: 600 13px ui-monospace, Consolas, monospace; } .score.up { color: #d9532b; } .score.down { color: #2e9e5b; }
   .card.err { border-color: #d9532b; } .card.err h2 { color: #d9532b; }
   table { border-collapse: collapse; font: 12px ui-monospace, Consolas, monospace; }
@@ -1810,8 +1820,10 @@ ${BASE_CSS}
 <main>
   <p><a class="back" href="/settings">← Settings</a></p>
   <h1>News sentiment</h1>
-  <p>The latest run of models/news_sentiment.py: what was read, how it was scored, how it shifted the forecast and what the chat and /mcp get.
-     It runs only when started, here or with the model-news workflow on GitHub. Run now needs the site's INGEST_TOKEN.</p>
+  <p>The latest run of models/news_sentiment.py: what was read, how it was scored and how it would shift the forecast.
+     Nothing here reaches the chat or /mcp: the shifted forecast is not released until it is calibrated.
+     It runs daily at 14:30 UTC, after the day's forecasts, and when started here or with the model-news workflow on GitHub.
+     Run now needs the site's INGEST_TOKEN.</p>
   <div class="bar"><input type="password" id="token" placeholder="INGEST_TOKEN" autocomplete="off">
     <button id="run">Run now</button><span class="muted" id="status" style="margin: 0"></span></div>
   <div id="list">Loading…</div>
@@ -1819,7 +1831,7 @@ ${BASE_CSS}
 <script>
 const $ = (id) => document.getElementById(id);
 // Small helpers: an element with text, a link opening in a new tab (only web links, never javascript: from a feed),
-// a card with a title and a note, signed numbers.
+// a section that opens on click (a card for each step, a sub-section inside one), signed numbers.
 function el(tag, cls, text) {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
@@ -1829,18 +1841,28 @@ function el(tag, cls, text) {
 const newTabLink = (text, href) => /^https?:/.test(href || "")
   ? Object.assign(el("a", "link", text), { href, target: "_blank", rel: "noopener" }) : el("span", "link", text);
 function card(title, note, ...body) {
-  const c = el("div", "card");
-  c.append(el("h2", "", title), el("p", "muted", note), ...body);
+  const c = el("details", "card"), head = el("summary");
+  head.append(el("h2", "", title));
+  c.append(head, el("p", "muted", note), ...body);
   return c;
+}
+function sub(title, ...body) {
+  const d = el("details", "sub");
+  d.append(el("summary", "", title), ...body);
+  return d;
 }
 const signed = (v) => (typeof v !== "number" ? "–" : (v > 0 ? "+" : "") + v.toFixed(2));  // +0.25, or – if not scored
 const percent = (v) => (v > 0 ? "+" : "") + (v * 100).toFixed(1) + " %";                  // +2.5 %
 
 // The latest run (GET /api/sentiment) in four steps, with its error first if it failed. Returns the run.
+// Only redrawn when the run changes, so sections stay open while Run now waits for a new one.
+let shown;
 async function load() {
   const run = await (await fetch("/api/sentiment")).json();
+  if (run.created && run.created === shown) return run;
+  shown = run.created;
   if (!run.created) $("list").replaceChildren(el("p", "", run.note || "No run yet."));
-  else $("list").replaceChildren(...(run.error ? [failed(run)] : []), summary(run), fetched(run), scored(run), applied(run), served(run));
+  else $("list").replaceChildren(...(run.error ? [failed(run)] : []), summary(run), fetched(run), scored(run), applied(run));
   return run;
 }
 
@@ -1868,6 +1890,7 @@ function failed(run) {
   const c = card("Run failed", "The steps below show what was done before the error.", el("div", "pre", run.error),
     ...(run.run_url ? [newTabLink("Workflow run (full log)", run.run_url)] : []));
   c.classList.add("err");
+  c.open = true;
   return c;
 }
 
@@ -1887,7 +1910,7 @@ function fetched(run) {
     row.append(title);
     return row;
   });
-  return card("1. Fetched", "The last two days of Swedish headlines from the Google News RSS search: " + run.query, ...rows);
+  return card("1. Fetched (" + run.headlines.length + " headlines)", "The last two days of Swedish headlines from the Google News RSS search: " + run.query, ...rows);
 }
 
 // Step 2: the prompt sent to the LLM, its raw reply, and the score parsed for each headline (red up, green down).
@@ -1897,13 +1920,15 @@ function scored(run) {
     row.append(el("div", "", h.title), el("div", "score " + (h.score > 0 ? "up" : h.score < 0 ? "down" : ""), signed(h.score)));
     return row;
   });
-  return card("2. Scored and parsed", "One call to the LLM with this prompt. The first {...} in its reply is read as JSON: " +
+  const count = run.headlines.filter((h) => typeof h.score === "number").length;
+  return card("2. Scored and parsed (" + count + " of " + run.headlines.length + " scored)", "One call to the LLM with this prompt. The first {...} in its reply is read as JSON: " +
     "a score per headline number, from -1 (price down) to +1 (price up), 0 if unrelated. A headline the LLM skipped shows – " +
     "and is left out of the average.",
-    ...[run.prompt, run.reply].filter(Boolean).map((t) => el("div", "pre", t)), ...rows);
+    ...(run.prompt ? [sub("Prompt sent to the LLM", el("div", "pre", run.prompt))] : []),
+    ...(run.reply ? [sub("The LLM's reply", el("div", "pre", run.reply))] : []), sub("Score per headline", ...rows));
 }
 
-// Step 3: how the average score became the shift, and every released hour in Swedish time (SEK/kWh).
+// Step 3: how the average score became the shift, and every hour in Swedish time (SEK/kWh). Shown here only, not released.
 function applied(run) {
   const table = el("table"), head = el("tr");
   for (const h of ["Hour (SEK/kWh)", run.base_model, run.model]) head.append(el("th", "", h));
@@ -1914,17 +1939,10 @@ function applied(run) {
     for (const v of [hour, f.base.toFixed(5), f.shifted.toFixed(5)]) row.append(el("td", "", v));
     table.append(row);
   }
-  return card("3. Applied to the forecast", "Average score " + signed(run.score) + " × " + run.max_shift * 100 + " % = " +
+  return card("3. Applied to the forecast (" + percent(run.shift) + ", " + run.hours + " hours)", "Average score " + signed(run.score) + " × " + run.max_shift * 100 + " % = " +
     percent(run.shift) + ". Every hour of " + (run.base_model || "the served forecast") + " (the forecast the chat serves) becomes " +
-    "price + shift × |price| and is released as the model " + run.model + " (" + run.hours + " hours). It has no validation score, " +
-    "so the chat never serves it by default; Live comparison compares it with the real price.",
-    ...(run.run_url ? [newTabLink("Workflow run", run.run_url)] : []), ...(run.forecast?.length ? [table] : []));
-}
-
-// Step 4: exactly what the get_news_sentiment tool returns to the chat and /mcp right now.
-function served(run) {
-  return card("4. Sent to the chat and /mcp", "What get_news_sentiment returns. The shifted forecast is served by forecast_prices " +
-    "with the model " + run.model + ".", el("div", "pre", JSON.stringify(run.mcp_result, null, 2)));
+    "price + shift × |price| (" + run.hours + " hours). It is shown here only and not released, so the chat and /mcp never see it.",
+    ...(run.run_url ? [newTabLink("Workflow run", run.run_url)] : []), ...(run.forecast?.length ? [sub("Every hour", table)] : []));
 }
 
 load();

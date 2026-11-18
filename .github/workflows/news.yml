@@ -1,7 +1,7 @@
 name: model-news
 
-# Shifts the served forecast up or down by the tone of recent energy news and releases it (models/news_sentiment.py).
-# Started manually: here (Run workflow) or with "Run now" on /settings/sentiment (POST /api/sentiment/run).
+# How the tone of recent energy news would shift the served forecast (models/news_sentiment.py); shown on /settings/sentiment only.
+# The Cloudflare Worker's cron starts it daily at 14:30 UTC, after the forecasts. Also here (Run workflow) or "Run now" on /settings/sentiment.
 # Needs the repository secret NVIDIA_API_KEY (same key as the chat).
 on:
   workflow_dispatch:

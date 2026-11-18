@@ -1,18 +1,16 @@
-"""News sentiment, a proof of concept: shifts the served forecast up or down by the tone of recent energy news.
+"""News sentiment, a proof of concept: how the tone of recent energy news would shift the served forecast.
 
-Each run does five steps:
+Nothing of it reaches the chat or /mcp: the shifted forecast is not released until it is calibrated.
+
+Each run does four steps:
     1. Fetch    the last two days of Swedish headlines about electricity from the Google News RSS search.
     2. Score    every headline with an LLM (NVIDIA Nemotron, as in the chat) from -1 (pushes SE3 prices down)
                 to +1 (pushes them up), 0 if unrelated.
     3. Shift    every hour of the forecast /mcp serves by `average score × MAX_SHIFT` of its price.
-    4. Release  the shifted forecast as its own model, "News sentiment", so /settings/live compares it with the real price.
-                There is no historical news, so it has no validation score: the release gate is skipped and /mcp never
-                picks it by default.
-    5. Post     the whole run (headlines, prompt, the LLM's raw reply, scores, shift, hourly forecast, any error) to
-                /api/sentiment, even if a step failed. /settings/sentiment shows the latest run,
-                and the chat's get_news_sentiment tool answers from it.
+    4. Post     the whole run (headlines, prompt, the LLM's raw reply, scores, shift, hourly forecast, any error) to
+                /api/sentiment, even if a step failed. /settings/sentiment shows the latest run.
 
-Started manually: the workflow model-news on GitHub, or "Run now" on /settings/sentiment.
+Started daily at 14:30 UTC by the Worker (workflow model-news), after the day's forecasts, or with "Run now" on /settings/sentiment.
 
 Run from the project root (needs NVIDIA_API_KEY; without SITE_URL and INGEST_TOKEN nothing is uploaded):
     python models/news_sentiment.py
@@ -26,9 +24,8 @@ import pandas as pd
 import requests
 
 from baseline import HEADERS, SITE_URL
-from report import upload_forecast
 
-MODEL = "News sentiment"  # name of the released forecast on the site
+MODEL = "News sentiment"  # name of the shifted forecast on /settings/sentiment
 MAX_SHIFT = 0.10          # an average score of +1 raises every hour by 10 %, -1 lowers it by 10 %
 MAX_HEADLINES = 30        # newest items sent to the LLM
 
@@ -102,7 +99,7 @@ def shift_forecast(forecast, score):
 
 
 def post_run(run):
-    """Step 5: store the run on the site (/api/sentiment), for /settings/sentiment and the get_news_sentiment tool."""
+    """Step 4: store the run on the site (/api/sentiment), for /settings/sentiment."""
     token = os.environ.get("INGEST_TOKEN")
     if not (os.environ.get("SITE_URL") and token):
         return
@@ -123,7 +120,7 @@ def main():
     run = {"query": QUERY, "headlines": [], "prompt": "", "reply": "", "score": 0.0, "max_shift": MAX_SHIFT, "shift": 0.0,
            "base_model": None, "model": MODEL, "hours": 0, "forecast": [], "run_url": workflow_run_url()}
     try:
-        # 1-2. Fetch the headlines and score them; no headlines means a score of 0 (the forecast is released unchanged).
+        # 1-2. Fetch the headlines and score them; no headlines means a score of 0 (no shift).
         run["headlines"] = headlines = fetch_headlines()
         if headlines:
             run["prompt"], run["reply"] = ask_llm([h["title"] for h in headlines])  # stored before parsing, for debugging
@@ -135,19 +132,18 @@ def main():
             run["score"] = round(sum(scored) / len(scored), 4)
         run["shift"] = round(run["score"] * MAX_SHIFT, 4)
 
-        # 3-4. Shift the served forecast and release it, without the gate (it can't be scored on past data).
+        # 3. Shift the served forecast. It is only stored with the run, not released, until it is calibrated.
         run["base_model"], forecast = served_forecast()
         shifted = shift_forecast(forecast, run["score"])
         run["hours"] = len(forecast)
         run["forecast"] = [{"time_utc": t.strftime("%Y-%m-%dT%H:%M:%SZ"), "base": round(float(forecast[t]), 5),
                             "shifted": round(float(shifted[t]), 5)} for t in forecast.index]
         print(f"{len(headlines)} headlines, average score {run['score']:+.2f}: {run['base_model']} forecast shifted by {run['shift']:+.1%}")
-        upload_forecast(MODEL, shifted, gate=False)
     except Exception as e:
         run["error"] = f"{type(e).__name__}: {e}"
         raise
     finally:
-        # 5. Store the run, successful or not.
+        # 4. Store the run, successful or not.
         post_run(run)
 
 

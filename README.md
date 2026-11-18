@@ -34,7 +34,7 @@ elprisetjustnu.se, ENTSO-E, SMHI
 | `model-baseline` | `models/baseline.py` | Price at the same hour 24 h earlier |
 | `model-xgboost` | `models/xgboost_hourly_price.py` | `XGBoost`: weather, demand, calendar and lagged prices (evaluation only, since same-hour weather is not known in advance). `XGBoost forecaster`: calendar and lagged prices only, retrained on all data for each forecast |
 | `model-chronos` | `models/chronos2.py` | Chronos-2 (amazon/chronos-2), pretrained, zero-shot on the price history |
-| `model-news` | `models/news_sentiment.py` | Proof of concept: an LLM scores the last two days of Swedish energy headlines (Google News) from -1 to +1, and the served forecast is shifted by up to 10 % in that direction. Each run is posted to `/api/sentiment` and shown on `/settings/sentiment` (headlines, prompt, the LLM's reply, scores, the shift, the hourly forecast, what `get_news_sentiment` returns and any error; **Run now** starts it). Not scored (no historical news), so released without the gate and never served by default; compared on `/settings/live` |
+| `model-news` | `models/news_sentiment.py` | Proof of concept: an LLM scores the last two days of Swedish energy headlines (Google News) from -1 to +1, and it computes how the served forecast would shift (up to 10 % in that direction). Each run is posted to `/api/sentiment` and shown on `/settings/sentiment` (headlines, prompt, the LLM's reply, scores, the shift, the hourly forecast and any error; **Run now** starts it). Nothing reaches the chat or `/mcp`: the shifted forecast is not released until it is calibrated |
 
 Every model uses the same train/validation/test split (defined in `models/baseline.py`). Running a workflow with task `evaluate` scores the model on validation (or on `test`, once, at the end) and posts its parameters, split, runtime and MAE/RMSE/R² to `/settings/models`.
 
@@ -46,15 +46,13 @@ GitHub's own schedule skips runs when GitHub is busy, so the Worker's cron (`wor
 
 - `ingest` every hour at :17
 - baseline, XGBoost and Chronos-2 forecasts daily at 13:45, after tomorrow's prices are published
-- news sentiment only when started manually (`model-news` on GitHub, or **Run now** on `/settings/sentiment`)
+- news sentiment daily at 14:30, after the forecasts (also **Run now** on `/settings/sentiment`); shown on that page only
 
 ## MCP server and chat
 
-`POST /mcp` is an MCP server (Streamable HTTP) with eleven tools: `get_prices(date)` for confirmed prices, `forecast_prices(hours, model)` for forecasts, `get_weather_forecast(date, hours)` for the SMHI forecast and `get_history(from, to, measures, group)` for past prices, weather and load with the mean, minimum and maximum computed in code.
+`POST /mcp` is an MCP server (Streamable HTTP) with ten tools: `get_prices(date)` for confirmed prices, `forecast_prices(hours, model)` for forecasts, `get_weather_forecast(date, hours)` for the SMHI forecast and `get_history(from, to, measures, group)` for past prices, weather and load with the mean, minimum and maximum computed in code.
 
 Six more tools answer questions about one Swedish day from a summary computed once when its prices are released (`worker/src/summaries.js`): `get_average_price`, `get_max_price` and `get_min_price` (the latter two with the hour it occurs), `get_cheapest_window` (cheapest block of 1-8 consecutive hours), `get_cheapest_hours` (cheapest and most expensive hours, and hours below a price) and `compare_to_recent_days` (against the 7 and 30 days before). Confirmed prices are summarized by `/api/ingest` once all hours of a day have a price, forecasts by `/api/forecasts` when a model releases one. They use the confirmed prices when they exist and otherwise the forecast. To fill in the history after deploying, call `POST /api/summaries?from=YYYY-MM-DD&to=YYYY-MM-DD` (same token as ingest, at most 92 days per call).
-
-`get_news_sentiment()` returns the latest news sentiment run (see `model-news`).
 
 By default it uses the released model with the lowest validation MAE. The chat on `/` answers with the same tools using an NVIDIA Nemotron model (`NVIDIA_MODEL` in `worker/wrangler.toml`).
 
