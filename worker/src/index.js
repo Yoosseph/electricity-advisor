@@ -12,6 +12,7 @@
 //   GET  /api/latest                            first hour stored, last hour with data and missing hours (7 days) per column
 //   POST /api/ingest                            upsert rows, needs "Authorization: Bearer <INGEST_TOKEN>"; also stores the
 //                                               price summaries of the days whose prices are complete (summaries.js)
+//   GET  /api/summaries?date=&model=            one day's price summaries, from the six summary MCP tools (MCP Layer page)
 //   POST /api/summaries?from=&to=               recompute the stored price summaries of these Swedish days (same token, at most 92 days)
 //   GET  /api/results, POST /api/results        model runs (POST needs the same token)
 //   GET  /api/forecasts                         the released forecasts for the hours after the last published price
@@ -25,7 +26,7 @@
 //   POST /mcp                                   MCP server for LLMs, needs "Authorization: Bearer <API key>" (see mcp.js)
 
 import { TOOLS, callTool, handleMcp, latestSentiment, sha256 } from "./mcp.js";
-import { daysOf, rebuildSummaries, summarizeConfirmed, summarizeForecast } from "./summaries.js";
+import { MAX_WINDOW, daysOf, rebuildSummaries, summarizeConfirmed, summarizeForecast } from "./summaries.js";
 import ZONES from "../../evidence/config/zones.json";
 import SE_ZONES from "./se-zones.json";
 
@@ -102,7 +103,7 @@ export default {
       if (url.pathname === "/api/hourly") return hourly(url, env);
       if (url.pathname === "/api/latest") return latest(env);
       if (url.pathname === "/api/ingest" && req.method === "POST") return ingest(req, env);
-      if (url.pathname === "/api/summaries" && req.method === "POST") return summaries(url, req, env);
+      if (url.pathname === "/api/summaries") return req.method === "POST" ? summaries(url, req, env) : daySummary(url, env);
       return new Response("Not found", { status: 404 });
     } catch (e) {
       return json({ error: String(e) }, 500);
@@ -439,6 +440,32 @@ async function ingest(req, env) {
     console.error("summarizeConfirmed failed", e);
   }
   return json({ upserted: rows.length, summarized });
+}
+
+// One Swedish day's price summaries, from the same tools as /mcp, so the page shows exactly what an LLM gets.
+// ?date=YYYY-MM-DD (default today) and ?model= (a forecast; default: confirmed prices, else the best released forecast).
+// sources: what is stored for that day, i.e. the confirmed prices and/or each model's forecast.
+async function daySummary(url, env) {
+  const date = url.searchParams.get("date") || new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Stockholm" });
+  if (!/^\d{4}-\d\d-\d\d$/.test(date)) return json({ error: "date must be YYYY-MM-DD" }, 400);
+  const args = { date, model: url.searchParams.get("model") || undefined };
+  let sources = [];
+  try {
+    ({ results: sources } = await env.DB.prepare("SELECT kind, model, created_at FROM price_summaries WHERE date = ?1 ORDER BY kind, model").bind(date).all());
+  } catch (e) {
+    if (!/no such table/.test(e.message)) throw e;
+  }
+  try {
+    const calls = [["get_average_price", args], ["get_max_price", args], ["get_min_price", args],
+      ["get_cheapest_hours", { ...args, count: 3 }], ["compare_to_recent_days", args],
+      ...Array.from({ length: MAX_WINDOW }, (_, i) => ["get_cheapest_window", { ...args, hours: i + 1 }])];
+    // A day with only a few hours has no long windows: those calls fail on their own and are left out.
+    const results = await Promise.all(calls.map(([name, a]) =>
+      callTool(env, name, a).then((result) => ({ tool: name, args: a, result }), (e) => (name === "get_cheapest_window" ? null : Promise.reject(e)))));
+    return json({ date, sources, calls: results.filter(Boolean) });
+  } catch (e) {
+    return json({ date, sources, calls: [], note: e.message });
+  }
 }
 
 // Recompute the stored price summaries of the Swedish days from..to, e.g. for the history after deploying.
@@ -1465,6 +1492,18 @@ ${BASE_CSS}
   #hours th { position: sticky; top: 0; background: var(--card); }
   .tabs { display: flex; gap: 6px; margin-bottom: 16px; }
   .tabs button { padding: 6px 14px; font: inherit; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+  .bar select { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 3px 6px; font: inherit; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .tiles .card { margin: 0; }
+  .tile-label { color: var(--muted); font-size: 13px; }
+  .tile-value { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .tile-sub { color: var(--muted); font-size: 13px; }
+  .tool { font-family: ui-monospace, monospace; font-size: 12px; color: var(--muted); font-weight: 400; }
+  .up { color: #d9532b; } .down { color: #2e9e5b; }
+  .split { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 0 16px; }
+  pre { margin: 6px 0 12px; font-size: 12px; overflow-x: auto; white-space: pre; }
+  details summary { cursor: pointer; }
 </style>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 </head>
@@ -1472,13 +1511,33 @@ ${BASE_CSS}
 <main>
   <p><a href="/settings">← Settings</a></p>
   <h1>MCP Layer</h1>
-  <div class="range tabs"><button data-tab="prices" class="on">Electricity prices</button><button data-tab="weather">Weather</button></div>
+  <div class="range tabs"><button data-tab="prices" class="on">Electricity prices</button><button data-tab="summary">Day summaries</button><button data-tab="weather">Weather</button></div>
   <section id="prices">
   <p>What <a href="/settings/docs#mcp">/mcp</a> and the chat serve right now: each released model's forecast for the hours after the last published price.
      The model with the lowest validation MAE is served by default. Prices in SEK/kWh, excl. VAT and fees, Swedish time.</p>
   <div class="card overflow"><h2 id="title">Released forecasts</h2><table id="models"><tr><td>Loading…</td></tr></table></div>
   <div class="card" id="chartcard" hidden><h2>Last published day and the forecasts after it</h2><div class="chart"><canvas id="chart"></canvas></div></div>
   <div class="card overflow" id="hours" hidden><table id="table"></table></div>
+  </section>
+
+  <section id="summary" hidden>
+  <p>The results of the six summary tools of <a href="/settings/docs#mcp">/mcp</a> for one Swedish day, exactly as an LLM and the chat get them:
+     get_average_price, get_max_price, get_min_price, get_cheapest_window, get_cheapest_hours and compare_to_recent_days. They use the confirmed
+     prices once released (tomorrow's around 13:00), otherwise the released forecast with the lowest validation MAE, or the model you pick.</p>
+  <div class="bar range"><button data-day="-1">Yesterday</button><button data-day="0">Today</button><button data-day="1">Tomorrow</button>
+    <input type="date" id="sdate"> <select id="smodel"><option value="">Default (as /mcp serves it)</option></select></div>
+  <div class="card"><h2 id="stitle">Loading…</h2><p class="muted" id="snote" style="margin: 0"></p></div>
+  <div id="sbody" hidden>
+    <div class="tiles" id="stiles"></div>
+    <div class="split">
+      <div class="card overflow"><h2>Cheapest consecutive hours <span class="tool">get_cheapest_window</span></h2><table id="swindows"></table></div>
+      <div>
+        <div class="card overflow"><h2>Cheapest hours <span class="tool">get_cheapest_hours</span></h2><table id="scheap"></table></div>
+        <div class="card overflow"><h2>Most expensive hours <span class="tool">get_cheapest_hours</span></h2><table id="sdear"></table></div>
+      </div>
+    </div>
+    <div class="card"><details><summary>Raw tool results (JSON)</summary><div id="sraw"></div></details></div>
+  </div>
   </section>
 
   <section id="weather" hidden>
@@ -1495,14 +1554,14 @@ const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 const COLORS = [css("--accent"), "#d9532b", "#2a9d8f", "#e0a400", "#7a5cc7"];
 
-// Tabs: electricity prices or weather; #weather in the address opens the weather tab.
+// Tabs: electricity prices, day summaries or weather; #summary or #weather in the address opens that tab.
+const TABS = ["prices", "summary", "weather"];
 function show(tab) {
   document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
-  document.getElementById("prices").hidden = tab !== "prices";
-  document.getElementById("weather").hidden = tab !== "weather";
+  for (const t of TABS) document.getElementById(t).hidden = t !== tab;
 }
 document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => { show(b.dataset.tab); history.replaceState(null, "", "#" + b.dataset.tab); });
-if (location.hash === "#weather") show("weather");
+if (TABS.includes(location.hash.slice(1))) show(location.hash.slice(1));
 
 async function main() {
   const { forecasts, last_confirmed_hour, note } = await (await fetch("/api/forecasts")).json();
@@ -1548,6 +1607,58 @@ async function main() {
   document.getElementById("chartcard").hidden = false;
 }
 main().catch((e) => { document.getElementById("models").innerHTML = "<tr><td>Could not load the forecasts: " + esc(e.message) + "</td></tr>"; });
+
+// Day summaries: one Swedish day, from the summary MCP tools (GET /api/summaries).
+const TODAY = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Stockholm" });
+const shift = (day, n) => new Date(Date.parse(day + "T12:00:00Z") + n * 864e5).toISOString().slice(0, 10);
+const sek = (v) => (v == null ? "–" : v.toFixed(4));
+const $ = (id) => document.getElementById(id);
+const tile = (label, value, sub, tool, cls = "") => '<div class="card"><div class="tile-label">' + esc(label) + '</div><div class="tile-value ' + cls + '">' +
+  value + '</div><div class="tile-sub">' + sub + '</div><div class="tool">' + esc(tool) + "</div></div>";
+const compare = (c, label) => !c.days
+  ? tile("vs " + label, "–", esc(c.note || "No confirmed prices."), "compare_to_recent_days")
+  : tile("vs " + label, (c.difference > 0 ? "+" : "") + c.difference.toFixed(4), (c.percent == null ? "" : (c.percent > 0 ? "+" : "") + c.percent + " % · ") +
+      "average " + sek(c.mean) + " over " + c.days + " days", "compare_to_recent_days", c.difference > 0 ? "up" : "down");
+
+async function summary(date, model) {
+  $("sdate").value = date;
+  document.querySelectorAll("[data-day]").forEach((b) => b.classList.toggle("on", shift(TODAY, +b.dataset.day) === date));
+  $("stitle").textContent = "Loading…"; $("snote").textContent = ""; $("sbody").hidden = true;
+  const d = await (await fetch("/api/summaries?date=" + date + (model ? "&model=" + encodeURIComponent(model) : ""))).json();
+  if (d.error) throw new Error(d.error);
+  // Source picker: the forecasts stored for this day (the default needs no option of its own).
+  const models = d.sources.filter((s) => s.kind === "forecast").map((s) => s.model);
+  $("smodel").innerHTML = '<option value="">Default (as /mcp serves it)</option>' +
+    models.map((m) => '<option value="' + esc(m) + '"' + (m === model ? " selected" : "") + ">Forecast: " + esc(m) + "</option>").join("");
+  if (!d.calls.length) { $("stitle").textContent = date; $("snote").textContent = d.note || "Nothing stored for this day."; return; }
+
+  const r = Object.fromEntries(d.calls.filter((c) => c.tool !== "get_cheapest_window").map((c) => [c.tool, c.result]));
+  const windows = d.calls.filter((c) => c.tool === "get_cheapest_window").map((c) => c.result.window);
+  const head = r.get_average_price;
+  $("stitle").textContent = date + " · " + (head.kind === "confirmed" ? "Confirmed prices" : "Forecast by " + head.model);
+  $("snote").textContent = (head.kind === "confirmed" ? "Source: " + head.source + "." : head.note) + " Computed " + head.computed + " (Swedish time), " +
+    head.hours + " hours." + (head.incomplete ? " " + head.incomplete : "") + " SEK/kWh, excl. VAT and fees.";
+  const c = r.compare_to_recent_days;
+  $("stiles").innerHTML =
+    tile("Average", sek(r.get_average_price.mean), "SEK/kWh", "get_average_price") +
+    tile("Lowest", sek(r.get_min_price.min.price), "at " + esc(r.get_min_price.min.time.slice(11)), "get_min_price", "down") +
+    tile("Highest", sek(r.get_max_price.max.price), "at " + esc(r.get_max_price.max.time.slice(11)), "get_max_price", "up") +
+    compare(c.last_7_days, "last 7 days") + compare(c.last_30_days, "last 30 days");
+  $("swindows").innerHTML = "<tr><th>Hours</th><th>From</th><th>To</th><th>Average</th><th>Below day average</th></tr>" +
+    windows.map((w) => "<tr><td>" + w.hours + "</td><td>" + esc(w.start.slice(11)) + "</td><td>" + esc(w.end.slice(11)) + "</td><td>" + sek(w.mean) +
+      "</td><td>" + sek(w.below_day_mean) + "</td></tr>").join("");
+  const hours = (list) => "<tr><th>Hour</th><th>Price</th></tr>" + list.map((p) => "<tr><td>" + esc(p.time.slice(11)) + "</td><td>" + sek(p.price) + "</td></tr>").join("");
+  $("scheap").innerHTML = hours(r.get_cheapest_hours.cheapest);
+  $("sdear").innerHTML = hours(r.get_cheapest_hours.most_expensive);
+  $("sraw").innerHTML = d.calls.map((x) => '<div class="tool">' + esc(x.tool + "(" + JSON.stringify(x.args) + ")") + "</div><pre>" +
+    esc(JSON.stringify(x.result, null, 2)) + "</pre>").join("");
+  $("sbody").hidden = false;
+}
+const loadSummary = (date, model) => summary(date, model).catch((e) => { $("stitle").textContent = "Could not load the summaries"; $("snote").textContent = e.message; });
+document.querySelectorAll("[data-day]").forEach((b) => b.onclick = () => loadSummary(shift(TODAY, +b.dataset.day)));
+$("sdate").onchange = () => $("sdate").value && loadSummary($("sdate").value);
+$("smodel").onchange = () => loadSummary($("sdate").value, $("smodel").value);
+loadSummary(TODAY);
 
 // SMHI weather forecast: temperature and wind on the left axis, cloud cover (%) on the right. The x axis is real time,
 // because the forecast steps grow from 1 to 12 hours.
