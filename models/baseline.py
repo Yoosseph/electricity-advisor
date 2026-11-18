@@ -37,6 +37,12 @@ def load():
     )
 
 
+def load_covariates():
+    """Weather covariates (GET /api/covariates, see weather_covariates in pipeline/sources.py) on an hourly UTC index."""
+    df = pd.read_json(SITE_URL.rstrip("/") + "/api/covariates?from=2022-10-30", storage_options=HEADERS)
+    return df.set_index(pd.to_datetime(df.pop("time_utc"), utc=True))
+
+
 def main():
     started = time.perf_counter()
     data = load()
