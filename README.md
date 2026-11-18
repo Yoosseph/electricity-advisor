@@ -46,7 +46,7 @@ GitHub's own schedule skips runs when GitHub is busy, so the Worker's cron (`wor
 
 - `ingest` every hour at :17
 - baseline, XGBoost and Chronos-2 forecasts daily at 13:45, after tomorrow's prices are published
-- news sentiment only when started manually (`model-news` on GitHub, or **Run now** on `/settings/sentiment`)
+- news sentiment daily at 14:30, after the forecasts (also **Run now** on `/settings/sentiment`); shown on that page only
 
 ## MCP server and chat
 

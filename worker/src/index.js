@@ -62,6 +62,7 @@ const SCHEDULE = {
   "17 * * * *": [["ingest.yml", {}]],  // new data every hour
   "45 13 * * *": [["baseline.yml", { task: "forecast" }], ["xgboost.yml", { task: "forecast" }],
                   ["chronos.yml", { task: "forecast" }]],  // daily, after tomorrow's prices
+  "30 14 * * *": [["news.yml", {}]],  // daily news sentiment, after the forecasts (/settings/sentiment only)
 };
 
 const COLS = ["SEK_per_kWh", "Temperature", "Wind Speed", "Cloud Coverage", "Demand_MW", "Radiation", "Sunshine"];
@@ -343,7 +344,7 @@ async function sentiment(env) {
   } catch (e) {
     if (!/no such table/.test(e.message)) throw e;  // the table is created by the first upload
   }
-  if (!row) return json({ headlines: [], note: "No news sentiment run yet. It is started manually (workflow model-news)." });
+  if (!row) return json({ headlines: [], note: "No news sentiment run yet. It runs daily at 14:30 UTC (workflow model-news)." });
   const created = new Date(row.created_at).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" }).slice(0, 16);
   return json({ created, ...JSON.parse(row.run) });
 }
@@ -1821,7 +1822,8 @@ ${BASE_CSS}
   <h1>News sentiment</h1>
   <p>The latest run of models/news_sentiment.py: what was read, how it was scored and how it would shift the forecast.
      Nothing here reaches the chat or /mcp: the shifted forecast is not released until it is calibrated.
-     It runs only when started, here or with the model-news workflow on GitHub. Run now needs the site's INGEST_TOKEN.</p>
+     It runs daily at 14:30 UTC, after the day's forecasts, and when started here or with the model-news workflow on GitHub.
+     Run now needs the site's INGEST_TOKEN.</p>
   <div class="bar"><input type="password" id="token" placeholder="INGEST_TOKEN" autocomplete="off">
     <button id="run">Run now</button><span class="muted" id="status" style="margin: 0"></span></div>
   <div id="list">Loading…</div>

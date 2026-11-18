@@ -10,7 +10,7 @@ Each run does four steps:
     4. Post     the whole run (headlines, prompt, the LLM's raw reply, scores, shift, hourly forecast, any error) to
                 /api/sentiment, even if a step failed. /settings/sentiment shows the latest run.
 
-Started manually: the workflow model-news on GitHub, or "Run now" on /settings/sentiment.
+Started daily at 14:30 UTC by the Worker (workflow model-news), after the day's forecasts, or with "Run now" on /settings/sentiment.
 
 Run from the project root (needs NVIDIA_API_KEY; without SITE_URL and INGEST_TOKEN nothing is uploaded):
     python models/news_sentiment.py
