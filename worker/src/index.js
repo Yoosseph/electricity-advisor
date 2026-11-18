@@ -1801,15 +1801,8 @@ ${BASE_CSS}
   .link { display: block; font-size: 12px; color: var(--muted); }
   .pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, Consolas, monospace; margin: 0 0 10px;
     padding: 10px 12px; border-left: 3px solid var(--accent); background: var(--bg); }
-  /* Clickable sections: each step, and the long parts inside a step, open on click */
-  details > summary { cursor: pointer; list-style: none; }
-  details > summary::-webkit-details-marker { display: none; }
-  details > summary::before { content: "▸"; display: inline-block; width: 1em; color: var(--muted); transition: transform .15s; }
-  details[open] > summary::before { transform: rotate(90deg); }
-  details.card > summary h2 { display: inline; margin: 0; }
-  details.card[open] > summary { margin-bottom: 8px; }
-  details.sub { margin: 8px 0; } details.sub > summary { font-size: 14px; font-weight: 600; }
-  details.sub[open] > summary { margin-bottom: 6px; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+  .tabs button { padding: 6px 14px; font: inherit; font-size: 14px; }
   .score { font: 600 13px ui-monospace, Consolas, monospace; } .score.up { color: #d9532b; } .score.down { color: #2e9e5b; }
   .card.err { border-color: #d9532b; } .card.err h2 { color: #d9532b; }
   table { border-collapse: collapse; font: 12px ui-monospace, Consolas, monospace; }
@@ -1831,7 +1824,7 @@ ${BASE_CSS}
 <script>
 const $ = (id) => document.getElementById(id);
 // Small helpers: an element with text, a link opening in a new tab (only web links, never javascript: from a feed),
-// a section that opens on click (a card for each step, a sub-section inside one), signed numbers.
+// signed numbers.
 function el(tag, cls, text) {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
@@ -1840,29 +1833,33 @@ function el(tag, cls, text) {
 }
 const newTabLink = (text, href) => /^https?:/.test(href || "")
   ? Object.assign(el("a", "link", text), { href, target: "_blank", rel: "noopener" }) : el("span", "link", text);
-function card(title, note, ...body) {
-  const c = el("details", "card"), head = el("summary");
-  head.append(el("h2", "", title));
-  c.append(head, el("p", "muted", note), ...body);
-  return c;
-}
-function sub(title, ...body) {
-  const d = el("details", "sub");
-  d.append(el("summary", "", title), ...body);
-  return d;
-}
 const signed = (v) => (typeof v !== "number" ? "–" : (v > 0 ? "+" : "") + v.toFixed(2));  // +0.25, or – if not scored
 const percent = (v) => (v > 0 ? "+" : "") + (v * 100).toFixed(1) + " %";                  // +2.5 %
 
-// The latest run (GET /api/sentiment) in four steps, with its error first if it failed. Returns the run.
-// Only redrawn when the run changes, so sections stay open while Run now waits for a new one.
-let shown;
+// The latest run (GET /api/sentiment): its error first if it failed, the summary chips, and one tab per part of the run.
+// Only redrawn when the run changes, and the open tab is kept, so nothing jumps while Run now waits for a new run.
+const TABS = [["headlines", headlines], ["scores", scores], ["prompt", promptTab], ["reply", replyTab], ["forecast", forecast]];
+let shown, tab = "headlines";
 async function load() {
   const run = await (await fetch("/api/sentiment")).json();
   if (run.created && run.created === shown) return run;
   shown = run.created;
-  if (!run.created) $("list").replaceChildren(el("p", "", run.note || "No run yet."));
-  else $("list").replaceChildren(...(run.error ? [failed(run)] : []), summary(run), fetched(run), scored(run), applied(run));
+  if (!run.created) return $("list").replaceChildren(el("p", "", run.note || "No run yet.")), run;
+  const bar = el("div", "range tabs"), panel = el("div", "card");
+  const views = TABS.map(([id, view]) => [id, view(run)]);  // each view: { label, body: [elements] }
+  const open = (id) => {
+    tab = id;
+    bar.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.tab === id));
+    panel.replaceChildren(...views.find(([v]) => v === id)[1].body);
+  };
+  for (const [id, view] of views) {
+    const b = el("button", "", view.label);
+    b.dataset.tab = id;
+    b.onclick = () => open(id);
+    bar.append(b);
+  }
+  $("list").replaceChildren(...(run.error ? [failed(run)] : []), summary(run), bar, panel);
+  open(tab);
   return run;
 }
 
@@ -1887,10 +1884,9 @@ $("run").onclick = async () => {
 
 // A failed run: the error from models/news_sentiment.py, and the workflow run with its full log.
 function failed(run) {
-  const c = card("Run failed", "The steps below show what was done before the error.", el("div", "pre", run.error),
+  const c = el("div", "card err");
+  c.append(el("h2", "", "Run failed"), el("p", "muted", "The tabs below show what was done before the error."), el("div", "pre", run.error),
     ...(run.run_url ? [newTabLink("Workflow run (full log)", run.run_url)] : []));
-  c.classList.add("err");
-  c.open = true;
   return c;
 }
 
@@ -1902,34 +1898,41 @@ function summary(run) {
   return chips;
 }
 
-// Step 1: every headline as fetched, with its source, date and a link to the article.
-function fetched(run) {
+// Tab: every headline as fetched, with its source, date and a link to the article.
+function headlines(run) {
   const rows = run.headlines.map((h) => {
     const row = el("div", "row"), title = el("div", "", h.title);
     title.append(newTabLink((h.source || "") + " · " + (h.pubDate || ""), h.link));
     row.append(title);
     return row;
   });
-  return card("1. Fetched (" + run.headlines.length + " headlines)", "The last two days of Swedish headlines from the Google News RSS search: " + run.query, ...rows);
+  return { label: "Headlines (" + run.headlines.length + ")",
+    body: [el("p", "muted", "The last two days of Swedish headlines from the Google News RSS search: " + run.query), ...rows] };
 }
 
-// Step 2: the prompt sent to the LLM, its raw reply, and the score parsed for each headline (red up, green down).
-function scored(run) {
+// Tab: the score parsed for each headline (red up, green down).
+function scores(run) {
   const rows = run.headlines.map((h) => {
     const row = el("div", "row");
     row.append(el("div", "", h.title), el("div", "score " + (h.score > 0 ? "up" : h.score < 0 ? "down" : ""), signed(h.score)));
     return row;
   });
   const count = run.headlines.filter((h) => typeof h.score === "number").length;
-  return card("2. Scored and parsed (" + count + " of " + run.headlines.length + " scored)", "One call to the LLM with this prompt. The first {...} in its reply is read as JSON: " +
-    "a score per headline number, from -1 (price down) to +1 (price up), 0 if unrelated. A headline the LLM skipped shows – " +
-    "and is left out of the average.",
-    ...(run.prompt ? [sub("Prompt sent to the LLM", el("div", "pre", run.prompt))] : []),
-    ...(run.reply ? [sub("The LLM's reply", el("div", "pre", run.reply))] : []), sub("Score per headline", ...rows));
+  return { label: "Scores (" + count + " of " + run.headlines.length + ")",
+    body: [el("p", "muted", "The first {...} in the LLM's reply is read as JSON: a score per headline number, from -1 (price down) " +
+      "to +1 (price up), 0 if unrelated. A headline the LLM skipped shows – and is left out of the average."), ...rows] };
 }
 
-// Step 3: how the average score became the shift, and every hour in Swedish time (SEK/kWh). Shown here only, not released.
-function applied(run) {
+// Tabs: the prompt sent to the LLM in one call, and its raw reply.
+function promptTab(run) {
+  return { label: "Prompt", body: [run.prompt ? el("div", "pre", run.prompt) : el("p", "muted", "Not reached in this run.")] };
+}
+function replyTab(run) {
+  return { label: "LLM reply", body: [run.reply ? el("div", "pre", run.reply) : el("p", "muted", "Not reached in this run.")] };
+}
+
+// Tab: how the average score became the shift, and every hour in Swedish time (SEK/kWh). Shown here only, not released.
+function forecast(run) {
   const table = el("table"), head = el("tr");
   for (const h of ["Hour (SEK/kWh)", run.base_model, run.model]) head.append(el("th", "", h));
   table.append(head);
@@ -1939,10 +1942,11 @@ function applied(run) {
     for (const v of [hour, f.base.toFixed(5), f.shifted.toFixed(5)]) row.append(el("td", "", v));
     table.append(row);
   }
-  return card("3. Applied to the forecast (" + percent(run.shift) + ", " + run.hours + " hours)", "Average score " + signed(run.score) + " × " + run.max_shift * 100 + " % = " +
-    percent(run.shift) + ". Every hour of " + (run.base_model || "the served forecast") + " (the forecast the chat serves) becomes " +
-    "price + shift × |price| (" + run.hours + " hours). It is shown here only and not released, so the chat and /mcp never see it.",
-    ...(run.run_url ? [newTabLink("Workflow run", run.run_url)] : []), ...(run.forecast?.length ? [sub("Every hour", table)] : []));
+  return { label: "Forecast shift (" + percent(run.shift) + ")",
+    body: [el("p", "muted", "Average score " + signed(run.score) + " × " + run.max_shift * 100 + " % = " + percent(run.shift) +
+      ". Every hour of " + (run.base_model || "the served forecast") + " (the forecast the chat serves) becomes price + shift × |price| (" +
+      run.hours + " hours). It is shown here only and not released, so the chat and /mcp never see it."),
+      ...(run.run_url ? [newTabLink("Workflow run", run.run_url)] : []), ...(run.forecast?.length ? [table] : [])] };
 }
 
 load();
