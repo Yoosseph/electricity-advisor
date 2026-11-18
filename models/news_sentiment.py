@@ -40,7 +40,8 @@ QUERY = 'elpris OR elpriset OR kärnkraft OR Ringhals OR Forsmark OR "Nord Pool"
 LLM_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 LLM_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
 PROMPT = ("For each headline, how will it move the electricity spot price in the SE3 zone of Sweden over the next days? "
-          "Answer only with a JSON list of numbers from -1 (price down) to 1 (price up), one per headline, 0 if unrelated.\n\n")
+          "Answer only with a JSON object from each headline's number to a score from -1 (price down) to 1 (price up), "
+          '0 if unrelated, e.g. {"1": 0.5, "2": 0}.\n\n')
 
 SITE = SITE_URL.rstrip("/")
 
@@ -54,8 +55,8 @@ def fetch_headlines():
     return [{field: item.findtext(field) for field in ("title", "source", "pubDate", "link")} for item in items][:MAX_HEADLINES]
 
 
-def score_headlines(titles):
-    """Step 2: one LLM call for all titles. Returns the prompt, the raw reply and one score per title."""
+def ask_llm(titles):
+    """Step 2: one LLM call for all titles. Returns the prompt and the raw reply."""
     prompt = PROMPT + "\n".join(f"{i}. {title}" for i, title in enumerate(titles, start=1))
     r = requests.post(LLM_URL, timeout=120, headers={"Authorization": f"Bearer {os.environ['NVIDIA_API_KEY']}"}, json={
         "model": LLM_MODEL,
@@ -64,18 +65,23 @@ def score_headlines(titles):
     })
     r.raise_for_status()
     reply = r.json()["choices"][0]["message"]["content"]
-    return prompt, reply, parse_scores(reply, len(titles))
+    return prompt, reply
 
 
 def parse_scores(reply, count):
-    """The first [...] in the reply, read as JSON: exactly `count` numbers, each clamped to -1..1."""
-    match = re.search(r"\[.*\]", reply, re.S)  # tolerates text around the list
+    """The first {...} in the reply, read as JSON: one score per headline number, clamped to -1..1.
+
+    A headline the LLM skipped gets None (shown as "–") and is left out of the average, since LLMs sometimes miss
+    one in a long list. Fails only if no headline got a score.
+    """
+    match = re.search(r"\{.*\}", reply, re.S)  # tolerates text around the object
     if not match:
-        raise ValueError("no [...] list in the LLM's reply")
+        raise ValueError("no {...} object in the LLM's reply")
     values = json.loads(match.group())
-    if len(values) != count:
-        raise ValueError(f"got {len(values)} scores for {count} headlines")
-    return [max(-1.0, min(1.0, float(v))) for v in values]
+    scores = [max(-1.0, min(1.0, float(values[str(i)]))) if str(i) in values else None for i in range(1, count + 1)]
+    if all(v is None for v in scores):
+        raise ValueError("the LLM's reply has no score for any headline")
+    return scores
 
 
 def served_forecast():
@@ -120,11 +126,13 @@ def main():
         # 1-2. Fetch the headlines and score them; no headlines means a score of 0 (the forecast is released unchanged).
         run["headlines"] = headlines = fetch_headlines()
         if headlines:
-            run["prompt"], run["reply"], scores = score_headlines([h["title"] for h in headlines])
+            run["prompt"], run["reply"] = ask_llm([h["title"] for h in headlines])  # stored before parsing, for debugging
+            scores = parse_scores(run["reply"], len(headlines))
             for headline, value in zip(headlines, scores):
                 headline["score"] = value
-                print(f"{value:+.1f}  {headline['title']}")
-            run["score"] = round(sum(scores) / len(scores), 4)
+                print("   –  " if value is None else f"{value:+.1f}  ", headline["title"])
+            scored = [v for v in scores if v is not None]
+            run["score"] = round(sum(scored) / len(scored), 4)
         run["shift"] = round(run["score"] * MAX_SHIFT, 4)
 
         # 3-4. Shift the served forecast and release it, without the gate (it can't be scored on past data).

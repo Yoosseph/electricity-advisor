@@ -1894,8 +1894,9 @@ function scored(run) {
     row.append(el("div", "", h.title), el("div", "score " + (h.score > 0 ? "up" : h.score < 0 ? "down" : ""), signed(h.score)));
     return row;
   });
-  return card("2. Scored and parsed", "One call to the LLM with this prompt. The first [...] in its reply is read as JSON: " +
-    "one score per headline, from -1 (price down) to +1 (price up), 0 if unrelated.",
+  return card("2. Scored and parsed", "One call to the LLM with this prompt. The first {...} in its reply is read as JSON: " +
+    "a score per headline number, from -1 (price down) to +1 (price up), 0 if unrelated. A headline the LLM skipped shows – " +
+    "and is left out of the average.",
     ...[run.prompt, run.reply].filter(Boolean).map((t) => el("div", "pre", t)), ...rows);
 }
 
