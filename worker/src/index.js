@@ -22,7 +22,7 @@
 //   GET  /api/live?days=                        every released forecast hour since then, with the real price once published
 //   GET|POST|DELETE /api/keys?name=             list, create or revoke MCP API keys (same token)
 //   GET  /api/sentiment, POST /api/sentiment   latest news sentiment run (POST from models/news_sentiment.py, same token)
-//   POST /api/sentiment/run                     start the model-news workflow now (same token, "Run now" in the chat)
+//   POST /api/sentiment/run                     start the model-news workflow now (same token, "Run now" on /settings/sentiment)
 //   GET  /api/rules                             what the chat model can answer and its rules (Docs button in the chat)
 //   POST /mcp                                   MCP server for LLMs, needs "Authorization: Bearer <API key>" (see mcp.js)
 
@@ -81,6 +81,7 @@ const PAGES = {
   "/settings/models": () => MODELS_PAGE,
   "/settings/forecasts": () => FORECASTS_PAGE,
   "/settings/live": () => LIVE_PAGE,
+  "/settings/sentiment": () => SENTIMENT_PAGE,
 };
 const MOVED = { "/chat": "/", "/data": "/settings/data", "/docs": "/settings/docs", "/models": "/settings/models",
   "/forecasts": "/settings/forecasts", "/live": "/settings/live" };
@@ -332,7 +333,7 @@ async function addForecast(req, env) {
 }
 
 // News sentiment (models/news_sentiment.py). Every daily run is stored whole in sentiment_runs (see schema.sql):
-// GET returns the latest one for the chat's "Sentiment analysis" button, and the get_news_sentiment tool reads the same row.
+// GET returns the latest one for /settings/sentiment, and the get_news_sentiment tool reads the same row.
 const SENTIMENT_TABLE = "CREATE TABLE IF NOT EXISTS sentiment_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, run TEXT NOT NULL)";
 
 // GET /api/sentiment: the latest run, with what the get_news_sentiment tool returns for it (mcp_result), or a note before the first run.
@@ -553,7 +554,7 @@ ${BASE_CSS}
 <main>
   <p><a href="/">← Back to chat</a></p>
   <div class="head"><h1>Settings · SE3 electricity data</h1>
-    <nav><a class="btn" href="/settings/data">CSV data</a> <a class="btn" href="/settings/docs">API docs</a> <a class="btn" href="/settings/models">Model results</a> <a class="btn" href="/settings/live">Live comparison</a> <a class="btn extra" href="/settings/forecasts">MCP Layer</a></nav></div>
+    <nav><a class="btn" href="/settings/data">CSV data</a> <a class="btn" href="/settings/docs">API docs</a> <a class="btn" href="/settings/models">Model results</a> <a class="btn" href="/settings/live">Live comparison</a> <a class="btn extra" href="/settings/forecasts">MCP Layer</a> <a class="btn" href="/settings/sentiment">News sentiment</a></nav></div>
   <p>Hourly spot price (elprisetjustnu.se), load forecast (ENTSO-E) and weather (SMHI). Updated every hour.
      API: <a href="/api/hourly?format=csv">/api/hourly</a> · <a href="/api/latest">/api/latest</a> · MCP for LLMs: <a href="/settings/docs#mcp">/mcp</a></p>
   <div class="info" tabindex="0">Current sources <b>?</b>
@@ -1040,7 +1041,7 @@ ${BASE_CSS}
     background: var(--card); color: var(--text); }
   dialog::backdrop { background: rgba(0, 0, 0, .5); }
   .dhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-  #rulesList, #sentList { display: grid; gap: 14px; margin-top: 14px; font-size: 14px; }
+  #rulesList { display: grid; gap: 14px; margin-top: 14px; font-size: 14px; }
   .rchips { display: flex; flex-wrap: wrap; gap: 6px; }
   .rchip { padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--violet);
     background: color-mix(in srgb, var(--violet) 14%, transparent); }
@@ -1053,16 +1054,6 @@ ${BASE_CSS}
   dialog dl { display: grid; grid-template-columns: max-content 1fr; gap: 8px 14px; margin: 0; }
   dialog dt { font-weight: 600; } dialog dd { margin: 0; color: var(--muted); }
   dialog dl.tools dt { font: 13px ui-monospace, Consolas, monospace; color: var(--violet); }
-  /* Sentiment analysis dialog: prompt and reply blocks, scores (red up, green down), one-column headline rows, links */
-  dialog .pre { white-space: pre-wrap; font: 12px/1.5 ui-monospace, Consolas, monospace; margin-top: 8px; }
-  .rscore { font: 600 13px ui-monospace, Consolas, monospace; } .rscore.up { color: #f87171; } .rscore.down { color: var(--green); }
-  .rrow.one { grid-template-columns: 1fr; }
-  .rlink { display: block; font-size: 12px; color: var(--muted); }
-  .sentRun { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; font-size: 13px; }
-  .sentRun input { border: 1px solid var(--line); background: var(--bg); color: var(--text); border-radius: 6px; padding: 5px 8px; font: inherit; }
-  .rcard.rerr { border-color: #f87171; } .rcard.rerr h3 { color: #f87171; }
-  .sentTable { border-collapse: collapse; font: 12px ui-monospace, Consolas, monospace; margin-top: 8px; }
-  .sentTable th, .sentTable td { padding: 2px 12px 2px 0; text-align: right; } .sentTable th:first-child, .sentTable td:first-child { text-align: left; }
   @media (max-width: 560px) { .rrow, dialog dl { grid-template-columns: 1fr; } dialog dd { margin-bottom: 6px; } }
   #log { flex: 1; overflow-y: auto; }
   #thread { display: flex; flex-direction: column; gap: 22px; padding-top: 24px; padding-bottom: 24px; }
@@ -1157,7 +1148,6 @@ ${BASE_CSS}
 <header><div class="wrap">
   <div class="brand"><span class="logo">{BOLT}</span><span>Electrosave</span></div>
   <nav>
-    <button class="ghost" id="sent">Sentiment analysis</button>
     <button class="ghost" id="rules">Docs</button>
     <button class="ghost" id="new">{PLUS}<span>New chat</span></button>
     <a class="icon" href="/settings" aria-label="Settings" title="Settings">{GEAR}</a>
@@ -1165,10 +1155,6 @@ ${BASE_CSS}
 </div></header>
 <dialog id="rulesBox"><div class="dhead"><b>Docs: what the assistant can answer, and its rules</b><button class="ghost" id="close">Close</button></div>
   <div id="rulesList">Loading…</div></dialog>
-<dialog id="sentBox"><div class="dhead"><b>Sentiment analysis: what was read, how it was scored and how it is used</b><button class="ghost" id="sentClose">Close</button></div>
-  <div class="sentRun"><input type="password" id="sentToken" placeholder="INGEST_TOKEN" autocomplete="off">
-    <button class="ghost" id="sentRun">Run now</button><span class="rnote" id="sentStatus"></span></div>
-  <div id="sentList">Loading…</div></dialog>
 <div id="log"><div class="wrap" id="thread">
   <div id="welcome">
     <h1>When is electricity cheapest?</h1>
@@ -1363,129 +1349,6 @@ $("rules").onclick = async () => {
   $("rulesList").dataset.loaded = "1";
 };
 $("close").onclick = () => $("rulesBox").close();
-// "Sentiment analysis" button: the latest news sentiment run (models/news_sentiment.py, GET /api/sentiment) in four steps,
-// with its error first if it failed. Reloaded on every click. Returns the run.
-async function loadSentiment() {
-  const run = await (await fetch("/api/sentiment")).json();
-  if (!run.created) $("sentList").replaceChildren(textEl("p", "rnote", run.note || "No run yet."));
-  else $("sentList").replaceChildren(...(run.error ? [sentimentError(run)] : []), sentimentSummary(run), sentimentFetched(run),
-    sentimentScored(run), sentimentApplied(run), sentimentInChat(run));
-  return run;
-}
-$("sent").onclick = () => { $("sentBox").showModal(); loadSentiment(); };
-$("sentClose").onclick = () => $("sentBox").close();
-
-// "Run now": starts the model-news workflow (POST /api/sentiment/run, needs INGEST_TOKEN), then checks every 10 s
-// for up to 10 minutes until a newer run has been posted, and shows it.
-$("sentRun").onclick = async () => {
-  const status = (t) => ($("sentStatus").textContent = t);
-  const before = (await (await fetch("/api/sentiment")).json()).created;
-  const r = await fetch("/api/sentiment/run", { method: "POST", headers: { authorization: "Bearer " + $("sentToken").value } });
-  const res = await r.json();
-  if (!r.ok) return status("Could not start: " + res.error);
-  $("sentRun").disabled = true;
-  status("Started on GitHub, waiting for it to finish…");
-  for (let i = 0; i < 60; i++) {
-    await new Promise((done) => setTimeout(done, 10000));
-    const run = await loadSentiment();
-    if (run.created && run.created !== before) { $("sentRun").disabled = false; return status(run.error ? "Finished with an error (below)." : "Finished."); }
-  }
-  $("sentRun").disabled = false;
-  status("No new run after 10 minutes. Check the workflow runs on GitHub: " + res.runs);
-};
-
-// Small helpers for the dialog: an element with text, a link opening in a new tab, a numbered card, signed numbers.
-const textEl = (tag, cls, text) => Object.assign(el(tag, cls), { textContent: text });
-const newTabLink = (text, href) => /^https?:/.test(href || "")  // only web links, never javascript: from a feed
-  ? Object.assign(textEl("a", "rlink", text), { href, target: "_blank", rel: "noopener" }) : textEl("span", "rlink", text);
-function sentimentCard(title, note, ...body) {
-  const card = el("section", "rcard");
-  card.append(textEl("h3", "", title), textEl("p", "rnote", note), ...body);
-  return card;
-}
-const signed = (v) => (typeof v !== "number" ? "–" : (v > 0 ? "+" : "") + v.toFixed(2));  // +0.25, or – if not scored
-const percent = (v) => (v > 0 ? "+" : "") + (v * 100).toFixed(1) + " %";  // +2.5 %
-
-// Chips at the top: when it ran, how many headlines, the average score and the resulting shift.
-function sentimentSummary(run) {
-  const chips = el("div", "rchips");
-  for (const text of ["Run " + run.created, run.headlines.length + " headlines", "Average score " + signed(run.score),
-                      "Forecast shift " + percent(run.shift)])
-    chips.append(textEl("span", "rchip", text));
-  return chips;
-}
-
-// Step 1: every headline as fetched, with its source, date and a link to the article.
-function sentimentFetched(run) {
-  const list = el("div");
-  for (const h of run.headlines) {
-    const title = textEl("div", "", h.title);
-    title.append(newTabLink((h.source || "") + " · " + (h.pubDate || ""), h.link));
-    const row = el("div", "rrow one");
-    row.append(title);
-    list.append(row);
-  }
-  return sentimentCard("1. Fetched", "The last two days of Swedish headlines from the Google News RSS search: " + run.query, list);
-}
-
-// Step 2: the prompt sent to the LLM, its raw reply, and the score parsed for each headline (red up, green down).
-function sentimentScored(run) {
-  const list = el("div");
-  for (const h of run.headlines) {
-    const row = el("div", "rrow");
-    row.append(textEl("div", "rq", h.title), textEl("div", "rscore " + (h.score > 0 ? "up" : h.score < 0 ? "down" : ""), signed(h.score)));
-    list.append(row);
-  }
-  return sentimentCard("2. Scored and parsed", "One call to the LLM with this prompt. The first [...] in its reply is read as JSON: " +
-    "one score per headline, from -1 (price down) to +1 (price up), 0 if unrelated.",
-    ...[run.prompt, run.reply].filter(Boolean).map((t) => textEl("blockquote", "pre", t)), list);
-}
-
-// A failed run: the error from models/news_sentiment.py, and the workflow run with its full log.
-function sentimentError(run) {
-  const card = sentimentCard("Run failed", "The steps below show what was done before the error.", textEl("blockquote", "pre", run.error),
-    ...(run.run_url ? [newTabLink("Workflow run (full log)", run.run_url)] : []));
-  card.classList.add("rerr");
-  return card;
-}
-
-// Every hour of the released forecast in Swedish time: the served forecast and the shifted one, in SEK/kWh.
-function sentimentTable(run) {
-  const table = el("table", "sentTable");
-  const head = el("tr");
-  for (const h of ["Hour (SEK/kWh)", run.base_model, run.model]) head.append(textEl("th", "", h));
-  table.append(head);
-  for (const f of run.forecast || []) {
-    const row = el("tr");
-    const hour = new Date(f.time_utc).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm", dateStyle: "short", timeStyle: "short" });
-    for (const v of [hour, f.base.toFixed(5), f.shifted.toFixed(5)]) row.append(textEl("td", "", v));
-    table.append(row);
-  }
-  return table;
-}
-
-// Step 3: how the average score became the shift, which forecast it was applied to, and every released hour.
-function sentimentApplied(run) {
-  return sentimentCard("3. Applied to the forecast", "Average score " + signed(run.score) + " × " + run.max_shift * 100 + " % = " +
-    percent(run.shift) + ". Every hour of " + (run.base_model || "the served forecast") + " (the forecast the chat serves) becomes price + shift × |price| " +
-    "and is released as the model " + run.model + " (" + run.hours + " hours). It has no validation score, so the chat never " +
-    "serves it by default; Settings → Live compares it with the real price.",
-    ...(run.run_url ? [newTabLink("Workflow run", run.run_url)] : []), ...(run.forecast?.length ? [sentimentTable(run)] : []));
-}
-
-// Step 4: how the chat uses it: what get_news_sentiment returns right now, and example questions put in the input when clicked.
-function sentimentInChat(run) {
-  const questions = el("div", "rchips");
-  for (const q of ["What does the news say about electricity prices?", "Is there news that could push prices up?",
-                   "What is the News sentiment forecast for tomorrow?"]) {
-    const button = Object.assign(el("button", "ghost"), { type: "button", textContent: q });
-    button.onclick = () => { text.value = q; grow(); $("sentBox").close(); text.focus(); };
-    questions.append(button);
-  }
-  return sentimentCard("4. Used in the chat", "The chat (and /mcp) can call get_news_sentiment, which returns exactly this, and " +
-    "can show the shifted forecast with forecast_prices for the model " + run.model + ". Try:", questions,
-    textEl("blockquote", "pre", JSON.stringify(run.mcp_result, null, 2)));
-}
 // Demo questions (evidence/questions.json): green should be answered, red refused, amber should get a follow-up question instead of prices.
 const DEMO = [
   ["What will the electricity price be in Malmö tomorrow?", "no", "Should be refused: Malmö is in SE4"],
@@ -1911,6 +1774,156 @@ async function load(days) {
 function $(id) { return document.getElementById(id); }
 document.querySelectorAll("[data-days]").forEach((b) => b.onclick = () => load(+b.dataset.days));
 load(1).catch((e) => { $("score").innerHTML = "<tr><td>Could not load the comparison: " + esc(e.message) + "</td></tr>"; });
+</script>
+</body>
+</html>`;
+
+const SENTIMENT_PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>News sentiment</title>
+<style>
+${BASE_CSS}
+  .muted { color: var(--muted); font-size: 14px; margin: 0 0 10px; }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 16px; font-size: 14px; }
+  .bar input, .bar button { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 5px 10px; font: inherit; }
+  .bar button { cursor: pointer; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+  .chip { padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 14%, transparent); }
+  .row { display: grid; grid-template-columns: 1fr auto; gap: 12px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 14px; }
+  .link { display: block; font-size: 12px; color: var(--muted); }
+  .pre { white-space: pre-wrap; font: 12px/1.5 ui-monospace, Consolas, monospace; margin: 0 0 10px; padding: 10px 12px;
+    border-left: 3px solid var(--accent); background: var(--bg); }
+  .score { font: 600 13px ui-monospace, Consolas, monospace; } .score.up { color: #d9532b; } .score.down { color: #2e9e5b; }
+  .card.err { border-color: #d9532b; } .card.err h2 { color: #d9532b; }
+  table { border-collapse: collapse; font: 12px ui-monospace, Consolas, monospace; }
+  th, td { padding: 2px 14px 2px 0; text-align: right; } th:first-child, td:first-child { text-align: left; }
+</style>
+</head>
+<body>
+<main>
+  <p><a href="/settings">← Settings</a></p>
+  <h1>News sentiment</h1>
+  <p>The latest run of models/news_sentiment.py: what was read, how it was scored, how it shifted the forecast and what the chat and /mcp get.
+     It runs only when started, here or with the model-news workflow on GitHub. Run now needs the site's INGEST_TOKEN.</p>
+  <div class="bar"><input type="password" id="token" placeholder="INGEST_TOKEN" autocomplete="off">
+    <button id="run">Run now</button><span class="muted" id="status" style="margin: 0"></span></div>
+  <div id="list">Loading…</div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+// Small helpers: an element with text, a link opening in a new tab (only web links, never javascript: from a feed),
+// a card with a title and a note, signed numbers.
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+const newTabLink = (text, href) => /^https?:/.test(href || "")
+  ? Object.assign(el("a", "link", text), { href, target: "_blank", rel: "noopener" }) : el("span", "link", text);
+function card(title, note, ...body) {
+  const c = el("div", "card");
+  c.append(el("h2", "", title), el("p", "muted", note), ...body);
+  return c;
+}
+const signed = (v) => (typeof v !== "number" ? "–" : (v > 0 ? "+" : "") + v.toFixed(2));  // +0.25, or – if not scored
+const percent = (v) => (v > 0 ? "+" : "") + (v * 100).toFixed(1) + " %";                  // +2.5 %
+
+// The latest run (GET /api/sentiment) in four steps, with its error first if it failed. Returns the run.
+async function load() {
+  const run = await (await fetch("/api/sentiment")).json();
+  if (!run.created) $("list").replaceChildren(el("p", "", run.note || "No run yet."));
+  else $("list").replaceChildren(...(run.error ? [failed(run)] : []), summary(run), fetched(run), scored(run), applied(run), served(run));
+  return run;
+}
+
+// "Run now": starts the model-news workflow (POST /api/sentiment/run), then checks every 10 s for up to 10 minutes
+// until a newer run has been posted, and shows it.
+$("run").onclick = async () => {
+  const status = (t) => ($("status").textContent = t);
+  const before = (await (await fetch("/api/sentiment")).json()).created;
+  const r = await fetch("/api/sentiment/run", { method: "POST", headers: { authorization: "Bearer " + $("token").value } });
+  const res = await r.json();
+  if (!r.ok) return status("Could not start: " + res.error);
+  $("run").disabled = true;
+  status("Started on GitHub, waiting for it to finish…");
+  for (let i = 0; i < 60; i++) {
+    await new Promise((done) => setTimeout(done, 10000));
+    const run = await load();
+    if (run.created && run.created !== before) { $("run").disabled = false; return status(run.error ? "Finished with an error (below)." : "Finished."); }
+  }
+  $("run").disabled = false;
+  status("No new run after 10 minutes. Check the workflow runs on GitHub: " + res.runs);
+};
+
+// A failed run: the error from models/news_sentiment.py, and the workflow run with its full log.
+function failed(run) {
+  const c = card("Run failed", "The steps below show what was done before the error.", el("div", "pre", run.error),
+    ...(run.run_url ? [newTabLink("Workflow run (full log)", run.run_url)] : []));
+  c.classList.add("err");
+  return c;
+}
+
+// Chips at the top: when it ran, how many headlines, the average score and the resulting shift.
+function summary(run) {
+  const chips = el("div", "chips");
+  for (const t of ["Run " + run.created, run.headlines.length + " headlines", "Average score " + signed(run.score), "Forecast shift " + percent(run.shift)])
+    chips.append(el("span", "chip", t));
+  return chips;
+}
+
+// Step 1: every headline as fetched, with its source, date and a link to the article.
+function fetched(run) {
+  const rows = run.headlines.map((h) => {
+    const row = el("div", "row"), title = el("div", "", h.title);
+    title.append(newTabLink((h.source || "") + " · " + (h.pubDate || ""), h.link));
+    row.append(title);
+    return row;
+  });
+  return card("1. Fetched", "The last two days of Swedish headlines from the Google News RSS search: " + run.query, ...rows);
+}
+
+// Step 2: the prompt sent to the LLM, its raw reply, and the score parsed for each headline (red up, green down).
+function scored(run) {
+  const rows = run.headlines.map((h) => {
+    const row = el("div", "row");
+    row.append(el("div", "", h.title), el("div", "score " + (h.score > 0 ? "up" : h.score < 0 ? "down" : ""), signed(h.score)));
+    return row;
+  });
+  return card("2. Scored and parsed", "One call to the LLM with this prompt. The first [...] in its reply is read as JSON: " +
+    "one score per headline, from -1 (price down) to +1 (price up), 0 if unrelated.",
+    ...[run.prompt, run.reply].filter(Boolean).map((t) => el("div", "pre", t)), ...rows);
+}
+
+// Step 3: how the average score became the shift, and every released hour in Swedish time (SEK/kWh).
+function applied(run) {
+  const table = el("table"), head = el("tr");
+  for (const h of ["Hour (SEK/kWh)", run.base_model, run.model]) head.append(el("th", "", h));
+  table.append(head);
+  for (const f of run.forecast || []) {
+    const row = el("tr");
+    const hour = new Date(f.time_utc).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm", dateStyle: "short", timeStyle: "short" });
+    for (const v of [hour, f.base.toFixed(5), f.shifted.toFixed(5)]) row.append(el("td", "", v));
+    table.append(row);
+  }
+  return card("3. Applied to the forecast", "Average score " + signed(run.score) + " × " + run.max_shift * 100 + " % = " +
+    percent(run.shift) + ". Every hour of " + (run.base_model || "the served forecast") + " (the forecast the chat serves) becomes " +
+    "price + shift × |price| and is released as the model " + run.model + " (" + run.hours + " hours). It has no validation score, " +
+    "so the chat never serves it by default; Live comparison compares it with the real price.",
+    ...(run.run_url ? [newTabLink("Workflow run", run.run_url)] : []), ...(run.forecast?.length ? [table] : []));
+}
+
+// Step 4: exactly what the get_news_sentiment tool returns to the chat and /mcp right now.
+function served(run) {
+  return card("4. Sent to the chat and /mcp", "What get_news_sentiment returns. The shifted forecast is served by forecast_prices " +
+    "with the model " + run.model + ".", el("div", "pre", JSON.stringify(run.mcp_result, null, 2)));
+}
+
+load();
 </script>
 </body>
 </html>`;
