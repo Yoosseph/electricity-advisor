@@ -21,10 +21,12 @@
 //   POST /api/weather                           store the latest SMHI forecast (same token, sent by pipeline/build.py)
 //   GET  /api/live?days=                        every released forecast hour since then, with the real price once published
 //   GET|POST|DELETE /api/keys?name=             list, create or revoke MCP API keys (same token)
+//   GET  /api/sentiment, POST /api/sentiment   latest news sentiment run (POST from models/news_sentiment.py, same token)
+//   POST /api/sentiment/run                     start the model-news workflow now (same token, "Run now" in the chat)
 //   GET  /api/rules                             what the chat model can answer and its rules (Docs button in the chat)
 //   POST /mcp                                   MCP server for LLMs, needs "Authorization: Bearer <API key>" (see mcp.js)
 
-import { TOOLS, callTool, handleMcp, sha256 } from "./mcp.js";
+import { TOOLS, callTool, handleMcp, latestSentiment, sha256 } from "./mcp.js";
 import { MAX_WINDOW, daysOf, rebuildSummaries, summarizeConfirmed, summarizeForecast } from "./summaries.js";
 import ZONES from "../../evidence/config/zones.json";
 import SE_ZONES from "./se-zones.json";
@@ -91,6 +93,8 @@ export default {
       if (url.pathname in PAGES) return new Response(PAGES[url.pathname](url).replace("</head>", FAVICON + "</head>"), { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/api/chat" && req.method === "POST") return chat(req, env);
       if (url.pathname === "/api/rules") return json(rules(env));
+      if (url.pathname === "/api/sentiment/run" && req.method === "POST") return runSentiment(req, env);
+      if (url.pathname === "/api/sentiment") return req.method === "POST" ? addSentiment(req, env) : sentiment(env);
       if (url.pathname === "/mcp") return handleMcp(req, env);
       if (url.pathname === "/api/forecasts") return req.method === "POST" ? addForecast(req, env) : forecasts(env);
       if (url.pathname === "/api/weather") return req.method === "POST" ? addWeather(req, env) : weather(url, env);
@@ -112,15 +116,19 @@ export default {
   },
 };
 
+// Starts each workflow on main and returns the errors, if any.
 async function startWorkflows(list, env) {
+  const errors = [];
   for (const [file, inputs] of list) {
     const r = await fetch(`https://api.github.com/repos/${env.GITHUB_REPO}/actions/workflows/${file}/dispatches`, {
       method: "POST",
       headers: { authorization: `Bearer ${env.GITHUB_TOKEN}`, accept: "application/vnd.github+json", "user-agent": "electricity-advisor" },
       body: JSON.stringify({ ref: "main", inputs }),
     });
-    if (!r.ok) console.error(`could not start ${file}: ${r.status} ${await r.text()}`);
+    if (!r.ok) errors.push(`could not start ${file}: ${r.status} ${await r.text()}`);
   }
+  errors.forEach((e) => console.error(e));
+  return errors;
 }
 
 function json(data, status = 200) {
@@ -176,7 +184,7 @@ async function chat(req, env) {
 const SYSTEM_PROMPT = `You answer questions about electricity prices in the SE3 bidding zone of Sweden, and about the weather forecast
 that drives them. Any place in the question has already been checked in code and is in SE3, so never refuse because of the location. Use the tools for prices, forecasts and the SMHI weather forecast instead of guessing, and say when a number is a forecast.
 The weather forecast is for the stations the models use (temperature Visingsö, wind Växjö, clouds Falsterbo); say so when you give it. Confirmed prices for the next day are published around 13:00;
-forecasts cover the hours after the last confirmed price, and nothing exists beyond what forecast_prices returns: for later times, such as next week, say you cannot answer and give no prices. Give prices exactly as the tools return them, never rounded. For questions about the past, use get_history and quote its computed mean, minimum and maximum; never calculate these yourself. For one day's average, lowest and highest price, cheapest block of hours, cheapest or most expensive hours, or how it compares with recent days, use get_average_price, get_max_price, get_min_price, get_cheapest_window, get_cheapest_hours and compare_to_recent_days and quote their numbers. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
+forecasts cover the hours after the last confirmed price, and nothing exists beyond what forecast_prices returns: for later times, such as next week, say you cannot answer and give no prices. Give prices exactly as the tools return them, never rounded. For questions about the past, use get_history and quote its computed mean, minimum and maximum; never calculate these yourself. For one day's average, lowest and highest price, cheapest block of hours, cheapest or most expensive hours, or how it compares with recent days, use get_average_price, get_max_price, get_min_price, get_cheapest_window, get_cheapest_hours and compare_to_recent_days and quote their numbers. For questions about the news or what could move prices, use get_news_sentiment and say the scores are an LLM's reading of headlines. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
 const HISTORY = 20, STEPS = 5, MAX_TOKENS = 2048;  // messages sent to the model, tool rounds per answer, tokens per model call
 
 // Example questions per tool, shown by the Docs button in the chat.
@@ -191,6 +199,7 @@ const EXAMPLES = {
   get_cheapest_window: ["When should I run the dishwasher tomorrow?", "Which 4 hours are cheapest to charge the car tonight?"],
   get_cheapest_hours: ["Which hours should I avoid tomorrow?", "When is the price under 0.50 SEK/kWh today?"],
   compare_to_recent_days: ["Is electricity expensive tomorrow?", "Is today cheaper than usual?"],
+  get_news_sentiment: ["What does the news say about electricity prices?", "Is there news that could push prices up?"],
 };
 
 // What the chat model can answer and everything that constrains it, shown by the Docs button in the chat.
@@ -320,6 +329,42 @@ async function addForecast(req, env) {
     console.error("summarizeForecast failed", e);
   }
   return json({ released: model, hours: forecast.length, summarized });
+}
+
+// News sentiment (models/news_sentiment.py). Every daily run is stored whole in sentiment_runs (see schema.sql):
+// GET returns the latest one for the chat's "Sentiment analysis" button, and the get_news_sentiment tool reads the same row.
+const SENTIMENT_TABLE = "CREATE TABLE IF NOT EXISTS sentiment_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, run TEXT NOT NULL)";
+
+// GET /api/sentiment: the latest run, with what the get_news_sentiment tool returns for it (mcp_result), or a note before the first run.
+async function sentiment(env) {
+  let run;
+  try {
+    run = await latestSentiment(env);
+  } catch (e) {
+    return json({ headlines: [], note: e.message });
+  }
+  const mcp_result = await callTool(env, "get_news_sentiment", {}).catch((e) => ({ error: e.message }));
+  return json({ ...run, mcp_result });
+}
+
+// POST /api/sentiment/run: start the model-news workflow (INGEST_TOKEN). The run is posted back to /api/sentiment when it ends.
+async function runSentiment(req, env) {
+  if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
+  const errors = await startWorkflows([["news.yml", {}]], env);
+  if (errors.length) return json({ error: errors[0] }, 502);
+  return json({ started: "news.yml", runs: `https://github.com/${env.GITHUB_REPO}/actions/workflows/news.yml` });
+}
+
+// POST /api/sentiment: store a run (INGEST_TOKEN). The table is created on the first upload, so no migration is needed.
+async function addSentiment(req, env) {
+  if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
+  const run = await req.json();
+  if (!Array.isArray(run.headlines) || typeof run.score !== "number") return json({ error: "expected headlines and score" }, 400);
+  await env.DB.batch([
+    env.DB.prepare(SENTIMENT_TABLE),
+    env.DB.prepare("INSERT INTO sentiment_runs (created_at, run) VALUES (?1, ?2)").bind(new Date().toISOString(), JSON.stringify(run)),
+  ]);
+  return json({ stored: run.headlines.length });
 }
 
 // The latest SMHI weather forecast, from the same tool as /mcp. ?date=YYYY-MM-DD or ?hours=N (default 264, i.e. all of it).
@@ -995,7 +1040,7 @@ ${BASE_CSS}
     background: var(--card); color: var(--text); }
   dialog::backdrop { background: rgba(0, 0, 0, .5); }
   .dhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-  #rulesList { display: grid; gap: 14px; margin-top: 14px; font-size: 14px; }
+  #rulesList, #sentList { display: grid; gap: 14px; margin-top: 14px; font-size: 14px; }
   .rchips { display: flex; flex-wrap: wrap; gap: 6px; }
   .rchip { padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--violet);
     background: color-mix(in srgb, var(--violet) 14%, transparent); }
@@ -1008,6 +1053,16 @@ ${BASE_CSS}
   dialog dl { display: grid; grid-template-columns: max-content 1fr; gap: 8px 14px; margin: 0; }
   dialog dt { font-weight: 600; } dialog dd { margin: 0; color: var(--muted); }
   dialog dl.tools dt { font: 13px ui-monospace, Consolas, monospace; color: var(--violet); }
+  /* Sentiment analysis dialog: prompt and reply blocks, scores (red up, green down), one-column headline rows, links */
+  dialog .pre { white-space: pre-wrap; font: 12px/1.5 ui-monospace, Consolas, monospace; margin-top: 8px; }
+  .rscore { font: 600 13px ui-monospace, Consolas, monospace; } .rscore.up { color: #f87171; } .rscore.down { color: var(--green); }
+  .rrow.one { grid-template-columns: 1fr; }
+  .rlink { display: block; font-size: 12px; color: var(--muted); }
+  .sentRun { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; font-size: 13px; }
+  .sentRun input { border: 1px solid var(--line); background: var(--bg); color: var(--text); border-radius: 6px; padding: 5px 8px; font: inherit; }
+  .rcard.rerr { border-color: #f87171; } .rcard.rerr h3 { color: #f87171; }
+  .sentTable { border-collapse: collapse; font: 12px ui-monospace, Consolas, monospace; margin-top: 8px; }
+  .sentTable th, .sentTable td { padding: 2px 12px 2px 0; text-align: right; } .sentTable th:first-child, .sentTable td:first-child { text-align: left; }
   @media (max-width: 560px) { .rrow, dialog dl { grid-template-columns: 1fr; } dialog dd { margin-bottom: 6px; } }
   #log { flex: 1; overflow-y: auto; }
   #thread { display: flex; flex-direction: column; gap: 22px; padding-top: 24px; padding-bottom: 24px; }
@@ -1102,6 +1157,7 @@ ${BASE_CSS}
 <header><div class="wrap">
   <div class="brand"><span class="logo">{BOLT}</span><span>Electrosave</span></div>
   <nav>
+    <button class="ghost" id="sent">Sentiment analysis</button>
     <button class="ghost" id="rules">Docs</button>
     <button class="ghost" id="new">{PLUS}<span>New chat</span></button>
     <a class="icon" href="/settings" aria-label="Settings" title="Settings">{GEAR}</a>
@@ -1109,6 +1165,10 @@ ${BASE_CSS}
 </div></header>
 <dialog id="rulesBox"><div class="dhead"><b>Docs: what the assistant can answer, and its rules</b><button class="ghost" id="close">Close</button></div>
   <div id="rulesList">Loading…</div></dialog>
+<dialog id="sentBox"><div class="dhead"><b>Sentiment analysis: what was read, how it was scored and how it is used</b><button class="ghost" id="sentClose">Close</button></div>
+  <div class="sentRun"><input type="password" id="sentToken" placeholder="INGEST_TOKEN" autocomplete="off">
+    <button class="ghost" id="sentRun">Run now</button><span class="rnote" id="sentStatus"></span></div>
+  <div id="sentList">Loading…</div></dialog>
 <div id="log"><div class="wrap" id="thread">
   <div id="welcome">
     <h1>When is electricity cheapest?</h1>
@@ -1303,6 +1363,129 @@ $("rules").onclick = async () => {
   $("rulesList").dataset.loaded = "1";
 };
 $("close").onclick = () => $("rulesBox").close();
+// "Sentiment analysis" button: the latest news sentiment run (models/news_sentiment.py, GET /api/sentiment) in four steps,
+// with its error first if it failed. Reloaded on every click. Returns the run.
+async function loadSentiment() {
+  const run = await (await fetch("/api/sentiment")).json();
+  if (!run.created) $("sentList").replaceChildren(textEl("p", "rnote", run.note || "No run yet."));
+  else $("sentList").replaceChildren(...(run.error ? [sentimentError(run)] : []), sentimentSummary(run), sentimentFetched(run),
+    sentimentScored(run), sentimentApplied(run), sentimentInChat(run));
+  return run;
+}
+$("sent").onclick = () => { $("sentBox").showModal(); loadSentiment(); };
+$("sentClose").onclick = () => $("sentBox").close();
+
+// "Run now": starts the model-news workflow (POST /api/sentiment/run, needs INGEST_TOKEN), then checks every 10 s
+// for up to 10 minutes until a newer run has been posted, and shows it.
+$("sentRun").onclick = async () => {
+  const status = (t) => ($("sentStatus").textContent = t);
+  const before = (await (await fetch("/api/sentiment")).json()).created;
+  const r = await fetch("/api/sentiment/run", { method: "POST", headers: { authorization: "Bearer " + $("sentToken").value } });
+  const res = await r.json();
+  if (!r.ok) return status("Could not start: " + res.error);
+  $("sentRun").disabled = true;
+  status("Started on GitHub, waiting for it to finish…");
+  for (let i = 0; i < 60; i++) {
+    await new Promise((done) => setTimeout(done, 10000));
+    const run = await loadSentiment();
+    if (run.created && run.created !== before) { $("sentRun").disabled = false; return status(run.error ? "Finished with an error (below)." : "Finished."); }
+  }
+  $("sentRun").disabled = false;
+  status("No new run after 10 minutes. Check the workflow runs on GitHub: " + res.runs);
+};
+
+// Small helpers for the dialog: an element with text, a link opening in a new tab, a numbered card, signed numbers.
+const textEl = (tag, cls, text) => Object.assign(el(tag, cls), { textContent: text });
+const newTabLink = (text, href) => /^https?:/.test(href || "")  // only web links, never javascript: from a feed
+  ? Object.assign(textEl("a", "rlink", text), { href, target: "_blank", rel: "noopener" }) : textEl("span", "rlink", text);
+function sentimentCard(title, note, ...body) {
+  const card = el("section", "rcard");
+  card.append(textEl("h3", "", title), textEl("p", "rnote", note), ...body);
+  return card;
+}
+const signed = (v) => (typeof v !== "number" ? "–" : (v > 0 ? "+" : "") + v.toFixed(2));  // +0.25, or – if not scored
+const percent = (v) => (v > 0 ? "+" : "") + (v * 100).toFixed(1) + " %";  // +2.5 %
+
+// Chips at the top: when it ran, how many headlines, the average score and the resulting shift.
+function sentimentSummary(run) {
+  const chips = el("div", "rchips");
+  for (const text of ["Run " + run.created, run.headlines.length + " headlines", "Average score " + signed(run.score),
+                      "Forecast shift " + percent(run.shift)])
+    chips.append(textEl("span", "rchip", text));
+  return chips;
+}
+
+// Step 1: every headline as fetched, with its source, date and a link to the article.
+function sentimentFetched(run) {
+  const list = el("div");
+  for (const h of run.headlines) {
+    const title = textEl("div", "", h.title);
+    title.append(newTabLink((h.source || "") + " · " + (h.pubDate || ""), h.link));
+    const row = el("div", "rrow one");
+    row.append(title);
+    list.append(row);
+  }
+  return sentimentCard("1. Fetched", "The last two days of Swedish headlines from the Google News RSS search: " + run.query, list);
+}
+
+// Step 2: the prompt sent to the LLM, its raw reply, and the score parsed for each headline (red up, green down).
+function sentimentScored(run) {
+  const list = el("div");
+  for (const h of run.headlines) {
+    const row = el("div", "rrow");
+    row.append(textEl("div", "rq", h.title), textEl("div", "rscore " + (h.score > 0 ? "up" : h.score < 0 ? "down" : ""), signed(h.score)));
+    list.append(row);
+  }
+  return sentimentCard("2. Scored and parsed", "One call to the LLM with this prompt. The first [...] in its reply is read as JSON: " +
+    "one score per headline, from -1 (price down) to +1 (price up), 0 if unrelated.",
+    ...[run.prompt, run.reply].filter(Boolean).map((t) => textEl("blockquote", "pre", t)), list);
+}
+
+// A failed run: the error from models/news_sentiment.py, and the workflow run with its full log.
+function sentimentError(run) {
+  const card = sentimentCard("Run failed", "The steps below show what was done before the error.", textEl("blockquote", "pre", run.error),
+    ...(run.run_url ? [newTabLink("Workflow run (full log)", run.run_url)] : []));
+  card.classList.add("rerr");
+  return card;
+}
+
+// Every hour of the released forecast in Swedish time: the served forecast and the shifted one, in SEK/kWh.
+function sentimentTable(run) {
+  const table = el("table", "sentTable");
+  const head = el("tr");
+  for (const h of ["Hour (SEK/kWh)", run.base_model, run.model]) head.append(textEl("th", "", h));
+  table.append(head);
+  for (const f of run.forecast || []) {
+    const row = el("tr");
+    const hour = new Date(f.time_utc).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm", dateStyle: "short", timeStyle: "short" });
+    for (const v of [hour, f.base.toFixed(5), f.shifted.toFixed(5)]) row.append(textEl("td", "", v));
+    table.append(row);
+  }
+  return table;
+}
+
+// Step 3: how the average score became the shift, which forecast it was applied to, and every released hour.
+function sentimentApplied(run) {
+  return sentimentCard("3. Applied to the forecast", "Average score " + signed(run.score) + " × " + run.max_shift * 100 + " % = " +
+    percent(run.shift) + ". Every hour of " + (run.base_model || "the served forecast") + " (the forecast the chat serves) becomes price + shift × |price| " +
+    "and is released as the model " + run.model + " (" + run.hours + " hours). It has no validation score, so the chat never " +
+    "serves it by default; Settings → Live compares it with the real price.",
+    ...(run.run_url ? [newTabLink("Workflow run", run.run_url)] : []), ...(run.forecast?.length ? [sentimentTable(run)] : []));
+}
+
+// Step 4: how the chat uses it: what get_news_sentiment returns right now, and example questions put in the input when clicked.
+function sentimentInChat(run) {
+  const questions = el("div", "rchips");
+  for (const q of ["What does the news say about electricity prices?", "Is there news that could push prices up?",
+                   "What is the News sentiment forecast for tomorrow?"]) {
+    const button = Object.assign(el("button", "ghost"), { type: "button", textContent: q });
+    button.onclick = () => { text.value = q; grow(); $("sentBox").close(); text.focus(); };
+    questions.append(button);
+  }
+  return sentimentCard("4. Used in the chat", "The chat (and /mcp) can call get_news_sentiment, which returns exactly this, and " +
+    "can show the shifted forecast with forecast_prices for the model " + run.model + ". Try:", questions,
+    textEl("blockquote", "pre", JSON.stringify(run.mcp_result, null, 2)));
+}
 // Demo questions (evidence/questions.json): green should be answered, red refused, amber should get a follow-up question instead of prices.
 const DEMO = [
   ["What will the electricity price be in Malmö tomorrow?", "no", "Should be refused: Malmö is in SE4"],
