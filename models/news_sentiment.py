@@ -8,10 +8,11 @@ Each run does five steps:
     4. Release  the shifted forecast as its own model, "News sentiment", so /settings/live compares it with the real price.
                 There is no historical news, so it has no validation score: the release gate is skipped and /mcp never
                 picks it by default.
-    5. Post     the whole run (headlines, prompt, the LLM's raw reply, scores, shift) to /api/sentiment. The "Sentiment
-                analysis" button in the chat shows the latest run, and the chat's get_news_sentiment tool answers from it.
+    5. Post     the whole run (headlines, prompt, the LLM's raw reply, scores, shift, hourly forecast, any error) to
+                /api/sentiment, even if a step failed. The "Sentiment analysis" button in the chat shows the latest run,
+                and the chat's get_news_sentiment tool answers from it.
 
-Started daily at 14:30 UTC by the Worker (workflow model-news), after the other models have released their forecasts.
+Started manually: the workflow model-news on GitHub, or "Run now" in the chat's "Sentiment analysis" dialog.
 
 Run from the project root (needs NVIDIA_API_KEY; without SITE_URL and INGEST_TOKEN nothing is uploaded):
     python models/news_sentiment.py
@@ -68,7 +69,10 @@ def score_headlines(titles):
 
 def parse_scores(reply, count):
     """The first [...] in the reply, read as JSON: exactly `count` numbers, each clamped to -1..1."""
-    values = json.loads(re.search(r"\[.*\]", reply, re.S).group())  # tolerates text around the list
+    match = re.search(r"\[.*\]", reply, re.S)  # tolerates text around the list
+    if not match:
+        raise ValueError("no [...] list in the LLM's reply")
+    values = json.loads(match.group())
     if len(values) != count:
         raise ValueError(f"got {len(values)} scores for {count} headlines")
     return [max(-1.0, min(1.0, float(v))) for v in values]
@@ -109,25 +113,34 @@ def workflow_run_url():
 
 
 def main():
-    # 1-2. Fetch the headlines and score them; no headlines means a score of 0 (the forecast is released unchanged).
-    headlines = fetch_headlines()
-    prompt, reply, scores = score_headlines([h["title"] for h in headlines]) if headlines else ("", "", [])
-    for headline, value in zip(headlines, scores):
-        headline["score"] = value
-        print(f"{value:+.1f}  {headline['title']}")
-    score = sum(scores) / len(scores) if scores else 0.0
+    # Everything the "Sentiment analysis" dialog shows. Posted even if a step fails, with the error, so it can be debugged there.
+    run = {"query": QUERY, "headlines": [], "prompt": "", "reply": "", "score": 0.0, "max_shift": MAX_SHIFT, "shift": 0.0,
+           "base_model": None, "model": MODEL, "hours": 0, "forecast": [], "run_url": workflow_run_url()}
+    try:
+        # 1-2. Fetch the headlines and score them; no headlines means a score of 0 (the forecast is released unchanged).
+        run["headlines"] = headlines = fetch_headlines()
+        if headlines:
+            run["prompt"], run["reply"], scores = score_headlines([h["title"] for h in headlines])
+            for headline, value in zip(headlines, scores):
+                headline["score"] = value
+                print(f"{value:+.1f}  {headline['title']}")
+            run["score"] = round(sum(scores) / len(scores), 4)
+        run["shift"] = round(run["score"] * MAX_SHIFT, 4)
 
-    # 3-4. Shift the served forecast and release it, without the gate (it can't be scored on past data).
-    base_model, forecast = served_forecast()
-    print(f"{len(headlines)} headlines, average score {score:+.2f}: {base_model} forecast shifted by {score * MAX_SHIFT:+.1%}")
-    upload_forecast(MODEL, shift_forecast(forecast, score), gate=False)
-
-    # 5. Store everything the "Sentiment analysis" dialog shows.
-    post_run({
-        "query": QUERY, "headlines": headlines, "prompt": prompt, "reply": reply,
-        "score": round(score, 4), "max_shift": MAX_SHIFT, "shift": round(score * MAX_SHIFT, 4),
-        "base_model": base_model, "model": MODEL, "hours": len(forecast), "run_url": workflow_run_url(),
-    })
+        # 3-4. Shift the served forecast and release it, without the gate (it can't be scored on past data).
+        run["base_model"], forecast = served_forecast()
+        shifted = shift_forecast(forecast, run["score"])
+        run["hours"] = len(forecast)
+        run["forecast"] = [{"time_utc": t.strftime("%Y-%m-%dT%H:%M:%SZ"), "base": round(float(forecast[t]), 5),
+                            "shifted": round(float(shifted[t]), 5)} for t in forecast.index]
+        print(f"{len(headlines)} headlines, average score {run['score']:+.2f}: {run['base_model']} forecast shifted by {run['shift']:+.1%}")
+        upload_forecast(MODEL, shifted, gate=False)
+    except Exception as e:
+        run["error"] = f"{type(e).__name__}: {e}"
+        raise
+    finally:
+        # 5. Store the run, successful or not.
+        post_run(run)
 
 
 if __name__ == "__main__":

@@ -84,7 +84,7 @@ export const TOOLS = [
   {
     // Served from the latest run of models/news_sentiment.py (POST /api/sentiment).
     name: "get_news_sentiment",
-    description: "The latest news sentiment run (daily at 14:30 UTC): the last two days of Swedish headlines about " +
+    description: "The latest news sentiment run: the last two days of Swedish headlines about " +
       "electricity, each scored by an LLM from -1 (pushes SE3 prices down) to +1 (pushes them up), their average, and how much it " +
       "shifted the forecast. The shifted forecast is the model \"News sentiment\" in forecast_prices. Use it for questions about the news " +
       "or what could move prices. The scores are an LLM's reading of headlines, not a measured effect.",
@@ -317,9 +317,11 @@ async function compareToRecent(env, args) {
   return { ...head, mean: s.mean, ...s.compared_with };
 }
 
-// Tool get_news_sentiment: the latest run without the prompt and the LLM's raw reply, which the chat doesn't need.
+// Tool get_news_sentiment: the latest run without the prompt, the LLM's raw reply and the hourly forecast, which the chat
+// doesn't need (forecast_prices serves the forecast). A failed run is an error, so the chat doesn't quote it.
 async function newsSentiment(env) {
-  const { prompt, reply, ...run } = await latestSentiment(env);
+  const { prompt, reply, forecast, ...run } = await latestSentiment(env);
+  if (run.error) throw new Error("The latest news sentiment run failed: " + run.error);
   return { ...run, note: "LLM scores of headlines, not a measured effect. The shifted forecast is the model \"News sentiment\"." };
 }
 
@@ -332,7 +334,7 @@ export async function latestSentiment(env) {
   } catch (e) {
     if (!/no such table/.test(e.message)) throw e;  // the table is created by the first upload
   }
-  if (!row) throw new Error("No news sentiment run yet. It runs daily at 14:30 UTC.");
+  if (!row) throw new Error("No news sentiment run yet. It is started manually (workflow model-news).");
   return { created: local(row.created_at), ...JSON.parse(row.run) };
 }
 
