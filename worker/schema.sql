@@ -66,8 +66,8 @@ CREATE TABLE IF NOT EXISTS price_summaries (
   PRIMARY KEY (kind, model, date)
 );
 
--- One row per news sentiment run (sent by models/news_sentiment.py, shown on /settings/sentiment
--- and served by the get_news_sentiment MCP tool). run holds the JSON: query, headlines with their scores, prompt, reply,
+-- One row per news sentiment run (sent by models/news_sentiment.py, shown on /settings/sentiment; not used by the chat
+-- or /mcp). run holds the JSON: query, headlines with their scores, prompt, reply,
 -- score, shift, base_model. The worker also creates this table on the first upload, so an existing database needs no migration.
 CREATE TABLE IF NOT EXISTS sentiment_runs (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
