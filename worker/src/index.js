@@ -23,6 +23,8 @@
 //   POST /api/covariates                        upsert covariate rows (same token, sent by pipeline/build.py)
 //   GET  /api/live?days=                        every released forecast hour since then, with the real price once published
 //   GET|POST|DELETE /api/keys?name=             list, create or revoke MCP API keys (same token)
+//   GET  /api/sentiment, POST /api/sentiment   latest news sentiment run (POST from models/news_sentiment.py, same token)
+//   POST /api/sentiment/run                     start the model-news workflow now (same token, "Run now" on /settings/sentiment)
 //   GET  /api/rules                             what the chat model can answer and its rules (Docs button in the chat)
 //   POST /mcp                                   MCP server for LLMs, needs "Authorization: Bearer <API key>" (see mcp.js)
 
@@ -62,6 +64,7 @@ const SCHEDULE = {
   "17 * * * *": [["ingest.yml", {}]],  // new data every hour
   "45 13 * * *": [["baseline.yml", { task: "forecast" }], ["xgboost.yml", { task: "forecast" }],
                   ["chronos.yml", { task: "forecast" }]],  // daily, after tomorrow's prices
+  "30 14 * * *": [["news.yml", {}]],  // daily news sentiment, after the forecasts (/settings/sentiment only)
 };
 
 const COLS = ["SEK_per_kWh", "Temperature", "Wind Speed", "Cloud Coverage", "Demand_MW", "Radiation", "Sunshine"];
@@ -81,6 +84,7 @@ const PAGES = {
   "/settings/models": () => MODELS_PAGE,
   "/settings/forecasts": () => FORECASTS_PAGE,
   "/settings/live": () => LIVE_PAGE,
+  "/settings/sentiment": () => SENTIMENT_PAGE,
 };
 const MOVED = { "/chat": "/", "/data": "/settings/data", "/docs": "/settings/docs", "/models": "/settings/models",
   "/forecasts": "/settings/forecasts", "/live": "/settings/live" };
@@ -93,6 +97,8 @@ export default {
       if (url.pathname in PAGES) return new Response(PAGES[url.pathname](url).replace("</head>", FAVICON + "</head>"), { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/api/chat" && req.method === "POST") return chat(req, env);
       if (url.pathname === "/api/rules") return json(rules(env));
+      if (url.pathname === "/api/sentiment/run" && req.method === "POST") return runSentiment(req, env);
+      if (url.pathname === "/api/sentiment") return req.method === "POST" ? addSentiment(req, env) : sentiment(env);
       if (url.pathname === "/mcp") return handleMcp(req, env);
       if (url.pathname === "/api/forecasts") return req.method === "POST" ? addForecast(req, env) : forecasts(env);
       if (url.pathname === "/api/weather") return req.method === "POST" ? addWeather(req, env) : weather(url, env);
@@ -115,15 +121,19 @@ export default {
   },
 };
 
+// Starts each workflow on main and returns the errors, if any.
 async function startWorkflows(list, env) {
+  const errors = [];
   for (const [file, inputs] of list) {
     const r = await fetch(`https://api.github.com/repos/${env.GITHUB_REPO}/actions/workflows/${file}/dispatches`, {
       method: "POST",
       headers: { authorization: `Bearer ${env.GITHUB_TOKEN}`, accept: "application/vnd.github+json", "user-agent": "electricity-advisor" },
       body: JSON.stringify({ ref: "main", inputs }),
     });
-    if (!r.ok) console.error(`could not start ${file}: ${r.status} ${await r.text()}`);
+    if (!r.ok) errors.push(`could not start ${file}: ${r.status} ${await r.text()}`);
   }
+  errors.forEach((e) => console.error(e));
+  return errors;
 }
 
 function json(data, status = 200) {
@@ -325,6 +335,43 @@ async function addForecast(req, env) {
   return json({ released: model, hours: forecast.length, summarized });
 }
 
+// News sentiment (models/news_sentiment.py). Every daily run is stored whole in sentiment_runs (see schema.sql):
+// GET returns the latest one for /settings/sentiment. Nothing of it reaches the chat or /mcp until it is calibrated.
+const SENTIMENT_TABLE = "CREATE TABLE IF NOT EXISTS sentiment_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, run TEXT NOT NULL)";
+
+// GET /api/sentiment: the latest run with its time in Swedish time, or a note before the first run.
+async function sentiment(env) {
+  let row = null;
+  try {
+    row = await env.DB.prepare("SELECT created_at, run FROM sentiment_runs ORDER BY id DESC LIMIT 1").first();
+  } catch (e) {
+    if (!/no such table/.test(e.message)) throw e;  // the table is created by the first upload
+  }
+  if (!row) return json({ headlines: [], note: "No news sentiment run yet. It runs daily at 14:30 UTC (workflow model-news)." });
+  const created = new Date(row.created_at).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" }).slice(0, 16);
+  return json({ created, ...JSON.parse(row.run) });
+}
+
+// POST /api/sentiment/run: start the model-news workflow (INGEST_TOKEN). The run is posted back to /api/sentiment when it ends.
+async function runSentiment(req, env) {
+  if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
+  const errors = await startWorkflows([["news.yml", {}]], env);
+  if (errors.length) return json({ error: errors[0] }, 502);
+  return json({ started: "news.yml", runs: `https://github.com/${env.GITHUB_REPO}/actions/workflows/news.yml` });
+}
+
+// POST /api/sentiment: store a run (INGEST_TOKEN). The table is created on the first upload, so no migration is needed.
+async function addSentiment(req, env) {
+  if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
+  const run = await req.json();
+  if (!Array.isArray(run.headlines) || typeof run.score !== "number") return json({ error: "expected headlines and score" }, 400);
+  await env.DB.batch([
+    env.DB.prepare(SENTIMENT_TABLE),
+    env.DB.prepare("INSERT INTO sentiment_runs (created_at, run) VALUES (?1, ?2)").bind(new Date().toISOString(), JSON.stringify(run)),
+  ]);
+  return json({ stored: run.headlines.length });
+}
+
 // The latest SMHI weather forecast, from the same tool as /mcp. ?date=YYYY-MM-DD or ?hours=N (default 264, i.e. all of it).
 async function weather(url, env) {
   const date = url.searchParams.get("date") || undefined;
@@ -503,6 +550,9 @@ const BASE_CSS = `
   .range button { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
   .range button.on { border-color: var(--accent); color: var(--accent); }
   .range input { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 3px 6px; font: inherit; }
+  .back { display: inline-block; padding: 6px 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--card);
+    color: var(--text); font-weight: 600; font-size: 14px; text-decoration: none; }
+  .back:hover { border-color: var(--accent); color: var(--accent); }
 `;
 
 const PAGE = `<!doctype html>
@@ -547,9 +597,9 @@ ${BASE_CSS}
 </head>
 <body>
 <main>
-  <p><a href="/">← Back to chat</a></p>
+  <p><a class="back" href="/">← Back to chat</a></p>
   <div class="head"><h1>Settings · SE3 electricity data</h1>
-    <nav><a class="btn" href="/settings/data">CSV data</a> <a class="btn" href="/settings/docs">API docs</a> <a class="btn" href="/settings/models">Model results</a> <a class="btn" href="/settings/live">Live comparison</a> <a class="btn extra" href="/settings/forecasts">MCP Layer</a></nav></div>
+    <nav><a class="btn" href="/settings/data">CSV data</a> <a class="btn" href="/settings/docs">API docs</a> <a class="btn" href="/settings/models">Model results</a> <a class="btn" href="/settings/live">Live comparison</a> <a class="btn" href="/settings/sentiment">News sentiment</a> <a class="btn extra" href="/settings/forecasts">MCP Layer</a></nav></div>
   <p>Hourly spot price (elprisetjustnu.se), load forecast (ENTSO-E) and weather (SMHI). Updated every hour.
      API: <a href="/api/hourly?format=csv">/api/hourly</a> · <a href="/api/latest">/api/latest</a> · MCP for LLMs: <a href="/settings/docs#mcp">/mcp</a></p>
   <div class="info" tabindex="0">Current sources <b>?</b>
@@ -698,7 +748,7 @@ ${BASE_CSS}
 </head>
 <body>
 <main>
-  <p><a href="/settings">← Settings</a></p>
+  <p><a class="back" href="/settings">← Settings</a></p>
   <h1>Data as CSV</h1>
   <p>All columns, one row per hour. <code>time_utc</code> is UTC, <code>Time</code> is Swedish time. The newest rows are tomorrow's published prices and load.</p>
   <div class="card range">
@@ -790,7 +840,7 @@ ${BASE_CSS}
 </head>
 <body>
 <main>
-  <p><a href="/settings">← Settings</a></p>
+  <p><a class="back" href="/settings">← Settings</a></p>
   <h1>Using the API</h1>
   <p>Reading is public, no key needed. One row per hour, from 2022-11-01 until tomorrow.</p>
 
@@ -899,7 +949,7 @@ ${BASE_CSS}
 </head>
 <body>
 <main>
-  <p><a href="/settings">← Settings</a></p>
+  <p><a class="back" href="/settings">← Settings</a></p>
   <h1>Model results</h1>
   <p>Every run of a model workflow in GitHub Actions adds a row here. To rerun one, open the repo's Actions tab, pick the model's
      workflow and click Run workflow. Metrics are computed on the period in "Evaluated on". Lower MAE and RMSE and higher R² are better.</p>
@@ -1436,7 +1486,7 @@ ${BASE_CSS}
 </head>
 <body>
 <main>
-  <p><a href="/settings">← Settings</a></p>
+  <p><a class="back" href="/settings">← Settings</a></p>
   <h1>MCP Layer</h1>
   <div class="range tabs"><button data-tab="prices" class="on">Electricity prices</button><button data-tab="summary">Day summaries</button><button data-tab="weather">Weather</button></div>
   <section id="prices">
@@ -1661,7 +1711,7 @@ ${BASE_CSS}
 </head>
 <body>
 <main>
-  <p><a href="/settings">← Settings</a></p>
+  <p><a class="back" href="/settings">← Settings</a></p>
   <h1>Live comparison</h1>
   <p>Every released forecast next to the real price once it is published. For each past hour this is the last forecast made before its
      price was known, i.e. exactly what /mcp and the chat served. Upcoming hours show the forecasts until their prices arrive (around 13:00 the day before).</p>
@@ -1771,6 +1821,178 @@ async function load(days) {
 function $(id) { return document.getElementById(id); }
 document.querySelectorAll("[data-days]").forEach((b) => b.onclick = () => load(+b.dataset.days));
 load(1).catch((e) => { $("score").innerHTML = "<tr><td>Could not load the comparison: " + esc(e.message) + "</td></tr>"; });
+</script>
+</body>
+</html>`;
+
+const SENTIMENT_PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>News sentiment</title>
+<style>
+${BASE_CSS}
+  .muted { color: var(--muted); font-size: 14px; margin: 0 0 10px; }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 16px; font-size: 14px; }
+  .bar input, .bar button { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 5px 10px; font: inherit; }
+  .bar button { cursor: pointer; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+  .chip { padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 14%, transparent); }
+  .row { display: grid; grid-template-columns: 1fr auto; gap: 12px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 14px; }
+  .link { display: block; font-size: 12px; color: var(--muted); }
+  .pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, Consolas, monospace; margin: 0 0 10px;
+    padding: 10px 12px; border-left: 3px solid var(--accent); background: var(--bg); }
+  .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+  .tabs button { padding: 6px 14px; font: inherit; font-size: 14px; }
+  .score { font: 600 13px ui-monospace, Consolas, monospace; } .score.up { color: #d9532b; } .score.down { color: #2e9e5b; }
+  .card.err { border-color: #d9532b; } .card.err h2 { color: #d9532b; }
+  table { border-collapse: collapse; font: 12px ui-monospace, Consolas, monospace; }
+  th, td { padding: 2px 14px 2px 0; text-align: right; } th:first-child, td:first-child { text-align: left; }
+</style>
+</head>
+<body>
+<main>
+  <p><a class="back" href="/settings">← Settings</a></p>
+  <h1>News sentiment</h1>
+  <p>The latest run of models/news_sentiment.py: what was read, how it was scored and how it would shift the forecast.
+     Nothing here reaches the chat or /mcp: the shifted forecast is not released until it is calibrated.
+     It runs daily at 14:30 UTC, after the day's forecasts, and when started here or with the model-news workflow on GitHub.
+     Run now needs the site's INGEST_TOKEN.</p>
+  <div class="bar"><input type="password" id="token" placeholder="INGEST_TOKEN" autocomplete="off">
+    <button id="run">Run now</button><span class="muted" id="status" style="margin: 0"></span></div>
+  <div id="list">Loading…</div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+// Small helpers: an element with text, a link opening in a new tab (only web links, never javascript: from a feed),
+// signed numbers.
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+const newTabLink = (text, href) => /^https?:/.test(href || "")
+  ? Object.assign(el("a", "link", text), { href, target: "_blank", rel: "noopener" }) : el("span", "link", text);
+const signed = (v) => (typeof v !== "number" ? "–" : (v > 0 ? "+" : "") + v.toFixed(2));  // +0.25, or – if not scored
+const percent = (v) => (v > 0 ? "+" : "") + (v * 100).toFixed(1) + " %";                  // +2.5 %
+
+// The latest run (GET /api/sentiment): its error first if it failed, the summary chips, and one tab per part of the run.
+// Only redrawn when the run changes, and the open tab is kept, so nothing jumps while Run now waits for a new run.
+const TABS = [["headlines", headlines], ["scores", scores], ["prompt", promptTab], ["reply", replyTab], ["forecast", forecast]];
+let shown, tab = "headlines";
+async function load() {
+  const run = await (await fetch("/api/sentiment")).json();
+  if (run.created && run.created === shown) return run;
+  shown = run.created;
+  if (!run.created) return $("list").replaceChildren(el("p", "", run.note || "No run yet.")), run;
+  const bar = el("div", "range tabs"), panel = el("div", "card");
+  const views = TABS.map(([id, view]) => [id, view(run)]);  // each view: { label, body: [elements] }
+  const open = (id) => {
+    tab = id;
+    bar.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.tab === id));
+    panel.replaceChildren(...views.find(([v]) => v === id)[1].body);
+  };
+  for (const [id, view] of views) {
+    const b = el("button", "", view.label);
+    b.dataset.tab = id;
+    b.onclick = () => open(id);
+    bar.append(b);
+  }
+  $("list").replaceChildren(...(run.error ? [failed(run)] : []), summary(run), bar, panel);
+  open(tab);
+  return run;
+}
+
+// "Run now": starts the model-news workflow (POST /api/sentiment/run), then checks every 10 s for up to 10 minutes
+// until a newer run has been posted, and shows it.
+$("run").onclick = async () => {
+  const status = (t) => ($("status").textContent = t);
+  const before = (await (await fetch("/api/sentiment")).json()).created;
+  const r = await fetch("/api/sentiment/run", { method: "POST", headers: { authorization: "Bearer " + $("token").value } });
+  const res = await r.json();
+  if (!r.ok) return status("Could not start: " + res.error);
+  $("run").disabled = true;
+  status("Started on GitHub, waiting for it to finish…");
+  for (let i = 0; i < 60; i++) {
+    await new Promise((done) => setTimeout(done, 10000));
+    const run = await load();
+    if (run.created && run.created !== before) { $("run").disabled = false; return status(run.error ? "Finished with an error (below)." : "Finished."); }
+  }
+  $("run").disabled = false;
+  status("No new run after 10 minutes. Check the workflow runs on GitHub: " + res.runs);
+};
+
+// A failed run: the error from models/news_sentiment.py, and the workflow run with its full log.
+function failed(run) {
+  const c = el("div", "card err");
+  c.append(el("h2", "", "Run failed"), el("p", "muted", "The tabs below show what was done before the error."), el("div", "pre", run.error),
+    ...(run.run_url ? [newTabLink("Workflow run (full log)", run.run_url)] : []));
+  return c;
+}
+
+// Chips at the top: when it ran, how many headlines, the average score and the resulting shift.
+function summary(run) {
+  const chips = el("div", "chips");
+  for (const t of ["Run " + run.created, run.headlines.length + " headlines", "Average score " + signed(run.score), "Forecast shift " + percent(run.shift)])
+    chips.append(el("span", "chip", t));
+  return chips;
+}
+
+// Tab: every headline as fetched, with its source, date and a link to the article.
+function headlines(run) {
+  const rows = run.headlines.map((h) => {
+    const row = el("div", "row"), title = el("div", "", h.title);
+    title.append(newTabLink((h.source || "") + " · " + (h.pubDate || ""), h.link));
+    row.append(title);
+    return row;
+  });
+  return { label: "Headlines (" + run.headlines.length + ")",
+    body: [el("p", "muted", "The last two days of Swedish headlines from the Google News RSS search: " + run.query), ...rows] };
+}
+
+// Tab: the score parsed for each headline (red up, green down).
+function scores(run) {
+  const rows = run.headlines.map((h) => {
+    const row = el("div", "row");
+    row.append(el("div", "", h.title), el("div", "score " + (h.score > 0 ? "up" : h.score < 0 ? "down" : ""), signed(h.score)));
+    return row;
+  });
+  const count = run.headlines.filter((h) => typeof h.score === "number").length;
+  return { label: "Scores (" + count + " of " + run.headlines.length + ")",
+    body: [el("p", "muted", "The first {...} in the LLM's reply is read as JSON: a score per headline number, from -1 (price down) " +
+      "to +1 (price up), 0 if unrelated. A headline the LLM skipped shows – and is left out of the average."), ...rows] };
+}
+
+// Tabs: the prompt sent to the LLM in one call, and its raw reply.
+function promptTab(run) {
+  return { label: "Prompt", body: [run.prompt ? el("div", "pre", run.prompt) : el("p", "muted", "Not reached in this run.")] };
+}
+function replyTab(run) {
+  return { label: "LLM reply", body: [run.reply ? el("div", "pre", run.reply) : el("p", "muted", "Not reached in this run.")] };
+}
+
+// Tab: how the average score became the shift, and every hour in Swedish time (SEK/kWh). Shown here only, not released.
+function forecast(run) {
+  const table = el("table"), head = el("tr");
+  for (const h of ["Hour (SEK/kWh)", run.base_model, run.model]) head.append(el("th", "", h));
+  table.append(head);
+  for (const f of run.forecast || []) {
+    const row = el("tr");
+    const hour = new Date(f.time_utc).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm", dateStyle: "short", timeStyle: "short" });
+    for (const v of [hour, f.base.toFixed(5), f.shifted.toFixed(5)]) row.append(el("td", "", v));
+    table.append(row);
+  }
+  return { label: "Forecast shift (" + percent(run.shift) + ")",
+    body: [el("p", "muted", "Average score " + signed(run.score) + " × " + run.max_shift * 100 + " % = " + percent(run.shift) +
+      ". Every hour of " + (run.base_model || "the served forecast") + " (the forecast the chat serves) becomes price + shift × |price| (" +
+      run.hours + " hours). It is shown here only and not released, so the chat and /mcp never see it."),
+      ...(run.run_url ? [newTabLink("Workflow run", run.run_url)] : []), ...(run.forecast?.length ? [table] : [])] };
+}
+
+load();
 </script>
 </body>
 </html>`;
