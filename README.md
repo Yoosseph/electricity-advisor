@@ -34,7 +34,7 @@ elprisetjustnu.se, ENTSO-E, SMHI
 | `model-baseline` | `models/baseline.py` | Price at the same hour 24 h earlier |
 | `model-xgboost` | `models/xgboost_hourly_price.py` | `XGBoost`: weather, demand, calendar and lagged prices (evaluation only, since same-hour weather is not known in advance). `XGBoost forecaster`: calendar and lagged prices only, retrained on all data for each forecast |
 | `model-chronos` | `models/chronos2.py` | Chronos-2 (amazon/chronos-2), pretrained, zero-shot on the price history |
-| `model-news` | `models/news_sentiment.py` | Proof of concept: an LLM scores the last two days of Swedish energy headlines (Google News) from -1 to +1, and the served forecast is shifted by up to 10 % in that direction. Each run is posted to `/api/sentiment` and shown by the **Sentiment analysis** button in the chat (headlines, prompt, the LLM's reply, scores, the shift, the hourly forecast, what `get_news_sentiment` returns and any error; **Run now** starts it). Not scored (no historical news), so released without the gate and never served by default; compared on `/settings/live` |
+| `model-news` | `models/news_sentiment.py` | Proof of concept: an LLM scores the last two days of Swedish energy headlines (Google News) from -1 to +1, and the served forecast is shifted by up to 10 % in that direction. Each run is posted to `/api/sentiment` and shown on `/settings/sentiment` (headlines, prompt, the LLM's reply, scores, the shift, the hourly forecast, what `get_news_sentiment` returns and any error; **Run now** starts it). Not scored (no historical news), so released without the gate and never served by default; compared on `/settings/live` |
 
 Every model uses the same train/validation/test split (defined in `models/baseline.py`). Running a workflow with task `evaluate` scores the model on validation (or on `test`, once, at the end) and posts its parameters, split, runtime and MAE/RMSE/R² to `/settings/models`.
 
@@ -46,7 +46,7 @@ GitHub's own schedule skips runs when GitHub is busy, so the Worker's cron (`wor
 
 - `ingest` every hour at :17
 - baseline, XGBoost and Chronos-2 forecasts daily at 13:45, after tomorrow's prices are published
-- news sentiment only when started manually (`model-news` on GitHub, or **Run now** in the chat's Sentiment analysis dialog)
+- news sentiment only when started manually (`model-news` on GitHub, or **Run now** on `/settings/sentiment`)
 
 ## MCP server and chat
 

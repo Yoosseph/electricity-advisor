@@ -326,7 +326,7 @@ async function newsSentiment(env) {
 }
 
 // The latest news sentiment run as stored by POST /api/sentiment, with its time in Swedish time. Also serves
-// GET /api/sentiment (the chat's "Sentiment analysis" button). Throws if no run has been stored yet.
+// GET /api/sentiment (/settings/sentiment). Throws if no run has been stored yet.
 export async function latestSentiment(env) {
   let row = null;
   try {

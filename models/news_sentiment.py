@@ -9,10 +9,10 @@ Each run does five steps:
                 There is no historical news, so it has no validation score: the release gate is skipped and /mcp never
                 picks it by default.
     5. Post     the whole run (headlines, prompt, the LLM's raw reply, scores, shift, hourly forecast, any error) to
-                /api/sentiment, even if a step failed. The "Sentiment analysis" button in the chat shows the latest run,
+                /api/sentiment, even if a step failed. /settings/sentiment shows the latest run,
                 and the chat's get_news_sentiment tool answers from it.
 
-Started manually: the workflow model-news on GitHub, or "Run now" in the chat's "Sentiment analysis" dialog.
+Started manually: the workflow model-news on GitHub, or "Run now" on /settings/sentiment.
 
 Run from the project root (needs NVIDIA_API_KEY; without SITE_URL and INGEST_TOKEN nothing is uploaded):
     python models/news_sentiment.py
@@ -96,7 +96,7 @@ def shift_forecast(forecast, score):
 
 
 def post_run(run):
-    """Step 5: store the run on the site (/api/sentiment), for the chat's button and its get_news_sentiment tool."""
+    """Step 5: store the run on the site (/api/sentiment), for /settings/sentiment and the get_news_sentiment tool."""
     token = os.environ.get("INGEST_TOKEN")
     if not (os.environ.get("SITE_URL") and token):
         return
@@ -113,7 +113,7 @@ def workflow_run_url():
 
 
 def main():
-    # Everything the "Sentiment analysis" dialog shows. Posted even if a step fails, with the error, so it can be debugged there.
+    # Everything /settings/sentiment shows. Posted even if a step fails, with the error, so it can be debugged there.
     run = {"query": QUERY, "headlines": [], "prompt": "", "reply": "", "score": 0.0, "max_shift": MAX_SHIFT, "shift": 0.0,
            "base_model": None, "model": MODEL, "hours": 0, "forecast": [], "run_url": workflow_run_url()}
     try:
