@@ -1852,8 +1852,8 @@ ${BASE_CSS}
   <div class="bar"><label for="day">Run from</label><input type="date" id="day"><button id="latest">Latest</button>
     <span class="muted" id="days" style="margin: 0"></span></div>
   <div id="list">Loading…</div>
-  <div class="card"><h2>Graph (SEK/kWh)</h2>
-    <p class="muted">The real price, the news sentiment forecast (the served forecast shifted by each day's run), then the models without it.</p>
+  <div id="graph"><p class="muted">The real price, the news sentiment forecast (the served forecast shifted by each day's run), then the
+    models without it, in SEK/kWh.</p>
     <div class="range tabs"><button data-days="7">7 days</button><button data-days="30">30 days</button><button data-days="36500">All</button></div>
     <div class="chart"><canvas id="chart"></canvas></div><p class="muted" id="graphNote" hidden></p></div>
 </main>
@@ -1874,7 +1874,7 @@ const percent = (v) => (v > 0 ? "+" : "") + (v * 100).toFixed(1) + " %";        
 
 // A run (GET /api/sentiment): the picked day's, or the latest. Its error first if it failed, the summary chips, and one
 // tab per part of the run. Only redrawn when the run changes, and the open tab is kept, so nothing jumps while Run now waits.
-const TABS = [["headlines", headlines], ["scores", scores], ["prompt", promptTab], ["reply", replyTab], ["forecast", forecast]];
+const TABS = [["headlines", headlines], ["scores", scores], ["prompt", promptTab], ["reply", replyTab], ["forecast", forecast], ["graph", graphTab]];
 let shown, tab = "headlines", day = "";  // day: YYYY-MM-DD picked in the calendar, "" for the latest run
 async function load() {
   const run = await (await fetch("/api/sentiment" + (day ? "?date=" + day : ""))).json();
@@ -1890,6 +1890,7 @@ async function load() {
     tab = id;
     bar.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.tab === id));
     panel.replaceChildren(...views.find(([v]) => v === id)[1].body);
+    if (id === "graph") graph(graphDays);  // drawn once it is visible, so the chart gets its size
   };
   for (const [id, view] of views) {
     const b = el("button", "", view.label);
@@ -1922,7 +1923,6 @@ $("run").onclick = async () => {
     const run = await load();
     if (run.created && run.created !== before) {
       $("run").disabled = false;
-      graph(graphDays);
       return status(run.error ? "Finished with an error (below)." : "Finished.");
     }
   }
@@ -1997,6 +1997,13 @@ function forecast(run) {
       ...(run.run_url ? [newTabLink("Workflow run", run.run_url)] : []), ...(run.forecast?.length ? [table] : [])] };
 }
 
+// Tab: the graph. Its element is moved into the panel, so the chart and the picked range stay between tabs and days.
+const GRAPH = $("graph");
+GRAPH.remove();
+function graphTab() {
+  return { label: "Graph", body: [GRAPH] };
+}
+
 // Graph: the real price, the news sentiment forecast (GET /api/sentiment/forecasts), then every released model
 // (GET /api/live, as on Live comparison), the model the sentiment shifts first. Plain models are dashed.
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
@@ -2005,7 +2012,7 @@ const COLORS = [css("--accent"), "#2a9d8f", "#e0a400", "#7a5cc7"];
 let chart, graphDays = 7;
 async function graph(days) {
   graphDays = days;
-  document.querySelectorAll("[data-days]").forEach((b) => b.classList.toggle("on", +b.dataset.days === days));
+  GRAPH.querySelectorAll("[data-days]").forEach((b) => b.classList.toggle("on", +b.dataset.days === days));
   const [live, news] = await Promise.all([fetch("/api/live?days=" + days), fetch("/api/sentiment/forecasts?days=" + days)].map((r) => r.then((x) => x.json())));
   const hours = new Map(), at = (t) => hours.get(t) || hours.set(t, { time: t, actual: null, f: {} }).get(t);
   for (const r of live) {
@@ -2041,10 +2048,9 @@ async function graph(days) {
     },
   });
 }
-document.querySelectorAll("[data-days]").forEach((b) => (b.onclick = () => graph(+b.dataset.days)));
+GRAPH.querySelectorAll("[data-days]").forEach((b) => (b.onclick = () => graph(+b.dataset.days)));
 
 load();
-graph(7);
 </script>
 </body>
 </html>`;
