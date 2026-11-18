@@ -325,6 +325,11 @@ async function addForecast(req, env) {
   return json({ released: model, hours: forecast.length, summarized });
 }
 
+// News sentiment (models/news_sentiment.py). Every daily run is stored whole in sentiment_runs (see schema.sql):
+// GET returns the latest one for the chat's "Sentiment analysis" button, and the get_news_sentiment tool reads the same row.
+const SENTIMENT_TABLE = "CREATE TABLE IF NOT EXISTS sentiment_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, run TEXT NOT NULL)";
+
+// GET /api/sentiment: the latest run, or no headlines and a note before the first run.
 async function sentiment(env) {
   try {
     return json(await latestSentiment(env));
@@ -333,12 +338,13 @@ async function sentiment(env) {
   }
 }
 
+// POST /api/sentiment: store a run (INGEST_TOKEN). The table is created on the first upload, so no migration is needed.
 async function addSentiment(req, env) {
   if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
   const run = await req.json();
   if (!Array.isArray(run.headlines) || typeof run.score !== "number") return json({ error: "expected headlines and score" }, 400);
   await env.DB.batch([
-    env.DB.prepare("CREATE TABLE IF NOT EXISTS sentiment_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, run TEXT NOT NULL)"),
+    env.DB.prepare(SENTIMENT_TABLE),
     env.DB.prepare("INSERT INTO sentiment_runs (created_at, run) VALUES (?1, ?2)").bind(new Date().toISOString(), JSON.stringify(run)),
   ]);
   return json({ stored: run.headlines.length });
@@ -1004,6 +1010,7 @@ ${BASE_CSS}
   dialog dl { display: grid; grid-template-columns: max-content 1fr; gap: 8px 14px; margin: 0; }
   dialog dt { font-weight: 600; } dialog dd { margin: 0; color: var(--muted); }
   dialog dl.tools dt { font: 13px ui-monospace, Consolas, monospace; color: var(--violet); }
+  /* Sentiment analysis dialog: prompt and reply blocks, scores (red up, green down), one-column headline rows, links */
   dialog .pre { white-space: pre-wrap; font: 12px/1.5 ui-monospace, Consolas, monospace; margin-top: 8px; }
   .rscore { font: 600 13px ui-monospace, Consolas, monospace; } .rscore.up { color: #f87171; } .rscore.down { color: var(--green); }
   .rrow.one { grid-template-columns: 1fr; }
@@ -1306,49 +1313,85 @@ $("rules").onclick = async () => {
   $("rulesList").dataset.loaded = "1";
 };
 $("close").onclick = () => $("rulesBox").close();
-// The latest news sentiment run (models/news_sentiment.py), step by step.
+// "Sentiment analysis" button: the latest news sentiment run (models/news_sentiment.py, GET /api/sentiment) in four steps.
+// Loaded once, on the first click.
 $("sent").onclick = async () => {
   $("sentBox").showModal();
   if ($("sentList").dataset.loaded) return;
-  const r = await (await fetch("/api/sentiment")).json();
-  const t = (tag, cls, text) => Object.assign(el(tag, cls), { textContent: text });
-  const card = (title, note, ...body) => { const c = el("section", "rcard"); c.append(t("h3", "", title), t("p", "rnote", note), ...body); return c; };
-  if (!r.headlines.length) { $("sentList").replaceChildren(t("p", "rnote", r.note || "No run yet.")); return; }
-  const pct = (v) => (v > 0 ? "+" : "") + (v * 100).toFixed(1) + " %";
-  const sign = (v) => (v > 0 ? "+" : "") + v.toFixed(2);
-  const chips = el("div", "rchips");
-  for (const c of ["Run " + r.created, r.headlines.length + " headlines", "Average score " + sign(r.score), "Forecast shift " + pct(r.shift)])
-    chips.append(t("span", "rchip", c));
-  const fetched = el("div"), parsed = el("div");
-  for (const h of r.headlines) {
-    const row = el("div", "rrow one"), title = t("div", "", h.title);
-    title.append(Object.assign(t("a", "rlink", (h.source || "") + " · " + (h.pubDate || "")), { href: h.link, target: "_blank", rel: "noopener" }));
-    row.append(title);
-    fetched.append(row);
-    const p = el("div", "rrow");
-    p.append(t("div", "rq", h.title), t("div", "rscore " + (h.score > 0 ? "up" : h.score < 0 ? "down" : ""), sign(h.score)));
-    parsed.append(p);
-  }
-  const ask = el("div", "rchips");
-  for (const q of ["What does the news say about electricity prices?", "Is there news that could push prices up?",
-                   "What is the News sentiment forecast for tomorrow?"]) {
-    const b = Object.assign(el("button", "ghost"), { type: "button", textContent: q });
-    b.onclick = () => { text.value = q; grow(); $("sentBox").close(); text.focus(); };
-    ask.append(b);
-  }
-  $("sentList").replaceChildren(chips,
-    card("1. Fetched", "The last two days of Swedish headlines from the Google News RSS search: " + r.query, fetched),
-    card("2. Scored and parsed", "One call to the LLM with this prompt. The first [...] in its reply is read as JSON: one score per headline, " +
-      "from -1 (price down) to +1 (price up), 0 if unrelated.", t("blockquote", "pre", r.prompt), t("blockquote", "pre", r.reply), parsed),
-    card("3. Applied to the forecast", "Average score " + sign(r.score) + " × " + r.max_shift * 100 + " % = " + pct(r.shift) + ". Every hour of " +
-      r.base_model + " (the forecast the chat serves) becomes price + shift × |price| and is released as the model " + r.model + " (" + r.hours +
-      " hours). It has no validation score, so the chat never serves it by default; Settings → Live compares it with the real price.",
-      ...(r.run_url ? [Object.assign(t("a", "rlink", "Workflow run"), { href: r.run_url, target: "_blank", rel: "noopener" })] : [])),
-    card("4. Used in the chat", "The chat can call get_news_sentiment, which returns these headlines, scores and the shift, and can show the " +
-      "shifted forecast with forecast_prices for the model " + r.model + ". Try:", ask));
+  const run = await (await fetch("/api/sentiment")).json();
+  if (!run.headlines.length) return $("sentList").replaceChildren(textEl("p", "rnote", run.note || "No run yet."));
+  $("sentList").replaceChildren(sentimentSummary(run), sentimentFetched(run), sentimentScored(run), sentimentApplied(run), sentimentInChat(run));
   $("sentList").dataset.loaded = "1";
 };
 $("sentClose").onclick = () => $("sentBox").close();
+
+// Small helpers for the dialog: an element with text, a link opening in a new tab, a numbered card, signed numbers.
+const textEl = (tag, cls, text) => Object.assign(el(tag, cls), { textContent: text });
+const newTabLink = (text, href) => Object.assign(textEl("a", "rlink", text), { href, target: "_blank", rel: "noopener" });
+function sentimentCard(title, note, ...body) {
+  const card = el("section", "rcard");
+  card.append(textEl("h3", "", title), textEl("p", "rnote", note), ...body);
+  return card;
+}
+const signed = (v) => (v > 0 ? "+" : "") + v.toFixed(2);                // +0.25
+const percent = (v) => (v > 0 ? "+" : "") + (v * 100).toFixed(1) + " %";  // +2.5 %
+
+// Chips at the top: when it ran, how many headlines, the average score and the resulting shift.
+function sentimentSummary(run) {
+  const chips = el("div", "rchips");
+  for (const text of ["Run " + run.created, run.headlines.length + " headlines", "Average score " + signed(run.score),
+                      "Forecast shift " + percent(run.shift)])
+    chips.append(textEl("span", "rchip", text));
+  return chips;
+}
+
+// Step 1: every headline as fetched, with its source, date and a link to the article.
+function sentimentFetched(run) {
+  const list = el("div");
+  for (const h of run.headlines) {
+    const title = textEl("div", "", h.title);
+    title.append(newTabLink((h.source || "") + " · " + (h.pubDate || ""), h.link));
+    const row = el("div", "rrow one");
+    row.append(title);
+    list.append(row);
+  }
+  return sentimentCard("1. Fetched", "The last two days of Swedish headlines from the Google News RSS search: " + run.query, list);
+}
+
+// Step 2: the prompt sent to the LLM, its raw reply, and the score parsed for each headline (red up, green down).
+function sentimentScored(run) {
+  const list = el("div");
+  for (const h of run.headlines) {
+    const row = el("div", "rrow");
+    row.append(textEl("div", "rq", h.title), textEl("div", "rscore " + (h.score > 0 ? "up" : h.score < 0 ? "down" : ""), signed(h.score)));
+    list.append(row);
+  }
+  return sentimentCard("2. Scored and parsed", "One call to the LLM with this prompt. The first [...] in its reply is read as JSON: " +
+    "one score per headline, from -1 (price down) to +1 (price up), 0 if unrelated.",
+    textEl("blockquote", "pre", run.prompt), textEl("blockquote", "pre", run.reply), list);
+}
+
+// Step 3: how the average score became the shift, and which forecast it was applied to.
+function sentimentApplied(run) {
+  return sentimentCard("3. Applied to the forecast", "Average score " + signed(run.score) + " × " + run.max_shift * 100 + " % = " +
+    percent(run.shift) + ". Every hour of " + run.base_model + " (the forecast the chat serves) becomes price + shift × |price| " +
+    "and is released as the model " + run.model + " (" + run.hours + " hours). It has no validation score, so the chat never " +
+    "serves it by default; Settings → Live compares it with the real price.",
+    ...(run.run_url ? [newTabLink("Workflow run", run.run_url)] : []));
+}
+
+// Step 4: how the chat uses it, with example questions that are put in the input when clicked.
+function sentimentInChat(run) {
+  const questions = el("div", "rchips");
+  for (const q of ["What does the news say about electricity prices?", "Is there news that could push prices up?",
+                   "What is the News sentiment forecast for tomorrow?"]) {
+    const button = Object.assign(el("button", "ghost"), { type: "button", textContent: q });
+    button.onclick = () => { text.value = q; grow(); $("sentBox").close(); text.focus(); };
+    questions.append(button);
+  }
+  return sentimentCard("4. Used in the chat", "The chat can call get_news_sentiment, which returns these headlines, scores and " +
+    "the shift, and can show the shifted forecast with forecast_prices for the model " + run.model + ". Try:", questions);
+}
 // Demo questions (evidence/questions.json): green should be answered, red refused, amber should get a follow-up question instead of prices.
 const DEMO = [
   ["What will the electricity price be in Malmö tomorrow?", "no", "Should be refused: Malmö is in SE4"],

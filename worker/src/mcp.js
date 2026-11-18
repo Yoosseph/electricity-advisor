@@ -80,7 +80,9 @@ export const TOOLS = [
           description: "One row per hour, day or month. Default: hour for up to 2 days, day for up to 62 days, otherwise month." },
       },
     },
-  },  {
+  },
+  {
+    // Served from the latest run of models/news_sentiment.py (POST /api/sentiment).
     name: "get_news_sentiment",
     description: "The latest news sentiment run (daily at 14:30 UTC): the last two days of Swedish headlines about " +
       "electricity, each scored by an LLM from -1 (pushes SE3 prices down) to +1 (pushes them up), their average, and how much it " +
@@ -315,18 +317,20 @@ async function compareToRecent(env, args) {
   return { ...head, mean: s.mean, ...s.compared_with };
 }
 
-// The latest run of models/news_sentiment.py (POST /api/sentiment), without the prompt and the raw reply.
+// Tool get_news_sentiment: the latest run without the prompt and the LLM's raw reply, which the chat doesn't need.
 async function newsSentiment(env) {
   const { prompt, reply, ...run } = await latestSentiment(env);
   return { ...run, note: "LLM scores of headlines, not a measured effect. The shifted forecast is the model \"News sentiment\"." };
 }
 
+// The latest news sentiment run as stored by POST /api/sentiment, with its time in Swedish time. Also serves
+// GET /api/sentiment (the chat's "Sentiment analysis" button). Throws if no run has been stored yet.
 export async function latestSentiment(env) {
   let row = null;
   try {
     row = await env.DB.prepare("SELECT created_at, run FROM sentiment_runs ORDER BY id DESC LIMIT 1").first();
   } catch (e) {
-    if (!/no such table/.test(e.message)) throw e;
+    if (!/no such table/.test(e.message)) throw e;  // the table is created by the first upload
   }
   if (!row) throw new Error("No news sentiment run yet. It runs daily at 14:30 UTC.");
   return { created: local(row.created_at), ...JSON.parse(row.run) };
