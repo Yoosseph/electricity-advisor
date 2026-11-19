@@ -91,30 +91,37 @@ const PAGES = {
 const MOVED = { "/chat": "/", "/data": "/settings/data", "/docs": "/settings/docs", "/models": "/settings/models",
   "/forecasts": "/settings/forecasts", "/live": "/settings/live" };
 
+// Every page and API route. Called (and awaited) by fetch below, which turns any error into a JSON 500.
+async function route(req, env) {
+  const url = new URL(req.url);
+  if (url.pathname in MOVED) return Response.redirect(url.origin + MOVED[url.pathname] + url.search, 301);
+  if (url.pathname in PAGES) return new Response(PAGES[url.pathname](url).replace("</head>", FAVICON + "</head>"), { headers: { "content-type": "text/html; charset=utf-8" } });
+  if (url.pathname === "/api/chat" && req.method === "POST") return chat(req, env);
+  if (url.pathname === "/api/rules") return json(rules(env));
+  if (url.pathname === "/api/sentiment/run" && req.method === "POST") return runSentiment(req, env);
+  if (url.pathname === "/api/sentiment/forecasts") return sentimentForecasts(url, env);
+  if (url.pathname === "/api/sentiment") return req.method === "POST" ? addSentiment(req, env) : sentiment(url, env);
+  if (url.pathname === "/mcp") return handleMcp(req, env);
+  if (url.pathname === "/api/forecasts") return req.method === "POST" ? addForecast(req, env) : forecasts(env);
+  if (url.pathname === "/api/weather") return req.method === "POST" ? addWeather(req, env) : weather(url, env);
+  if (url.pathname === "/api/covariates") return req.method === "POST" ? addCovariates(req, env) : covariates(url, env);
+  if (url.pathname === "/api/live") return live(url, env);
+  if (url.pathname === "/api/keys") return keys(req, url, env);
+  if (url.pathname === "/api/results") return req.method === "POST" ? addResult(req, env) : results(env);
+  if (url.pathname === "/api/hourly") return hourly(url, env);
+  if (url.pathname === "/api/latest") return latest(env);
+  if (url.pathname === "/api/ingest" && req.method === "POST") return ingest(req, env);
+  if (url.pathname === "/api/summaries") return req.method === "POST" ? summaries(url, req, env) : daySummary(url, env);
+  return new Response("Not found", { status: 404 });
+}
+
 export default {
+  // Errors in any route become a JSON 500 with the message (awaited, so async errors are caught too) and go to the logs.
   async fetch(req, env) {
-    const url = new URL(req.url);
     try {
-      if (url.pathname in MOVED) return Response.redirect(url.origin + MOVED[url.pathname] + url.search, 301);
-      if (url.pathname in PAGES) return new Response(PAGES[url.pathname](url).replace("</head>", FAVICON + "</head>"), { headers: { "content-type": "text/html; charset=utf-8" } });
-      if (url.pathname === "/api/chat" && req.method === "POST") return chat(req, env);
-      if (url.pathname === "/api/rules") return json(rules(env));
-      if (url.pathname === "/api/sentiment/run" && req.method === "POST") return runSentiment(req, env);
-      if (url.pathname === "/api/sentiment/forecasts") return sentimentForecasts(url, env);
-      if (url.pathname === "/api/sentiment") return req.method === "POST" ? addSentiment(req, env) : sentiment(url, env);
-      if (url.pathname === "/mcp") return handleMcp(req, env);
-      if (url.pathname === "/api/forecasts") return req.method === "POST" ? addForecast(req, env) : forecasts(env);
-      if (url.pathname === "/api/weather") return req.method === "POST" ? addWeather(req, env) : weather(url, env);
-      if (url.pathname === "/api/covariates") return req.method === "POST" ? addCovariates(req, env) : covariates(url, env);
-      if (url.pathname === "/api/live") return live(url, env);
-      if (url.pathname === "/api/keys") return keys(req, url, env);
-      if (url.pathname === "/api/results") return req.method === "POST" ? addResult(req, env) : results(env);
-      if (url.pathname === "/api/hourly") return hourly(url, env);
-      if (url.pathname === "/api/latest") return latest(env);
-      if (url.pathname === "/api/ingest" && req.method === "POST") return ingest(req, env);
-      if (url.pathname === "/api/summaries") return req.method === "POST" ? summaries(url, req, env) : daySummary(url, env);
-      return new Response("Not found", { status: 404 });
+      return await route(req, env);
     } catch (e) {
+      console.error(req.method, new URL(req.url).pathname, e);
       return json({ error: String(e) }, 500);
     }
   },
