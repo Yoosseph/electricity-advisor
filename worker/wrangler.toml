@@ -7,6 +7,10 @@ binding = "DB"
 database_name = "electricity-advisor"
 database_id = "4722155a-8373-43ca-8e92-cff013ce3c5b"
 
+# Workers AI: bge-m3 embeddings for the chat's common-question pre-filter (src/prefilter.js).
+[ai]
+binding = "AI"
+
 # Cloudflare starts the GitHub workflows on time (see SCHEDULE in src/index.js); GitHub's own schedule skips runs when busy.
 [triggers]
 crons = ["17 * * * *", "45 13 * * *", "30 14 * * *"]
@@ -14,4 +18,11 @@ crons = ["17 * * * *", "45 13 * * *", "30 14 * * *"]
 [vars]
 GITHUB_REPO = "Yoosseph/electricity-advisor"
 NVIDIA_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"  # used by /chat
+# Common-question pre-filter (src/prefilter.js). Calibrate with scripts/calibrate.mjs before lowering the threshold.
+# They can also be changed in the Cloudflare dashboard (Settings > Variables) without a code change; the next
+# deploy sets them back to these values.
+SIMILARITY_THRESHOLD = "0.80"  # best cosine similarity needed for an instant answer
+MARGIN = "0.03"                # and its lead over the second-best intent
+PREFILTER_TIMEOUT_MS = "300"   # embedding slower than this: the LLM answers
+PREFILTER = "on"               # "off" sends every question to the LLM
 # deployed by GitHub Actions (.github/workflows/deploy.yml)

@@ -33,6 +33,9 @@
 //   POST /mcp                                   MCP server for LLMs, needs "Authorization: Bearer <API key>" (see mcp.js)
 
 import { ANSWERED, SKIPPED, TOOLS, callTool, handleMcp, sha256 } from "./mcp.js";
+import { answerFromCommonQuestions, describe as describePrefilter } from "./prefilter.js";
+import COMMON from "../../pipeline/common_questions.json";
+import INTENT_VECTORS from "./intent-vectors.json";  // built by pipeline/embed_intents.py
 import { MAX_WINDOW, daysOf, rebuildSummaries, summarizeConfirmed, summarizeForecast } from "./summaries.js";
 import ZONES from "../../evidence/config/zones.json";
 import SE_ZONES from "./se-zones.json";
@@ -179,6 +182,7 @@ async function hourly(url, env) {
 // Chat on /chat: an NVIDIA Nemotron model (NVIDIA_MODEL in wrangler.toml, key in the NVIDIA_API_KEY secret) answers
 // with the same tools as /mcp. The answer is streamed as lines of JSON while it is made:
 // {"think"} reasoning, {"tool", "args"} a tool call, {"text"} part of the answer, {"error"}.
+// A question that means the same as a common question gets its answer at once, without the model (prefilter.js).
 // The forecasts /mcp serves right now, from the same tool: the default model first, then the other released ones.
 async function forecasts(env) {
   try {
@@ -232,7 +236,8 @@ function rules(env) {
     prompt: SYSTEM_PROMPT.replace("{now}", "<current time>").replace(/\s*\n/g, " "),
     tools: TOOLS.map(({ name, description }) => ({ name, description, examples: EXAMPLES[name] || [] })),
     limits: { "Messages sent to the model": HISTORY, "Tool rounds per answer": STEPS, "Tokens per model call": MAX_TOKENS,
-      "Reasoning": "On, unless the user picks Fast answers" },
+      "Reasoning": "On, unless the user picks Fast answers",
+      "Common-question pre-filter": describePrefilter(env, COMMON, INTENT_VECTORS) },
   };
 }
 
@@ -240,6 +245,14 @@ async function respond(env, messages, send, reasoning) {
   if (!env.NVIDIA_API_KEY) return send({ text: "The assistant is not connected yet." });
   const outOfScope = checkScope(String(messages.at(-1)?.content || ""));
   if (outOfScope) return send({ text: outOfScope });
+  // Semantic pre-filter: a common question gets its answer without the model. Returns null on no match or any failure.
+  if (messages.at(-1)?.role === "user") {
+    const fast = await answerFromCommonQuestions(env, String(messages.at(-1).content || ""), COMMON, INTENT_VECTORS);
+    if (fast) {
+      send({ tool: "common_answer", args: JSON.stringify({ id: fast.intent, score: Number(fast.score.toFixed(3)) }) });
+      return send({ text: fast.text });
+    }
+  }
   const now = new Date().toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" }).slice(0, 16);
   const history = [
     { role: "system", content: SYSTEM_PROMPT.replace("{now}", now) },
@@ -1354,6 +1367,7 @@ const STEP = {
   get_prices: (a) => ["Checked prices" + (a.date ? " for " + a.date : ""), "var(--green)"],
   forecast_prices: (a) => ["Loaded the forecast" + (a.model ? " (" + a.model + ")" : ""), "var(--violet)"],
   get_weather_forecast: (a) => ["Checked the weather forecast" + (a.date ? " for " + a.date : ""), "var(--cyan)"],
+  common_answer: (a) => ["Answered from the common questions (" + a.id + ", similarity " + a.score + ")", "var(--green)"],
   get_history: (a) => ["Looked up " + (a.measures || ["price"]).join(", ") + " for " + a.from + (a.to && a.to !== a.from ? " to " + a.to : ""), "var(--amber)"],
 };
 

@@ -1,0 +1,1 @@
+{"model":"@cf/baai/bge-m3","hash":null,"dims":0,"vectors":[],"note":"Not built yet: run python -m pipeline.embed_intents (deploy.yml does it before every deploy). Until then the chat pre-filter is off and every question goes to the LLM."}
