@@ -6,6 +6,8 @@
 //   Forecasts:        POST /api/forecasts summarizes every day the released forecast covers, per model.
 //   POST /api/summaries?from=&to= recomputes stored days, e.g. once for the history after deploying.
 // A summary is only rewritten when its numbers change, so created_at stays the time its release arrived.
+// Every function works on one bidding zone (zones.js); SE3's summaries are in price_summaries, SE4's in price_summaries_se4.
+import { DEFAULT_ZONE, table } from "./zones.js";
 
 const TZ = "Europe/Stockholm";
 const HOUR = 36e5;
@@ -64,9 +66,9 @@ function summarize(day, points, before) {
 }
 
 // Confirmed prices of the Swedish days from..to, as points per day.
-async function confirmedByDay(env, from, to) {
+async function confirmedByDay(env, from, to, zone) {
   const { results } = await env.DB.prepare(
-    `SELECT time_utc, "Time", "SEK_per_kWh" AS price FROM hourly WHERE time_utc >= ?1 AND time_utc <= ?2 AND "SEK_per_kWh" IS NOT NULL ORDER BY time_utc`
+    `SELECT time_utc, "Time", "SEK_per_kWh" AS price FROM ${table("hourly", zone)} WHERE time_utc >= ?1 AND time_utc <= ?2 AND "SEK_per_kWh" IS NOT NULL ORDER BY time_utc`
   ).bind(utcFrom(from), utcTo(to)).all();
   const days = {};
   for (const r of results) {
@@ -78,21 +80,21 @@ async function confirmedByDay(env, from, to) {
 
 // Summarize the confirmed prices of these Swedish days. A day with missing hours is still summarized (marked
 // incomplete), so the tools answer from the real prices rather than a forecast.
-export async function summarizeConfirmed(env, days) {
+export async function summarizeConfirmed(env, days, zone = DEFAULT_ZONE) {
   days = [...new Set(days)].sort();
   if (!days.length) return [];
-  const confirmed = await confirmedByDay(env, addDays(days[0], -30), days.at(-1));
+  const confirmed = await confirmedByDay(env, addDays(days[0], -30), days.at(-1), zone);
   const done = days.filter((d) => confirmed[d]?.length > 0);
-  await store(env, "confirmed", "", done.map((d) => [d, summarize(d, confirmed[d], confirmed)]));
+  await store(env, "confirmed", "", done.map((d) => [d, summarize(d, confirmed[d], confirmed)]), zone);
   return done;
 }
 
 // Summarize a model's released forecast for these Swedish days (the newest forecast per hour, as /mcp serves it).
-export async function summarizeForecast(env, model, days) {
+export async function summarizeForecast(env, model, days, zone = DEFAULT_ZONE) {
   days = [...new Set(days)].sort();
   if (!days.length) return [];
   const { results } = await env.DB.prepare(
-    `SELECT time_utc, "SEK_per_kWh" AS price FROM forecasts WHERE model = ?1 AND time_utc >= ?2 AND time_utc <= ?3 ORDER BY time_utc`
+    `SELECT time_utc, "SEK_per_kWh" AS price FROM ${table("forecasts", zone)} WHERE model = ?1 AND time_utc >= ?2 AND time_utc <= ?3 ORDER BY time_utc`
   ).bind(model, utcFrom(days[0]), utcTo(days.at(-1))).all();
   const points = {};
   for (const r of results) {
@@ -101,8 +103,8 @@ export async function summarizeForecast(env, model, days) {
   }
   const done = days.filter((d) => points[d]?.length);
   if (!done.length) return [];
-  const before = await confirmedByDay(env, addDays(done[0], -30), addDays(done.at(-1), -1));
-  await store(env, "forecast", model, done.map((d) => [d, summarize(d, points[d], before)]));
+  const before = await confirmedByDay(env, addDays(done[0], -30), addDays(done.at(-1), -1), zone);
+  await store(env, "forecast", model, done.map((d) => [d, summarize(d, points[d], before)]), zone);
   return done;
 }
 
@@ -110,27 +112,28 @@ export async function summarizeForecast(env, model, days) {
 export const daysOf = (timesUtc) => [...new Set(timesUtc.map((t) => localDay(Date.parse(t))))];
 
 // Recompute the summaries of the Swedish days from..to: confirmed prices, and every model with a forecast for them.
-export async function rebuildSummaries(env, from, to) {
+export async function rebuildSummaries(env, from, to, zone = DEFAULT_ZONE) {
   const days = [];
   for (let d = from; d <= to; d = addDays(d, 1)) days.push(d);
-  const { results } = await env.DB.prepare("SELECT DISTINCT model FROM forecasts WHERE time_utc >= ?1 AND time_utc <= ?2")
+  const { results } = await env.DB.prepare(`SELECT DISTINCT model FROM ${table("forecasts", zone)} WHERE time_utc >= ?1 AND time_utc <= ?2`)
     .bind(utcFrom(from), utcTo(to)).all();
   const forecasts = {};
-  for (const { model } of results) forecasts[model] = (await summarizeForecast(env, model, days)).length;
-  return { from, to, confirmed_days: (await summarizeConfirmed(env, days)).length, forecast_days: forecasts };
+  for (const { model } of results) forecasts[model] = (await summarizeForecast(env, model, days, zone)).length;
+  return { zone, from, to, confirmed_days: (await summarizeConfirmed(env, days, zone)).length, forecast_days: forecasts };
 }
 
 // One statement for all days (D1 limits the queries per request). The table is created on first use, like
 // weather_forecast, so an existing database needs no migration.
-async function store(env, kind, model, summaries) {
+async function store(env, kind, model, summaries, zone) {
   if (!summaries.length) return;
+  const t = table("price_summaries", zone);
   await env.DB.batch([
     env.DB.prepare(
-      "CREATE TABLE IF NOT EXISTS price_summaries (kind TEXT NOT NULL, model TEXT NOT NULL, date TEXT NOT NULL, " +
+      `CREATE TABLE IF NOT EXISTS ${t} (kind TEXT NOT NULL, model TEXT NOT NULL, date TEXT NOT NULL, ` +
         "summary TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (kind, model, date))"
     ),
     env.DB.prepare(
-      "INSERT INTO price_summaries (kind, model, date, summary, created_at) " +
+      `INSERT INTO ${t} (kind, model, date, summary, created_at) ` +
         "SELECT ?1, ?2, json_extract(value, '$[0]'), json_extract(value, '$[1]'), ?3 FROM json_each(?4) WHERE true " +
         "ON CONFLICT(kind, model, date) DO UPDATE SET summary = excluded.summary, created_at = excluded.created_at " +
         "WHERE summary != excluded.summary"

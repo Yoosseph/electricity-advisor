@@ -1,12 +1,40 @@
 """Send model runs (shown on /models) and forecasts (served by /mcp) to the site. Used by every model script.
 
 Needs SITE_URL and INGEST_TOKEN to upload; without them the run is only printed.
+
+Every model script runs for one bidding zone: --zone SE4 (or ZONE=SE4), default SE3. Its data, runs and forecasts are
+that zone's, and the release gate compares with that zone's baseline. The zones are in pipeline/bidding_zones.json.
 """
 import json
 import os
+import sys
+from pathlib import Path
 
 import pandas as pd
 import requests
+
+BIDDING_ZONES = json.loads((Path(__file__).resolve().parents[1] / "pipeline" / "bidding_zones.json").read_text(encoding="utf-8"))
+DEFAULT_ZONE = BIDDING_ZONES["default"]
+
+
+def _zone():
+    """--zone SE4 / --zone=SE4 on the command line, else the ZONE environment variable, else SE3."""
+    args = sys.argv[1:]
+    zone = next((a.split("=", 1)[1] for a in args if a.startswith("--zone=")), None)
+    if zone is None and "--zone" in args and args.index("--zone") + 1 < len(args):
+        zone = args[args.index("--zone") + 1]
+    zone = (zone or os.environ.get("ZONE") or DEFAULT_ZONE).upper()
+    if zone not in BIDDING_ZONES["zones"]:
+        raise SystemExit(f"unknown bidding zone {zone}; covered: {', '.join(BIDDING_ZONES['zones'])}")
+    return zone
+
+
+ZONE = _zone()
+
+
+def zone_param(sep="&"):
+    """The ?zone= part of a site URL for ZONE ("" for SE3, whose tables are the original ones)."""
+    return "" if ZONE == DEFAULT_ZONE else f"{sep}zone={ZONE}"
 
 
 def raise_for_site(r):
@@ -25,6 +53,7 @@ def report(model, params, split, evaluated_on, metrics, seconds):
     env = os.environ
     run = {
         "model": model,
+        "zone": ZONE,
         "params": params,
         "split": split,
         "evaluated_on": evaluated_on,
@@ -66,26 +95,26 @@ BASELINE = "Naive baseline"
 
 
 def upload_forecast(model, forecast):
-    """Release a forecast (SEK/kWh series indexed by UTC hour) to the site, where /mcp serves it.
+    """Release a forecast (SEK/kWh series indexed by UTC hour) of ZONE to the site, where /mcp serves it.
 
     Gate: any model other than the baseline is only released if its latest validation MAE on
-    /models is at least as good as the baseline's.
+    /models is at least as good as the baseline's in the same zone.
     """
     env = os.environ
     rows = [{"time_utc": t.strftime("%Y-%m-%dT%H:%M:%SZ"), "SEK_per_kWh": round(float(v), 5)} for t, v in forecast.items()]
-    print(f"{model} forecast: {len(rows)} hours" + (f", {rows[0]['time_utc']} to {rows[-1]['time_utc']}" if rows else ""))
+    print(f"{model} {ZONE} forecast: {len(rows)} hours" + (f", {rows[0]['time_utc']} to {rows[-1]['time_utc']}" if rows else ""))
     if not rows or not (env.get("SITE_URL") and env.get("INGEST_TOKEN")):
         return
     site = env["SITE_URL"].rstrip("/")
     if model != BASELINE:
         mae = {}
-        for run in requests.get(site + "/api/results", timeout=30).json():  # newest first; the gate uses validation only
-            if run.get("evaluated_on") == "val":
+        for run in requests.get(site + "/api/results" + zone_param("?"), timeout=30).json():  # newest first; validation only
+            if run.get("evaluated_on") == "val" and run.get("zone", DEFAULT_ZONE) == ZONE:
                 mae.setdefault(run["model"], run["metrics"]["MAE"])
         if model not in mae or mae[model] > mae.get(BASELINE, float("inf")):
-            print(f"gate: not released (validation MAE {mae.get(model)} vs baseline {mae.get(BASELINE)})")
+            print(f"gate: not released (validation MAE {mae.get(model)} vs baseline {mae.get(BASELINE)} in {ZONE})")
             return
-    r = requests.post(site + "/api/forecasts", json={"model": model, "version": env.get("GITHUB_SHA", "")[:7], "forecast": rows},
+    r = requests.post(site + "/api/forecasts" + zone_param("?"), json={"model": model, "version": env.get("GITHUB_SHA", "")[:7], "forecast": rows},
                       headers={"Authorization": f"Bearer {env['INGEST_TOKEN']}"}, timeout=30)
     raise_for_site(r)
     print("released, served through", site + "/mcp")

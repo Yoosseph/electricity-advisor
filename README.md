@@ -2,7 +2,7 @@
 
 [![ingest](https://github.com/Yoosseph/electricity-advisor/actions/workflows/ingest.yml/badge.svg)](https://github.com/Yoosseph/electricity-advisor/actions/workflows/ingest.yml) [![model-baseline](https://github.com/Yoosseph/electricity-advisor/actions/workflows/baseline.yml/badge.svg)](https://github.com/Yoosseph/electricity-advisor/actions/workflows/baseline.yml) [![model-xgboost](https://github.com/Yoosseph/electricity-advisor/actions/workflows/xgboost.yml/badge.svg)](https://github.com/Yoosseph/electricity-advisor/actions/workflows/xgboost.yml) [![model-chronos](https://github.com/Yoosseph/electricity-advisor/actions/workflows/chronos.yml/badge.svg)](https://github.com/Yoosseph/electricity-advisor/actions/workflows/chronos.yml)
 
-Forecasts the hourly electricity spot price in the SE3 zone (Sweden) and answers household questions such as "when is electricity cheapest tomorrow?". Confirmed prices and model forecasts are served to LLMs through an MCP server and a chat page.
+Forecasts the hourly electricity spot price in the SE3 and SE4 bidding zones (Sweden) and answers household questions such as "when is electricity cheapest tomorrow?". Confirmed prices and model forecasts are served to LLMs through an MCP server and a chat page.
 
 ## How it works
 
@@ -13,7 +13,8 @@ elprisetjustnu.se, ENTSO-E, SMHI
   -> /mcp and the chat on /           -> confirmed prices and forecasts for LLMs and users
 ```
 
-- **Data sources:** elprisetjustnu.se (SE3 day-ahead prices; from 2025-10-01 the four 15-minute prices of each hour are averaged), ENTSO-E (day-ahead load forecast), SMHI (weather) and Open-Meteo (weather forecasts as they were 72 h before each hour, the covariates of Chronos-2 V3; stored apart from the hourly table and served at `/api/covariates`).
+- **Bidding zones:** `pipeline/bidding_zones.json` lists the covered zones (SE3, SE4) with their ENTSO-E area and SMHI stations (SE3: Visingsö A, Växjö A, Falsterbo A, Växjö Sol; SE4: Malmö A, Falsterbo A, Lund Sol). The pipeline, the models and the Worker all read it. SE3 keeps the original D1 tables; every other zone gets its own copy with the zone as suffix (`hourly_se4`, ...), created on its first request, so adding a zone migrates nothing and a zone can be removed with `DROP TABLE`. Every data endpoint and MCP tool takes `zone` (default SE3); the chat picks the zone from the place in the question. Check a new zone's stations with `python -m pipeline.check_stations --zone SE4`. A zone with full history (from 2022-11-01) takes about 11 MB in D1, plus about 5 MB a year of forecasts and summaries.
+- **Data sources:** elprisetjustnu.se (day-ahead prices per zone; from 2025-10-01 the four 15-minute prices of each hour are averaged), ENTSO-E (day-ahead load forecast), SMHI (weather) and Open-Meteo (weather forecasts as they were 72 h before each hour, the covariates of Chronos-2 V3; stored apart from the hourly table and served at `/api/covariates`).
 - **Ingest:** `pipeline/` (converted from the KNIME workflow `XGboost 1.knwf`) builds one row per UTC hour and uploads it to the Worker. Missing values stay empty instead of dropping the hour, and timestamps carry a UTC offset, so DST days have no duplicates.
 - **Models:** `models/` scores each model on the same split and releases forecasts for the 24 hours after the last known price.
 - **Site:** `worker/` stores everything in D1 and serves the chat `/` and, under Settings, the dashboard `/settings`, the CSV view `/settings/data`, the API docs `/settings/docs`, model results `/settings/models`, released forecasts `/settings/forecasts` and the live comparison `/settings/live`. The old addresses redirect.
@@ -22,9 +23,9 @@ elprisetjustnu.se, ENTSO-E, SMHI
 
 | Path | Contents |
 |---|---|
-| `pipeline/` | `sources.py` fetches the three sources, `build.py` builds the hourly dataset, `upload.py` sends it to the site |
+| `pipeline/` | `bidding_zones.json` the covered zones and their stations, `check_stations.py` checks a zone's sources, `sources.py` fetches the three sources, `build.py` builds the hourly dataset, `upload.py` sends it to the site, `answers.py` answers the common questions in `common_questions.json` |
 | `models/` | `baseline.py`, `xgboost_hourly_price.py`, `chronos2.py`, `chronos2_tuned.py` (adapter in `weights/chronos2-weather`), and `report.py` (posts results and forecasts to the site) |
-| `worker/` | Cloudflare Worker: `src/index.js` (site and API), `src/mcp.js` (MCP server), `schema.sql` (D1 tables) |
+| `worker/` | Cloudflare Worker: `src/index.js` (site and API), `src/mcp.js` (MCP server), `src/zones.js` (zone tables), `schema.sql` (D1 tables) |
 | `.github/workflows/` | `ingest`, `model-baseline`, `model-xgboost`, `model-chronos`, `model-news` |
 
 ## Models and results
@@ -37,7 +38,7 @@ elprisetjustnu.se, ENTSO-E, SMHI
 | `model-chronos` | `models/chronos2_tuned.py` | `Chronos-2 V3`: Chronos-2 with a LoRA adapter fine-tuned on prices and weather forecasts (temperature in Stockholm, Göteborg, Örebro and their average 100 m wind, each as forecast 72 h before). `--train` makes the adapter |
 | `model-news` | `models/news_sentiment.py` | Proof of concept on the last two days of Swedish energy headlines (Google News). The script groups headlines about the same story, an LLM only picks a letter per story (more or less power, more or less demand in the next two days, or other), and the script turns the letters into a direction and a score from -1 to +1 (stories up minus down, over relevant stories). The Chronos-2 V3 forecast would shift by score × 20 % of each hour's price. Each run is posted to `/api/sentiment`, kept, and shown on `/settings/sentiment`: headlines, prompt, the LLM's reply, scores, the shift, the hourly forecast and any error, for the latest run or any day picked in the calendar, plus a graph of the shifted forecast against the real price and the other models. Live comparison shows it as `Chronos-2 V3 + news`. **Run now** starts a run. Nothing reaches the chat or `/mcp`: the shifted forecast is not released until it is calibrated |
 
-Every model uses the same train/validation/test split (defined in `models/baseline.py`). Running a workflow with task `evaluate` scores the model on validation (or on `test`, once, at the end) and posts its parameters, split, runtime and MAE/RMSE/R² to `/settings/models`.
+Every model script takes `--zone SE4` (default SE3) and the workflows run every zone (input `zone` for one). Runs carry their zone, and the release gate compares with the baseline of the same zone. Chronos-2 V3 runs for SE3 only: its adapter and covariates are SE3's. Every model uses the same train/validation/test split (defined in `models/baseline.py`). Running a workflow with task `evaluate` scores the model on validation (or on `test`, once, at the end) and posts its parameters, split, runtime and MAE/RMSE/R² to `/settings/models`.
 
 A model other than the baseline is only released if its latest validation MAE is at least as good as the baseline's (`models/report.py`). `/settings/live` compares every released forecast with the real price once it is published.
 
@@ -78,7 +79,7 @@ npx wrangler secret put NVIDIA_API_KEY              # optional, for the chat: a 
 npx wrangler deploy                                 # prints the site URL
 ```
 
-In GitHub, add the repository secrets `ENTSOE_API_KEY`, `SITE_URL` (the URL from deploy) and `INGEST_TOKEN` (same value as above). Then run the `ingest` workflow once manually with start `2022-11-01` to backfill. The weather covariates are backfilled with `python -m pipeline.build --covariates-only --start 2022-10-31` (with `SITE_URL` and `INGEST_TOKEN` set); after that every ingest run keeps them up to date.
+In GitHub, add the repository secrets `ENTSOE_API_KEY`, `SITE_URL` (the URL from deploy) and `INGEST_TOKEN` (same value as above). Then run the `ingest` workflow once manually with start `2022-11-01` to backfill (for a new zone: first `python -m pipeline.check_stations --zone SE4` locally, then the `ingest` workflow with zone `SE4` and start `2022-11-01`, which also stores its price summaries, then each model workflow with task `evaluate` and zone `SE4`). The weather covariates are backfilled with `python -m pipeline.build --covariates-only --start 2022-10-31` (with `SITE_URL` and `INGEST_TOKEN` set); after that every ingest run keeps them up to date.
 
 Local test of the site: in `worker/`, put `INGEST_TOKEN=<anything>` in `.dev.vars`, run `npx wrangler d1 execute electricity-advisor --local --file schema.sql` and `npx wrangler dev`, then run the pipeline and models with `SITE_URL=http://localhost:8787` and that token.
 In GitHub, add the repository secrets `ENTSOE_API_KEY`, `SITE_URL` (the URL from deploy), `INGEST_TOKEN` (same value as above) and `NVIDIA_API_KEY` (for `model-news`). Then run the `ingest` workflow once manually with start `2022-11-01` to backfill.

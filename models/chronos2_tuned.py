@@ -5,7 +5,7 @@ results on /models compare directly. Two differences: weights/chronos2-weather i
 on the data before VAL_START only, and the model also gets COVARIATES (temperature in Stockholm, Göteborg and Örebro and
 their average 100 m wind, each hour as forecast 72 h before, from GET /api/covariates) for the context and for the day it
 predicts. The covariates and settings were chosen in the experiments on the branch forecast-improvement-experiments.
-Loading the adapter needs `peft`.
+Loading the adapter needs `peft`. SE3 only: the adapter and the covariate cities are SE3's (--zone other than SE3 exits).
 
 Run from the project root (the first run downloads the base model, about 0.5 GB):
     python models/chronos2_tuned.py              # score on validation
@@ -25,7 +25,10 @@ from sklearn.metrics import mean_absolute_error, root_mean_squared_error, r2_sco
 
 from baseline import TEST_END, TEST_START, TZ, VAL_END, VAL_START, load, load_covariates
 from chronos2 import CONTEXT_DAYS, DEVICE, MODEL_ID, TARGET, forecast_days
-from report import period, report, upload_forecast, window_metrics
+from report import DEFAULT_ZONE, ZONE, period, report, upload_forecast, window_metrics
+
+if ZONE != DEFAULT_ZONE:
+    raise SystemExit(f"{__file__}: Chronos-2 V3 is fine-tuned on {DEFAULT_ZONE} only, not {ZONE}")
 
 MODEL = "Chronos-2 V3"  # v1 is "Chronos-2" (chronos2.py, zero-shot), which keeps running for comparison
 ADAPTER = Path(__file__).parent / "weights" / "chronos2-weather"  # LoRA adapter on top of MODEL_ID

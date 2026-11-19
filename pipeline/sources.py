@@ -1,42 +1,60 @@
 """Fetch and parse the three sources used in the KNIME workflow (XGboost 1.knwf).
 
 Every function returns hourly values on a UTC index, where each timestamp is the
-start of the hour the value describes.
+start of the hour the value describes. Every source is fetched for one bidding zone (zone="SE3" by default); the
+ENTSO-E area, SMHI stations and Open-Meteo cities of each zone are in bidding_zones.json.
 """
 import io
+import json
 import os
 import time
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 import pandas as pd
 import requests
 
 TZ = "Europe/Stockholm"
-ZONE = "SE3"
+BIDDING_ZONES = json.loads((Path(__file__).parent / "bidding_zones.json").read_text(encoding="utf-8"))
+ZONES = list(BIDDING_ZONES["zones"])  # the zones the site covers
+ZONE = BIDDING_ZONES["default"]       # SE3, the zone of the original tables
+
+
+def zone_config(zone):
+    if zone not in BIDDING_ZONES["zones"]:
+        raise SystemExit(f"unknown bidding zone {zone!r}; covered: {', '.join(ZONES)}")
+    return BIDDING_ZONES["zones"][zone]
+
+
+def parse_zones(text):
+    """'all', 'SE3' or 'SE3,SE4' -> list of covered zones."""
+    zones = ZONES if text in (None, "", "all") else [z.strip().upper() for z in text.split(",") if z.strip()]
+    for z in zones:
+        zone_config(z)
+    return zones
 
 PRICE_URL = "https://www.elprisetjustnu.se/api/v1/prices/{y}/{md}_{zone}.json"
 
 ENTSOE_URL = "https://web-api.tp.entsoe.eu/api"
-ENTSOE_SE3 = "10Y1001A1001A46L"
 
 SMHI_URL = "https://opendata-download-metobs.smhi.se/api/version/latest/parameter/{p}/station/{s}/period/{period}/data.csv"
-# column: (SMHI parameter, station, value covers the hour ending at the timestamp)
-SMHI = {
-    "Temperature":    (1, 84050, False),
-    "Wind Speed":     (4, 64510, False),
-    "Cloud Coverage": (16, 52240, False),
-    "Sunshine":       (10, 64565, True),
-    "Radiation":      (11, 64565, True),
+# column: (SMHI parameter, value covers the hour ending at the timestamp). The station per zone is in bidding_zones.json.
+SMHI_PARAMETERS = {
+    "Temperature":    (1, False),
+    "Wind Speed":     (4, False),
+    "Cloud Coverage": (16, False),
+    "Sunshine":       (10, True),
+    "Radiation":      (11, True),
 }
 
 # SMHI point forecast (snow1g). Only these three training features have a forecast; each one is taken at the
-# position of the station its training observations come from (see SMHI above), so the values match the model inputs.
+# position of the station its training observations come from (stations in bidding_zones.json), so the values match
+# the model inputs. column: snow1g parameter (°C at 2 m, m/s at 10 m, octas -> %)
 SMHI_FORECAST_URL = "https://opendata-download-metfcst.smhi.se/api/category/snow1g/version/1/geotype/point/lon/{lon}/lat/{lat}/data.json"
-# column: (snow1g parameter, station name, lat, lon)
 SMHI_FORECAST = {
-    "Temperature":    ("air_temperature",     "Visingsö A", 58.0948, 14.4058),   # station 84050, °C at 2 m
-    "Wind Speed":     ("wind_speed",          "Växjö A",    56.8463, 14.8296),   # station 64510, m/s at 10 m
-    "Cloud Coverage": ("cloud_area_fraction", "Falsterbo A", 55.3837, 12.8166),  # station 52240, octas -> %
+    "Temperature":    "air_temperature",
+    "Wind Speed":     "wind_speed",
+    "Cloud Coverage": "cloud_area_fraction",
 }
 
 # Weather covariates for Chronos-2 V3, from Open-Meteo, no key (chosen in the experiments on the branch
@@ -45,7 +63,7 @@ SMHI_FORECAST = {
 # the day it predicts, and a 72 h old forecast exists then for every hour of that day. That archive starts on
 # PREVIOUS_RUNS_START; earlier hours (only needed for training) come from short-lead forecasts.
 OPEN_METEO_MODEL = "gfs_seamless"  # pinned: Open-Meteo's default "best match" switches models over time
-COVARIATE_CITIES = {"sthlm": (59.3346, 18.0632), "gbg": (57.7089, 11.9746), "orebro": (59.2741, 15.2066)}
+# The cities per zone are covariate_cities in bidding_zones.json (SE3: sthlm, gbg, orebro).
 COVARIATE_VARIABLES = ["temperature_2m", "wind_speed_100m"]  # stored per city, e.g. wind_speed_100m_gbg
 PREVIOUS_RUNS_URL = "https://previous-runs-api.open-meteo.com/v1/forecast"
 HISTORICAL_FORECAST_URL = "https://historical-forecast-api.open-meteo.com/v1/forecast"
@@ -79,11 +97,12 @@ def get(url, waits=(5, 15, 30, 60, 120), **params):
         time.sleep(wait)
 
 
-def prices(first_day, last_day):
+def prices(first_day, last_day, zone=ZONE):
     """SEK_per_kWh for the local days first_day..last_day. Quarter-hours are averaged per hour."""
+    zone_config(zone)
     rows = []
     for day in pd.date_range(first_day, last_day, freq="D"):
-        r = get(PRICE_URL.format(y=day.year, md=day.strftime("%m-%d"), zone=ZONE))
+        r = get(PRICE_URL.format(y=day.year, md=day.strftime("%m-%d"), zone=zone))
         if r.status_code == 404:  # not published yet
             continue
         r.raise_for_status()
@@ -119,14 +138,15 @@ def parse_entsoe(xml_text):
     return s.groupby(s.index.floor("h")).mean() if len(s) else s
 
 
-def demand(start_utc, end_utc):
-    """Demand_MW: ENTSO-E day-ahead total load forecast for SE3, fetched in 100-day chunks."""
+def demand(start_utc, end_utc, zone=ZONE):
+    """Demand_MW: ENTSO-E day-ahead total load forecast for the zone, fetched in 100-day chunks."""
+    area = zone_config(zone)["entsoe"]
     key = os.environ["ENTSOE_API_KEY"]
     parts = []
     for a in pd.date_range(start_utc, end_utc, freq="100D"):
         b = min(a + pd.Timedelta(days=100), end_utc)
         r = get(ENTSOE_URL, securityToken=key, documentType="A65", processType="A01",
-                outBiddingZone_Domain=ENTSOE_SE3,
+                outBiddingZone_Domain=area,
                 periodStart=a.strftime("%Y%m%d%H%M"), periodEnd=b.strftime("%Y%m%d%H%M"))
         if "Acknowledgement_MarketDocument" in r.text[:300]:
             reason = " ".join(e.text for e in ET.fromstring(r.text).iter() if e.tag.endswith("text") and e.text)
@@ -149,14 +169,16 @@ def parse_smhi(text):
     return pd.Series(pd.to_numeric(df["value"], errors="coerce").to_numpy(), index=t)
 
 
-def weather(start_utc):
-    """SMHI observations. corrected-archive (checked history) is only fetched when start_utc
+def weather(start_utc, zone=ZONE):
+    """SMHI observations at the zone's stations. corrected-archive (checked history) is only fetched when start_utc
     is older than ~3 months; latest-months covers the rest. The archive wins on overlap."""
     periods = ["latest-months"]
     if start_utc < pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=90):
         periods.append("corrected-archive")
+    stations = zone_config(zone)["stations"]
     cols = {}
-    for col, (param, station, ends_hour) in SMHI.items():
+    for col, (param, ends_hour) in SMHI_PARAMETERS.items():
+        station = stations[col]["station"]
         s = pd.Series(dtype=float, index=pd.DatetimeIndex([], tz="UTC"))
         for period in periods:
             r = get(SMHI_URL.format(p=param, s=station, period=period))
@@ -181,12 +203,14 @@ def parse_smhi_forecast(data, parameter):
     return pd.Series(points, dtype=float).sort_index()
 
 
-def weather_forecast():
-    """Latest SMHI forecast of Temperature, Wind Speed and Cloud Coverage (in the training units: °C, m/s, %).
+def weather_forecast(zone=ZONE):
+    """Latest SMHI forecast at the zone's stations of Temperature, Wind Speed and Cloud Coverage (in the training units: °C, m/s, %).
     Returns (DataFrame on a UTC index, the forecast's referenceTime). The whole parameter set is fetched and the
     three values picked here, because a comma-separated ?parameters= filter can come back with only the first one."""
+    stations = zone_config(zone)["stations"]
     cols, ref = {}, None
-    for col, (parameter, _, lat, lon) in SMHI_FORECAST.items():
+    for col, parameter in SMHI_FORECAST.items():
+        lat, lon = stations[col]["lat"], stations[col]["lon"]
         r = get(SMHI_FORECAST_URL.format(lat=f"{lat:.4f}", lon=f"{lon:.4f}"))
         r.raise_for_status()
         data = r.json()
@@ -197,10 +221,17 @@ def weather_forecast():
     return df, ref
 
 
-def _open_meteo(url, suffix, first_day, last_day):
+def covariate_columns(zone=ZONE):
+    """The covariate columns of a zone, e.g. temperature_2m_sthlm (the order of the table)."""
+    cities = zone_config(zone).get("covariate_cities", {})
+    return [f"{v}_{c}" for v in COVARIATE_VARIABLES for c in cities]
+
+
+def _open_meteo(url, suffix, first_day, last_day, zone):
     """One column per variable and city, hourly UTC, for the UTC days first_day..last_day (YYYY-MM-DD)."""
     frames = []
-    for city, (lat, lon) in COVARIATE_CITIES.items():
+    for city, point in zone_config(zone).get("covariate_cities", {}).items():
+        lat, lon = point["lat"], point["lon"]
         for _ in range(5):
             r = get(url, latitude=lat, longitude=lon, timezone="GMT", models=OPEN_METEO_MODEL, start_date=first_day,
                     end_date=last_day, hourly=",".join(v + suffix for v in COVARIATE_VARIABLES))
@@ -214,15 +245,17 @@ def _open_meteo(url, suffix, first_day, last_day):
     return pd.concat(frames, axis=1)
 
 
-def weather_covariates(start_utc, end_utc):
-    """Temperature and 100 m wind per city for the hours start_utc <= t < end_utc, each as forecast 72 h before
-    (short-lead forecasts before PREVIOUS_RUNS_START)."""
+def weather_covariates(start_utc, end_utc, zone=ZONE):
+    """Temperature and 100 m wind per city of the zone for the hours start_utc <= t < end_utc, each as forecast 72 h before
+    (short-lead forecasts before PREVIOUS_RUNS_START). Only zones with covariate_cities (SE3) have them."""
+    if not zone_config(zone).get("covariate_cities"):
+        raise ValueError(f"{zone} has no covariate cities")
     parts = []
     if start_utc < PREVIOUS_RUNS_START:
         parts.append(_open_meteo(HISTORICAL_FORECAST_URL, "", f"{start_utc:%Y-%m-%d}",
-                                 f"{min(end_utc, PREVIOUS_RUNS_START) - pd.Timedelta(hours=1):%Y-%m-%d}"))
+                                 f"{min(end_utc, PREVIOUS_RUNS_START) - pd.Timedelta(hours=1):%Y-%m-%d}", zone))
     if end_utc > PREVIOUS_RUNS_START:
         parts.append(_open_meteo(PREVIOUS_RUNS_URL, "_previous_day3", f"{max(start_utc, PREVIOUS_RUNS_START):%Y-%m-%d}",
-                                 f"{end_utc - pd.Timedelta(hours=1):%Y-%m-%d}"))
+                                 f"{end_utc - pd.Timedelta(hours=1):%Y-%m-%d}", zone))
     df = pd.concat(parts)
     return df[(df.index >= start_utc) & (df.index < end_utc) & ~df.index.duplicated()]

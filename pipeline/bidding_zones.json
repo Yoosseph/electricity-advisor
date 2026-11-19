@@ -1,0 +1,35 @@
+{
+  "note": "Bidding zones the site covers, read by pipeline/, models/ and the Worker. SE3 is the default and keeps the original tables (hourly, forecasts, ...); every other zone gets its own tables with the zone as suffix (hourly_se4, ...), created on the first upload. Each weather column is taken at one SMHI station, and the SMHI forecast of Temperature, Wind Speed and Cloud Coverage at that station's position. covariate_cities (SE3 only) are the Open-Meteo points of the Chronos-2 V3 covariates (temperature_2m_<city>, wind_speed_100m_<city>); a zone without them gets no covariates, and Chronos-2 V3 runs for SE3 only. Check new stations with: python -m pipeline.check_stations --zone SE4",
+  "default": "SE3",
+  "zones": {
+    "SE3": {
+      "name": "central Sweden",
+      "places": "Stockholm, Göteborg, Uppsala and Örebro",
+      "entsoe": "10Y1001A1001A46L",
+      "stations": {
+        "Temperature":    { "station": 84050, "name": "Visingsö A",  "lat": 58.0948, "lon": 14.4058 },
+        "Wind Speed":     { "station": 64510, "name": "Växjö A",     "lat": 56.8463, "lon": 14.8296 },
+        "Cloud Coverage": { "station": 52240, "name": "Falsterbo A", "lat": 55.3837, "lon": 12.8166 },
+        "Sunshine":       { "station": 64565, "name": "Växjö Sol" },
+        "Radiation":      { "station": 64565, "name": "Växjö Sol" }
+      },
+      "covariate_cities": {
+        "sthlm":  { "name": "Stockholm", "lat": 59.3346, "lon": 18.0632 },
+        "gbg":    { "name": "Göteborg",  "lat": 57.7089, "lon": 11.9746 },
+        "orebro": { "name": "Örebro",    "lat": 59.2741, "lon": 15.2066 }
+      }
+    },
+    "SE4": {
+      "name": "southern Sweden",
+      "places": "Malmö, Helsingborg, Lund, Kristianstad and Kalmar",
+      "entsoe": "10Y1001A1001A47J",
+      "stations": {
+        "Temperature":    { "station": 52350, "name": "Malmö A",     "lat": 55.5714, "lon": 13.0734 },
+        "Wind Speed":     { "station": 52240, "name": "Falsterbo A", "lat": 55.3837, "lon": 12.8166 },
+        "Cloud Coverage": { "station": 52240, "name": "Falsterbo A", "lat": 55.3837, "lon": 12.8166 },
+        "Sunshine":       { "station": 53445, "name": "Lund Sol" },
+        "Radiation":      { "station": 53445, "name": "Lund Sol" }
+      }
+    }
+  }
+}

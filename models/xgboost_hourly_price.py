@@ -1,4 +1,4 @@
-"""XGBoost for hourly SE3 prices (from Deividas' Xgboost_hourly_price.py), in two variants.
+"""XGBoost for hourly prices (SE3, or --zone SE4) (from Deividas' Xgboost_hourly_price.py), in two variants.
 
     XGBoost             Deividas' inputs (same-hour weather and demand, calendar) plus lagged prices.
                         Weather of the same hour is not known in advance, so this one is evaluated only.
