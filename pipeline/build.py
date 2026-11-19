@@ -35,7 +35,13 @@ def build(first_day, last_day):
 
     df = pd.DataFrame(index=grid)
     df["SEK_per_kWh"] = sources.prices(first_day, last_day)
-    df["Demand_MW"] = sources.demand(start, end)
+    # ENTSO-E is often down (e.g. HTTP 599 for hours), so demand must not stop the rest of the row. The site's
+    # upsert never overwrites a stored value with an empty one, so a later run fills these hours in.
+    try:
+        df["Demand_MW"] = sources.demand(start, end)
+    except (Exception, SystemExit) as e:  # SystemExit: ENTSO-E answered with an error document
+        print(f"::warning::ENTSO-E demand skipped: {e}")
+        df["Demand_MW"] = float("nan")
     df = df.join(sources.weather(start))
 
     df["time_utc"] = grid.strftime("%Y-%m-%dT%H:%M:%SZ")
