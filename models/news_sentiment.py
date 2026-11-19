@@ -18,6 +18,7 @@ Run from the project root (needs NVIDIA_API_KEY; without SITE_URL and INGEST_TOK
 import json
 import os
 import re
+import time
 import xml.etree.ElementTree as ET
 
 import pandas as pd
@@ -47,7 +48,12 @@ SITE = SITE_URL.rstrip("/")
 def fetch_headlines():
     """Step 1: the newest Google News items, each as {title, source, pubDate, link}."""
     params = {"q": QUERY, "hl": "sv", "gl": "SE", "ceid": "SE:sv"}  # Swedish results, as seen from Sweden
-    r = requests.get(NEWS_URL, params=params, headers=HEADERS, timeout=30)
+    for wait in (30, 60, 120, None):  # Google sometimes answers cloud servers (GitHub Actions) with 503 or 429 for a while
+        r = requests.get(NEWS_URL, params=params, headers=HEADERS, timeout=30)
+        if r.status_code not in (429, 500, 502, 503, 504) or wait is None:
+            break
+        print(f"Google News answered {r.status_code}, retrying in {wait} s")
+        time.sleep(wait)
     r.raise_for_status()
     items = ET.fromstring(r.content).iter("item")
     return [{field: item.findtext(field) for field in ("title", "source", "pubDate", "link")} for item in items][:MAX_HEADLINES]
