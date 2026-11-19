@@ -524,8 +524,8 @@ async function summaries(url, req, env) {
 
 // Shared by the dashboard and the /data page.
 const BASE_CSS = `
-  :root { --bg: #f7f7f5; --card: #fff; --text: #1d1d1b; --muted: #6b6b66; --line: #e3e3de; --accent: #2a6fdb; }
-  @media (prefers-color-scheme: dark) { :root { --bg: #161615; --card: #1f1f1d; --text: #ececea; --muted: #9a9a94; --line: #33332f; --accent: #6ea0ff; } }
+  /* One dark theme for every page, with clearly visible outlines (the same palette as the chat) */
+  :root { color-scheme: dark; --bg: #131516; --card: #181a1b; --text: #e8e6e3; --muted: #a8a095; --line: #3e4446; --accent: #6ea0ff; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
   main { max-width: 1100px; margin: 0 auto; padding: 24px 16px; }
   h1 { font-size: 22px; margin: 0 0 4px; }
@@ -572,7 +572,7 @@ ${BASE_CSS}
   .head h1 { margin: 0; }
   .btn { display: inline-block; padding: 7px 16px; border-radius: 6px; background: var(--accent); color: var(--card); font-weight: 600; font-size: 14px; text-decoration: none; }
   .btn:hover { opacity: .85; }
-  .btn.extra { background: #1e3a8a; color: #fff; }
+  .btn.extra { background: #1e3a8a; color: #fff; box-shadow: inset 0 0 0 1px #3b5bdb; }
   .bar { display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; }
   body.grid main { max-width: 1600px; }
   body.grid #charts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }
@@ -1051,7 +1051,7 @@ const CHAT_PAGE = `<!doctype html>
 <style>
 ${BASE_CSS}
   :root { --brand: #6366f1; --amber: #f59e0b; --green: #10b981; --violet: #8b5cf6; --cyan: #06b6d4;
-    --sky: #7dd3fc; color-scheme: dark; --bg: #0b0b0c; --card: #141416; --line: #26262b; --text: #ededf0; --muted: #8b8b94; }
+    --sky: #7dd3fc; color-scheme: dark; --bg: #131516; --card: #181a1b; --line: #3e4446; --text: #e8e6e3; --muted: #a8a095; }
   body { display: flex; flex-direction: column; height: 100dvh; font-family: Inter, system-ui, sans-serif;
     background: radial-gradient(ellipse 70% 45% at 50% -15%, rgba(99, 102, 241, .16), transparent 70%) var(--bg); }
   .wrap { width: 100%; max-width: 760px; margin: 0 auto; padding: 0 16px; box-sizing: border-box; }
