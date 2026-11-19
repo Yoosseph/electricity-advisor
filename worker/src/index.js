@@ -354,15 +354,23 @@ async function sentimentRows(env, sql, ...args) {
 }
 
 // GET /api/sentiment?date=YYYY-MM-DD: the latest run of that Swedish day (default: the latest run), with its time in
-// Swedish time and dates, every Swedish day that has a run (for the calendar).
+// Swedish time and dates, every Swedish day that has a run (for the calendar). Each forecast hour gets actual, the real
+// price from hourly as soon as it is published (null until then), so the page can show which forecast was closer.
 async function sentiment(url, env) {
   const rows = await sentimentRows(env, "SELECT id, created_at FROM sentiment_runs ORDER BY id");
   const dates = [...new Set(rows.map((r) => swedish(r.created_at).slice(0, 10)))];
   const date = url.searchParams.get("date");
   const pick = date ? rows.filter((r) => swedish(r.created_at).startsWith(date)).at(-1) : rows.at(-1);
   if (!pick) return json({ headlines: [], dates, note: date ? "No news sentiment run on " + date + "." : "No news sentiment run yet. It runs daily at 14:30 UTC (workflow model-news)." });
-  const { run } = await env.DB.prepare("SELECT run FROM sentiment_runs WHERE id = ?1").bind(pick.id).first();
-  return json({ created: swedish(pick.created_at), dates, ...JSON.parse(run) });
+  const run = JSON.parse((await env.DB.prepare("SELECT run FROM sentiment_runs WHERE id = ?1").bind(pick.id).first()).run);
+  const hours = run.forecast || [];
+  if (hours.length) {
+    const { results } = await env.DB.prepare(`SELECT time_utc, ${q("SEK_per_kWh")} AS price FROM hourly WHERE time_utc >= ?1 AND time_utc <= ?2`)
+      .bind(hours[0].time_utc, hours.at(-1).time_utc).all();
+    const price = new Map(results.map((r) => [r.time_utc, r.price]));
+    for (const f of hours) f.actual = price.get(f.time_utc) ?? null;
+  }
+  return json({ created: swedish(pick.created_at), dates, ...run });
 }
 
 // GET /api/sentiment/forecasts?days=N: every hour of the shifted forecasts from the last N days (default 7), oldest first,
@@ -1875,6 +1883,7 @@ ${BASE_CSS}
   .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
   .tabs button { padding: 6px 14px; font: inherit; font-size: 14px; }
   .score { font: 600 13px ui-monospace, Consolas, monospace; } .score.up { color: #d9532b; } .score.down { color: #2e9e5b; }
+  .better { color: #2e9e5b; font-weight: 600; } .worse { color: #d9532b; font-weight: 600; }
   .card.err { border-color: #d9532b; } .card.err h2 { color: #d9532b; }
   table { border-collapse: collapse; font: 12px ui-monospace, Consolas, monospace; }
   th, td { padding: 2px 14px 2px 0; text-align: right; } th:first-child, td:first-child { text-align: left; }
@@ -2023,21 +2032,34 @@ function replyTab(run) {
 }
 
 // Tab: how the average score became the shift, and every hour in Swedish time (SEK/kWh). Shown here only, not released.
+// With the real price (once published): the news sentiment cell is green where it is closer to the real price than the
+// forecast it shifted, red where it is further away, and Closer says which one won. Above the table, the MAE of both.
 function forecast(run) {
+  const hours = run.forecast || [], base = run.base_model || "Served forecast";
   const table = el("table"), head = el("tr");
-  for (const h of ["Hour (SEK/kWh)", run.base_model, run.model]) head.append(el("th", "", h));
+  for (const h of ["Hour (SEK/kWh)", base, run.model, "Real price", "Closer"]) head.append(el("th", "", h));
   table.append(head);
-  for (const f of run.forecast || []) {
+  for (const f of hours) {
     const row = el("tr");
     const hour = new Date(f.time_utc).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm", dateStyle: "short", timeStyle: "short" });
-    for (const v of [hour, f.base.toFixed(5), f.shifted.toFixed(5)]) row.append(el("td", "", v));
+    const known = f.actual != null, news = known && Math.abs(f.shifted - f.actual), plain = known && Math.abs(f.base - f.actual);
+    const result = !known || news === plain ? "" : news < plain ? "better" : "worse";
+    row.append(el("td", "", hour), el("td", "", f.base.toFixed(5)), el("td", result, f.shifted.toFixed(5)),
+      el("td", "", known ? f.actual.toFixed(5) : "–"), el("td", result, !known ? "–" : result === "better" ? run.model : result === "worse" ? base : "Same"));
     table.append(row);
   }
+  const known = hours.filter((f) => f.actual != null), mae = (key) => known.reduce((s, f) => s + Math.abs(f[key] - f.actual), 0) / known.length;
+  const wins = known.filter((f) => Math.abs(f.shifted - f.actual) < Math.abs(f.base - f.actual)).length;
+  const verdict = !known.length ? "The real prices are added here as soon as they are published (around 13:00 the day before)." :
+    "Real price known for " + known.length + " of " + hours.length + " hours. MAE " + base + ": " + mae("base").toFixed(4) + ", " + run.model + ": " +
+    mae("shifted").toFixed(4) + " SEK/kWh. " + run.model + " was closer in " + wins + " of " + known.length + " hours, so " +
+    (mae("shifted") < mae("base") ? "the news shift helped." : mae("shifted") > mae("base") ? "the news shift made it worse." : "it made no difference.");
   return { label: "Forecast shift (" + percent(run.shift) + ")",
     body: [el("p", "muted", "Average score " + signed(run.score) + " × " + run.max_shift * 100 + " % = " + percent(run.shift) +
       ". Every hour of " + (run.base_model || "the served forecast") + " (the forecast the chat serves) becomes price + shift × |price| (" +
       run.hours + " hours). It is shown here only and not released, so the chat and /mcp never see it."),
-      ...(run.run_url ? [newTabLink("Workflow run", run.run_url)] : []), ...(run.forecast?.length ? [table] : [])] };
+      ...(hours.length ? [el("p", known.length ? (mae("shifted") < mae("base") ? "better" : "worse") : "muted", verdict)] : []),
+      ...(run.run_url ? [newTabLink("Workflow run", run.run_url)] : []), ...(hours.length ? [table] : [])] };
 }
 
 // Tab: the graph. Its element is moved into the panel, so the chart and the picked range stay between tabs and days.
