@@ -376,6 +376,16 @@ async function sentiment(url, env) {
       .bind(hours[0].time_utc, hours.at(-1).time_utc).all();
     const price = new Map(results.map((r) => [r.time_utc, r.price]));
     for (const f of hours) f.actual = price.get(f.time_utc) ?? null;
+    // Every released model's forecast for the same hours (kept forever in forecasts, so any earlier day works too), so the
+    // page can apply the run's shift to each one. The model the run shifted keeps the exact values it shifted.
+    const { results: released } = await env.DB.prepare(
+      `SELECT model, time_utc, ${q("SEK_per_kWh")} AS price FROM forecasts WHERE model != 'News sentiment' AND time_utc >= ?1 AND time_utc <= ?2`
+    ).bind(hours[0].time_utc, hours.at(-1).time_utc).all();
+    run.models = [...new Set([run.base_model, ...released.map((r) => r.model).sort()])].filter(Boolean);
+    for (const f of hours) {
+      f.models = Object.fromEntries(run.models.map((m) => [m, released.find((r) => r.model === m && r.time_utc === f.time_utc)?.price ?? null]));
+      if (run.base_model) f.models[run.base_model] = f.base;
+    }
   }
   return json({ created: swedish(pick.created_at), dates, ...run });
 }
@@ -1892,7 +1902,7 @@ ${BASE_CSS}
   .score { font: 600 13px ui-monospace, Consolas, monospace; } .score.up { color: #d9532b; } .score.down { color: #2e9e5b; }
   .better { color: #2e9e5b; font-weight: 600; } .worse { color: #d9532b; font-weight: 600; }
   .card.err { border-color: #d9532b; } .card.err h2 { color: #d9532b; }
-  table { border-collapse: collapse; font: 12px ui-monospace, Consolas, monospace; }
+  table { border-collapse: collapse; font: 12px ui-monospace, Consolas, monospace; margin: 4px 0 18px; }
   th, td { padding: 2px 14px 2px 0; text-align: right; } th:first-child, td:first-child { text-align: left; }
   .chart { position: relative; height: 340px; }
 </style>
@@ -2039,33 +2049,57 @@ function replyTab(run) {
 }
 
 // Tab: how the average score became the shift, and every hour in Swedish time (SEK/kWh). Shown here only, not released.
-// With the real price (once published): the news sentiment cell is green where it is closer to the real price than the
-// forecast it shifted, red where it is further away, and Closer says which one won. Above the table, the MAE of both.
+// Every released model with the run's news shift applied (price + shift × |price|), hour by hour: a cell is green where the
+// shift brought that model closer to the real price, red where further away (hover shows the forecast without news).
+// Once real prices are in, a summary gives each model's MAE without and with the news, and which one does best with it.
 function forecast(run) {
-  const hours = run.forecast || [], base = run.base_model || "Served forecast";
+  const hours = run.forecast || [], models = run.models || [run.base_model].filter(Boolean);
+  const plain = (f, m) => f.models?.[m] ?? (m === run.base_model ? f.base : null);
+  const news = (v) => v + run.shift * Math.abs(v);
+  const err = (v, f) => Math.abs(v - f.actual);
   const table = el("table"), head = el("tr");
-  for (const h of ["Hour (SEK/kWh)", base, run.model, "Real price", "Closer"]) head.append(el("th", "", h));
+  for (const h of ["Hour (SEK/kWh)", ...models.map((m) => m + " + news"), "Real price", "Best with news"]) head.append(el("th", "", h));
   table.append(head);
   for (const f of hours) {
-    const row = el("tr");
+    const row = el("tr"), known = f.actual != null;
     const hour = new Date(f.time_utc).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm", dateStyle: "short", timeStyle: "short" });
-    const known = f.actual != null, news = known && Math.abs(f.shifted - f.actual), plain = known && Math.abs(f.base - f.actual);
-    const result = !known || news === plain ? "" : news < plain ? "better" : "worse";
-    row.append(el("td", "", hour), el("td", "", f.base.toFixed(5)), el("td", result, f.shifted.toFixed(5)),
-      el("td", "", known ? f.actual.toFixed(5) : "–"), el("td", result, !known ? "–" : result === "better" ? run.model : result === "worse" ? base : "Same"));
+    row.append(el("td", "", hour));
+    for (const m of models) {
+      const v = plain(f, m);
+      const cls = v == null || !known || err(news(v), f) === err(v, f) ? "" : err(news(v), f) < err(v, f) ? "better" : "worse";
+      row.append(Object.assign(el("td", cls, v == null ? "–" : news(v).toFixed(5)), { title: v == null ? "" : m + " without news: " + v.toFixed(5) }));
+    }
+    const best = known ? models.filter((m) => plain(f, m) != null).reduce((a, b) => (err(news(plain(f, b)), f) < err(news(plain(f, a)), f) ? b : a), null) : null;
+    row.append(el("td", "", known ? f.actual.toFixed(5) : "–"), el("td", "", best || "–"));
     table.append(row);
   }
-  const known = hours.filter((f) => f.actual != null), mae = (key) => known.reduce((s, f) => s + Math.abs(f[key] - f.actual), 0) / known.length;
-  const wins = known.filter((f) => Math.abs(f.shifted - f.actual) < Math.abs(f.base - f.actual)).length;
-  const verdict = !known.length ? "The real prices are added here as soon as they are published (around 13:00 the day before)." :
-    "Real price known for " + known.length + " of " + hours.length + " hours. MAE " + base + ": " + mae("base").toFixed(4) + ", " + run.model + ": " +
-    mae("shifted").toFixed(4) + " SEK/kWh. " + run.model + " was closer in " + wins + " of " + known.length + " hours, so " +
-    (mae("shifted") < mae("base") ? "the news shift helped." : mae("shifted") > mae("base") ? "the news shift made it worse." : "it made no difference.");
+
+  // Per model, over the hours with a real price and a forecast: MAE without and with news, and in how many hours it helped.
+  const known = hours.filter((f) => f.actual != null);
+  const stats = models.map((m) => {
+    const k = known.filter((f) => plain(f, m) != null), n = k.length;
+    const mae = (g) => k.reduce((s, f) => s + err(g(plain(f, m)), f), 0) / n;
+    return n && { m, n, without: mae((v) => v), with: mae(news), helped: k.filter((f) => err(news(plain(f, m)), f) < err(plain(f, m), f)).length };
+  }).filter(Boolean);
+  const best = stats.length && stats.reduce((a, b) => (b.with < a.with ? b : a));
+  const summary = el("table"), sh = el("tr");
+  for (const h of ["Model", "MAE", "MAE with news", "Change", "News helped"]) sh.append(el("th", "", h));
+  summary.append(sh);
+  for (const x of stats) {
+    const row = el("tr"), change = x.with - x.without;
+    row.append(el("td", x === best ? "better" : "", x.m), el("td", "", x.without.toFixed(4)), el("td", x === best ? "better" : "", x.with.toFixed(4)),
+      el("td", change < 0 ? "better" : change > 0 ? "worse" : "", (change > 0 ? "+" : "") + change.toFixed(4)), el("td", "", x.helped + " of " + x.n + " hours"));
+    summary.append(row);
+  }
+  const verdict = !stats.length ? "The real prices are added here as soon as they are published (around 13:00 the day before)." :
+    "Real price known for " + known.length + " of " + hours.length + " hours (SEK/kWh). Best with news: " + best.m + " (MAE " + best.with.toFixed(4) +
+    "). The news shift helped " + stats.filter((x) => x.with < x.without).length + " of " + stats.length + " models.";
   return { label: "Forecast shift (" + percent(run.shift) + ")",
     body: [el("p", "muted", "Average score " + signed(run.score) + " × " + run.max_shift * 100 + " % = " + percent(run.shift) +
-      ". Every hour of " + (run.base_model || "the served forecast") + " (the forecast the chat serves) becomes price + shift × |price| (" +
-      run.hours + " hours). It is shown here only and not released, so the chat and /mcp never see it."),
-      ...(hours.length ? [el("p", known.length ? (mae("shifted") < mae("base") ? "better" : "worse") : "muted", verdict)] : []),
+      ". The shift is applied to every released model: each hour becomes price + shift × |price|. The run itself shifted " +
+      (run.base_model || "the served forecast") + " (the forecast the chat serves). Shown here only and not released, so the chat and /mcp never see it. " +
+      "Green: closer to the real price than the same model without news; red: further away. Hover a value to see it without news."),
+      ...(hours.length ? [el("p", stats.length ? "" : "muted", verdict)] : []), ...(stats.length ? [summary] : []),
       ...(run.run_url ? [newTabLink("Workflow run", run.run_url)] : []), ...(hours.length ? [table] : [])] };
 }
 
