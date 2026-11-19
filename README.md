@@ -56,7 +56,7 @@ GitHub's own schedule skips runs when GitHub is busy, so the Worker's cron (`wor
 
 Six more tools answer questions about one Swedish day from a summary computed once when its prices are released (`worker/src/summaries.js`): `get_average_price`, `get_max_price` and `get_min_price` (the latter two with the hour it occurs), `get_cheapest_window` (cheapest block of 1-8 consecutive hours), `get_cheapest_hours` (cheapest and most expensive hours, and hours below a price) and `compare_to_recent_days` (against the 7 and 30 days before). Confirmed prices are summarized by `/api/ingest` once all hours of a day have a price, forecasts by `/api/forecasts` when a model releases one. They use the confirmed prices when they exist and otherwise the forecast. To fill in the history after deploying, call `POST /api/summaries?from=YYYY-MM-DD&to=YYYY-MM-DD` (same token as ingest, at most 92 days per call).
 
-By default it uses the released model with the lowest validation MAE. The chat on `/` answers with the same tools using an NVIDIA Nemotron model (`NVIDIA_MODEL` in `worker/wrangler.toml`).
+By default it uses the released model with the lowest validation MAE. The chat on `/` answers with the same tools, using the model picked in the chat: NVIDIA Nemotron (`NVIDIA_MODEL` in `worker/wrangler.toml`, Chat Completions API) or ChatGPT (`OPENAI_MODEL`, OpenAI's Responses API, which GPT-6.2 needs for tool calls).
 
 API keys are created with the `INGEST_TOKEN` and shown once. `-X DELETE` revokes a key, and a plain GET lists them:
 
@@ -80,6 +80,7 @@ npx wrangler d1 execute electricity-advisor --remote --file schema.sql
 npx wrangler secret put INGEST_TOKEN                # any long random string
 npx wrangler secret put GITHUB_TOKEN                # fine-grained token for this repo, Actions: Read and write
 npx wrangler secret put NVIDIA_API_KEY              # optional, for the chat: a free key from build.nvidia.com
+npx wrangler secret put OPENAI_API_KEY              # optional, for the ChatGPT option in the chat (platform.openai.com, paid)
 npx wrangler deploy                                 # prints the site URL
 ```
 
