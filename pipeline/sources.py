@@ -55,17 +55,28 @@ session = requests.Session()
 session.headers["User-Agent"] = "electricity-advisor (course project)"
 
 
-def get(url, **params):
-    for attempt in range(4):
+def retryable(status):
+    """429 (rate limited) and every 5xx, including the non-standard 599 ENTSO-E answers with when it is overloaded.
+    Other 4xx (bad key, bad request, 404 not published yet) are returned at once, a retry would not change them."""
+    return status == 429 or status >= 500
+
+
+def get(url, waits=(5, 15, 30, 60, 120), **params):
+    """GET with retries on transient errors: retryable status codes, timeouts and dropped connections.
+    Waits the seconds in `waits` between attempts (like the Google News fetch in models/news_sentiment.py),
+    then returns the last response, or raises the last network error."""
+    for wait in (*waits, None):
         try:
             r = session.get(url, params=params, timeout=120)
-            if r.status_code not in (429, 500, 502, 503, 504):
+            if not retryable(r.status_code) or wait is None:
                 return r
-        except requests.RequestException:
-            if attempt == 3:
+            problem = f"HTTP {r.status_code}"
+        except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as e:
+            if wait is None:
                 raise
-        time.sleep(2 ** attempt)
-    return r
+            problem = type(e).__name__
+        print(f"{url.split('?')[0]} failed ({problem}), retrying in {wait} s")
+        time.sleep(wait)
 
 
 def prices(first_day, last_day):
