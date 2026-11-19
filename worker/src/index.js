@@ -2018,7 +2018,7 @@ function failed(run) {
 // Chips at the top: when it ran, how many headlines, the average score and the resulting shift.
 function summary(run) {
   const chips = el("div", "chips");
-  for (const t of ["Run " + run.created, run.headlines.length + " headlines", "Average score " + signed(run.score), "Forecast shift " + percent(run.shift)])
+  for (const t of ["Run " + run.created, run.headlines.length + " headlines", (run.stories ? "Score " : "Average score ") + signed(run.score), "Forecast shift " + percent(run.shift)])
     chips.append(el("span", "chip", t));
   return chips;
 }
@@ -2037,6 +2037,7 @@ function headlines(run) {
 
 // Tab: the score parsed for each headline (red up, green down).
 function scores(run) {
+  if (run.stories) return storyScores(run);
   const rows = run.headlines.map((h) => {
     const row = el("div", "row");
     row.append(el("div", "", h.title), el("div", "score " + (h.score > 0 ? "up" : h.score < 0 ? "down" : ""), signed(h.score)));
@@ -2046,6 +2047,24 @@ function scores(run) {
   return { label: "Scores (" + count + " of " + run.headlines.length + ")",
     body: [el("p", "muted", "The first {...} in the LLM's reply is read as JSON: a score per headline number, from -1 (price down) " +
       "to +1 (price up), 0 if unrelated. A headline the LLM skipped shows – and is left out of the average."), ...rows] };
+}
+
+// Tab (runs since stories): one row per story (headlines grouped by the script), with how many headlines it covers, the
+// letter the LLM picked and the direction the script gave it (red up, green down). Above: the letters and the score.
+function storyScores(run) {
+  const relevant = run.stories.filter((s) => s.direction), up = relevant.filter((s) => s.direction > 0).length;
+  const rows = run.stories.map((s) => {
+    const row = el("div", "row"), title = el("div", "", s.title);
+    title.append(el("span", "link", (s.headlines > 1 ? s.headlines + " headlines · " : "") +
+      (s.category ? s.category + ": " + run.categories[s.category] : "no letter from the LLM, left out")));
+    row.append(title, el("div", "score " + (s.direction > 0 ? "up" : s.direction < 0 ? "down" : ""), s.category ? signed(s.direction) : "–"));
+    return row;
+  });
+  return { label: "Stories (" + run.stories.length + " from " + run.headlines.length + " headlines)",
+    body: [el("p", "muted", "The script groups headlines about the same story, the LLM picks one letter per story, and the script gives " +
+      "each letter its direction: A (more power) and D (less demand) push the price down (-1), B (less power) and C (more demand) " +
+      "push it up (+1), E counts 0. Score = (stories up − stories down) / relevant stories = (" + up + " − " + (relevant.length - up) +
+      ") / " + relevant.length + " = " + signed(run.score) + "."), ...rows] };
 }
 
 // Tabs: the prompt sent to the LLM in one call, and its raw reply.
@@ -2103,7 +2122,7 @@ function forecast(run) {
     "Real price known for " + known.length + " of " + hours.length + " hours (SEK/kWh). Best with news: " + best.m + " (MAE " + best.with.toFixed(4) +
     "). The news shift helped " + stats.filter((x) => x.with < x.without).length + " of " + stats.length + " models.";
   return { label: "Forecast shift (" + percent(run.shift) + ")",
-    body: [el("p", "muted", "Average score " + signed(run.score) + " × " + run.max_shift * 100 + " % = " + percent(run.shift) +
+    body: [el("p", "muted", (run.stories ? "Score " : "Average score ") + signed(run.score) + " × " + run.max_shift * 100 + " % = " + percent(run.shift) +
       ". The shift is applied to every released model: each hour becomes price + shift × |price|. The run itself shifted " +
       (run.base_model || "the served forecast") + ". Shown here only and not released, so the chat and /mcp never see it. " +
       "Green: closer to the real price than the same model without news; red: further away. Hover a value to see it without news."),
