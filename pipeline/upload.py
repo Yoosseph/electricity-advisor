@@ -1,5 +1,5 @@
-"""Send rows to the site: hourly data to POST /api/ingest (existing hours are updated, never blanked) and the
-SMHI weather forecast to POST /api/weather."""
+"""Send rows to the site: hourly data to POST /api/ingest (existing hours are updated, never blanked), the weather
+covariates to POST /api/covariates and the SMHI weather forecast to POST /api/weather."""
 import json
 import os
 
@@ -11,15 +11,15 @@ def _site(path):
     return url, {"Authorization": f"Bearer {os.environ['INGEST_TOKEN']}"}
 
 
-def upload(df, batch=500):
-    url, headers = _site("/api/ingest")
-    values = df.columns.drop(["time_utc", "Time"])
+def upload(df, path="/api/ingest", batch=500):
+    url, headers = _site(path)
+    values = df.columns.drop(["time_utc", "Time"], errors="ignore")
     df = df.dropna(how="all", subset=values)
     rows = json.loads(df.to_json(orient="records"))  # NaN -> null
     for i in range(0, len(rows), batch):
         r = requests.post(url, json=rows[i:i + batch], headers=headers, timeout=60)
         r.raise_for_status()
-    print(f"uploaded {len(rows)} hours")
+    print(f"uploaded {len(rows)} hours to {path}")
 
 
 def upload_weather_forecast(df, reference_time):

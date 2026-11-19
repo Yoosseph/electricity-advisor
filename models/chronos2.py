@@ -31,17 +31,28 @@ BATCH_SIZE = 16
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 
 
-def forecast_days(pipeline, price, days):
-    """Median forecast for every hour of each local day, from the prices before that day only."""
-    contexts, targets = [], []
-    for day in days:
-        start = day.tz_localize(TZ)
-        hours = pd.date_range(start, (day + pd.Timedelta(days=1)).tz_localize(TZ), freq="h", inclusive="left")
-        history = price[price.index < start].tail(24 * CONTEXT_DAYS)  # nothing from day D itself
-        contexts.append(history.to_numpy(dtype="float32"))
-        targets.append(hours.tz_convert("UTC"))
+def forecast_days(pipeline, price, days, covariates=None, future=()):
+    """Median forecast for every hour of each local day, from the prices before that day only.
 
+    covariates: optional DataFrame on the price's UTC index. Every column is given for the context hours;
+    the columns named in `future` are also given for the forecast day (known in advance).
+    """
+    targets = [pd.date_range(day.tz_localize(TZ), (day + pd.Timedelta(days=1)).tz_localize(TZ), freq="h",
+                             inclusive="left").tz_convert("UTC") for day in days]
     horizon = max(len(t) for t in targets)  # 23, 24 or 25 hours (DST)
+    contexts = []
+    for hours in targets:
+        history = price[price.index < hours[0]].tail(24 * CONTEXT_DAYS)  # nothing from day D itself
+        if covariates is None:
+            contexts.append(history.to_numpy(dtype="float32"))
+            continue
+        context = {"target": history.to_numpy(dtype="float32"),
+                   "past_covariates": {c: covariates.loc[history.index, c].to_numpy(dtype="float32") for c in covariates}}
+        if future:
+            ahead = pd.date_range(hours[0], periods=horizon, freq="h")
+            context["future_covariates"] = {c: covariates.loc[ahead, c].to_numpy(dtype="float32") for c in future}
+        contexts.append(context)
+
     preds = []
     for i in range(0, len(contexts), BATCH_SIZE):
         quantiles, _ = pipeline.predict_quantiles(contexts[i:i + BATCH_SIZE], prediction_length=horizon,

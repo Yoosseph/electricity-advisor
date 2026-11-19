@@ -13,7 +13,7 @@ elprisetjustnu.se, ENTSO-E, SMHI
   -> /mcp and the chat on /           -> confirmed prices and forecasts for LLMs and users
 ```
 
-- **Data sources:** elprisetjustnu.se (SE3 day-ahead prices; from 2025-10-01 the four 15-minute prices of each hour are averaged), ENTSO-E (day-ahead load forecast) and SMHI (weather).
+- **Data sources:** elprisetjustnu.se (SE3 day-ahead prices; from 2025-10-01 the four 15-minute prices of each hour are averaged), ENTSO-E (day-ahead load forecast), SMHI (weather) and Open-Meteo (weather forecasts as they were 72 h before each hour, the covariates of Chronos-2 + weather; stored apart from the hourly table and served at `/api/covariates`).
 - **Ingest:** `pipeline/` (converted from the KNIME workflow `XGboost 1.knwf`) builds one row per UTC hour and uploads it to the Worker. Missing values stay empty instead of dropping the hour, and timestamps carry a UTC offset, so DST days have no duplicates.
 - **Models:** `models/` scores each model on the same split and releases forecasts for the 24 hours after the last known price.
 - **Site:** `worker/` stores everything in D1 and serves the chat `/` and, under Settings, the dashboard `/settings`, the CSV view `/settings/data`, the API docs `/settings/docs`, model results `/settings/models`, released forecasts `/settings/forecasts` and the live comparison `/settings/live`. The old addresses redirect.
@@ -23,7 +23,7 @@ elprisetjustnu.se, ENTSO-E, SMHI
 | Path | Contents |
 |---|---|
 | `pipeline/` | `sources.py` fetches the three sources, `build.py` builds the hourly dataset, `upload.py` sends it to the site |
-| `models/` | `baseline.py`, `xgboost_hourly_price.py`, `chronos2.py`, and `report.py` (posts results and forecasts to the site) |
+| `models/` | `baseline.py`, `xgboost_hourly_price.py`, `chronos2.py`, `chronos2_tuned.py` (adapter in `weights/chronos2-weather`), and `report.py` (posts results and forecasts to the site) |
 | `worker/` | Cloudflare Worker: `src/index.js` (site and API), `src/mcp.js` (MCP server), `schema.sql` (D1 tables) |
 | `.github/workflows/` | `ingest`, `model-baseline`, `model-xgboost`, `model-chronos`, `model-news` |
 
@@ -34,6 +34,7 @@ elprisetjustnu.se, ENTSO-E, SMHI
 | `model-baseline` | `models/baseline.py` | Price at the same hour 24 h earlier |
 | `model-xgboost` | `models/xgboost_hourly_price.py` | `XGBoost`: weather, demand, calendar and lagged prices (evaluation only, since same-hour weather is not known in advance). `XGBoost forecaster`: calendar and lagged prices only, retrained on all data for each forecast |
 | `model-chronos` | `models/chronos2.py` | Chronos-2 (amazon/chronos-2), pretrained, zero-shot on the price history |
+| `model-chronos` | `models/chronos2_tuned.py` | `Chronos-2 + weather`: Chronos-2 with a LoRA adapter fine-tuned on prices and weather forecasts (temperature in Stockholm, Göteborg, Örebro and their average 100 m wind, each as forecast 72 h before). `--train` makes the adapter |
 | `model-news` | `models/news_sentiment.py` | Proof of concept: an LLM scores the last two days of Swedish energy headlines (Google News) from -1 to +1, and it computes how the served forecast would shift (average score × 100 % of each hour's price). Each run is posted to `/api/sentiment`, kept, and shown on `/settings/sentiment`: headlines, prompt, the LLM's reply, scores, the shift, the hourly forecast and any error, for the latest run or any day picked in the calendar, plus a graph of the shifted forecast against the real price and the other models. **Run now** starts a run. Nothing reaches the chat or `/mcp`: the shifted forecast is not released until it is calibrated |
 
 Every model uses the same train/validation/test split (defined in `models/baseline.py`). Running a workflow with task `evaluate` scores the model on validation (or on `test`, once, at the end) and posts its parameters, split, runtime and MAE/RMSE/R² to `/settings/models`.
@@ -45,6 +46,7 @@ A model other than the baseline is only released if its latest validation MAE is
 GitHub's own schedule skips runs when GitHub is busy, so the Worker's cron (`worker/wrangler.toml`, `SCHEDULE` in `worker/src/index.js`) starts the workflows. Times are UTC:
 
 - `ingest` every hour at :17
+- baseline, XGBoost, Chronos-2 and Chronos-2 + weather forecasts daily at 13:45, after tomorrow's prices are published
 - baseline, XGBoost and Chronos-2 forecasts daily at 13:45, after tomorrow's prices are published
 - news sentiment daily at 14:30, after the forecasts (also **Run now** on `/settings/sentiment`); shown on that page only
 
@@ -76,6 +78,9 @@ npx wrangler secret put NVIDIA_API_KEY              # optional, for the chat: a 
 npx wrangler deploy                                 # prints the site URL
 ```
 
+In GitHub, add the repository secrets `ENTSOE_API_KEY`, `SITE_URL` (the URL from deploy) and `INGEST_TOKEN` (same value as above). Then run the `ingest` workflow once manually with start `2022-11-01` to backfill. The weather covariates are backfilled with `python -m pipeline.build --covariates-only --start 2022-10-31` (with `SITE_URL` and `INGEST_TOKEN` set); after that every ingest run keeps them up to date.
+
+Local test of the site: in `worker/`, put `INGEST_TOKEN=<anything>` in `.dev.vars`, run `npx wrangler d1 execute electricity-advisor --local --file schema.sql` and `npx wrangler dev`, then run the pipeline and models with `SITE_URL=http://localhost:8787` and that token.
 In GitHub, add the repository secrets `ENTSOE_API_KEY`, `SITE_URL` (the URL from deploy), `INGEST_TOKEN` (same value as above) and `NVIDIA_API_KEY` (for `model-news`). Then run the `ingest` workflow once manually with start `2022-11-01` to backfill.
 
 Local run without the site: `pip install -r pipeline/requirements.txt`, then `python -m pipeline.build --start 2026-10-01 --csv data.csv` (needs `ENTSOE_API_KEY`).

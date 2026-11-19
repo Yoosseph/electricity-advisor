@@ -1,7 +1,8 @@
 name: model-chronos
 
-# With Run workflow (manual, task "evaluate"): scores Chronos-2 zero-shot (posted to /models) and releases a forecast.
-# The Cloudflare Worker's cron starts it daily after tomorrow's prices with task "forecast".
+# With Run workflow (manual, task "evaluate"): scores Chronos-2 zero-shot and Chronos-2 + weather (posted to /models)
+# and releases a forecast from each. The Cloudflare Worker's cron starts it daily after tomorrow's prices with task
+# "forecast". Chronos-2 + weather is only released once a validation run of it is on /models (gate in report.py).
 on:
   workflow_dispatch:
     inputs:
@@ -41,3 +42,8 @@ jobs:
         run: python models/chronos2.py ${{ inputs.split == 'test' && '--test' || '' }}
       - name: Forecast
         run: python models/chronos2.py --forecast
+      - name: Evaluate Chronos-2 + weather
+        if: inputs.task != 'forecast'
+        run: python models/chronos2_tuned.py ${{ inputs.split == 'test' && '--test' || '' }}
+      - name: Forecast Chronos-2 + weather
+        run: python models/chronos2_tuned.py --forecast

@@ -51,6 +51,20 @@ CREATE TABLE IF NOT EXISTS weather_forecast (
   updated_at       TEXT NOT NULL
 );
 
+-- Weather covariates of Chronos-2 + weather (sent by pipeline/build.py every hour, served by /api/covariates and read
+-- by models/chronos2_tuned.py). Each hour as forecast 72 h before (Open-Meteo), so stored values never change; kept
+-- forever for training. The worker also creates this table on the first upload, so an existing database needs no migration.
+CREATE TABLE IF NOT EXISTS weather_covariates (
+  time_utc                 TEXT PRIMARY KEY,
+  "temperature_2m_sthlm"   REAL,
+  "temperature_2m_gbg"     REAL,
+  "temperature_2m_orebro"  REAL,
+  "wind_speed_100m_sthlm"  REAL,
+  "wind_speed_100m_gbg"    REAL,
+  "wind_speed_100m_orebro" REAL,
+  updated_at               TEXT NOT NULL
+);
+
 -- Price summaries per Swedish day, computed once when prices are released (worker/src/summaries.js) and served by the
 -- get_average_price, get_max_price, get_min_price, get_cheapest_window, get_cheapest_hours and compare_to_recent_days
 -- MCP tools. kind is "confirmed"

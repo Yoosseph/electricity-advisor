@@ -19,6 +19,8 @@
 //   POST /api/forecasts                         release a model's forecast (same token), and store its price summaries
 //   GET  /api/weather?hours=|date=              latest SMHI weather forecast (same data as the get_weather_forecast MCP tool)
 //   POST /api/weather                           store the latest SMHI forecast (same token, sent by pipeline/build.py)
+//   GET  /api/covariates?from=&to=              weather covariates of Chronos-2 + weather (Open-Meteo, 72 h old forecasts)
+//   POST /api/covariates                        upsert covariate rows (same token, sent by pipeline/build.py)
 //   GET  /api/live?days=                        every released forecast hour since then, with the real price once published
 //   GET|POST|DELETE /api/keys?name=             list, create or revoke MCP API keys (same token)
 //   GET  /api/sentiment?date=, POST /api/sentiment  a news sentiment run: the latest, or a Swedish day's (POST from
@@ -103,6 +105,7 @@ export default {
       if (url.pathname === "/mcp") return handleMcp(req, env);
       if (url.pathname === "/api/forecasts") return req.method === "POST" ? addForecast(req, env) : forecasts(env);
       if (url.pathname === "/api/weather") return req.method === "POST" ? addWeather(req, env) : weather(url, env);
+      if (url.pathname === "/api/covariates") return req.method === "POST" ? addCovariates(req, env) : covariates(url, env);
       if (url.pathname === "/api/live") return live(url, env);
       if (url.pathname === "/api/keys") return keys(req, url, env);
       if (url.pathname === "/api/results") return req.method === "POST" ? addResult(req, env) : results(env);
@@ -431,6 +434,44 @@ async function addWeather(req, env) {
     ).bind(JSON.stringify(forecast), reference_time, new Date().toISOString()),
   ]);
   return json({ stored: forecast.length, reference_time });
+}
+
+// Weather covariates of Chronos-2 + weather (pipeline/sources.py: weather_covariates): each hour as forecast 72 h
+// before, so the values never change once stored. Kept apart from hourly, whose weather columns are observations.
+const COVARIATE_COLS = ["temperature_2m_sthlm", "temperature_2m_gbg", "temperature_2m_orebro",
+  "wind_speed_100m_sthlm", "wind_speed_100m_gbg", "wind_speed_100m_orebro"];
+async function covariates(url, env) {
+  const from = url.searchParams.get("from") || daysAgo(7);
+  const to = url.searchParams.get("to") || "9999";
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT time_utc, ${COVARIATE_COLS.map(q).join(", ")} FROM weather_covariates WHERE time_utc >= ?1 AND time_utc < ?2 ORDER BY time_utc`
+    ).bind(from, to).all();
+    return json(results);
+  } catch (e) {
+    if (/no such table/.test(e.message)) return json([]);  // nothing uploaded yet
+    throw e;
+  }
+}
+
+async function addCovariates(req, env) {
+  if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
+  const rows = await req.json();
+  if (!Array.isArray(rows) || rows.some((r) => !/^\d{4}-\d\d-\d\dT\d\d:00:00Z$/.test(r.time_utc)))
+    return json({ error: "expected an array of rows with time_utc" }, 400);
+  await env.DB.batch([
+    env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS weather_covariates (time_utc TEXT PRIMARY KEY, ` +
+        `${COVARIATE_COLS.map((c) => `${q(c)} REAL`).join(", ")}, updated_at TEXT NOT NULL)`
+    ),
+    env.DB.prepare(
+      `INSERT INTO weather_covariates (time_utc, ${COVARIATE_COLS.map(q).join(", ")}, updated_at) ` +
+        `SELECT json_extract(value, '$.time_utc'), ${COVARIATE_COLS.map((c) => `json_extract(value, '$."${c}"')`).join(", ")}, ?2 ` +
+        `FROM json_each(?1) WHERE true ON CONFLICT(time_utc) DO UPDATE SET ` +
+        COVARIATE_COLS.map((c) => `${q(c)} = COALESCE(excluded.${q(c)}, ${q(c)})`).join(", ") + `, updated_at = excluded.updated_at`
+    ).bind(JSON.stringify(rows), new Date().toISOString()),
+  ]);
+  return json({ upserted: rows.length });
 }
 
 // Live comparison: every released forecast hour of the last `days` days and ahead, with the real price once published.
@@ -899,7 +940,9 @@ claude mcp add --transport http electricity-advisor {SITE}/mcp --header "Authori
     <ul>
       <li>The newest rows are tomorrow: price and load are filled in, weather is empty. Cut at the present before training, e.g. <code>df[df.index &lt; pd.Timestamp.now("UTC")]</code>.</li>
       <li>Weather columns are observations. Use them only as past inputs, or the model sees the future. <code>Demand_MW</code> is a forecast and fine as a known future input.
-        The SMHI forecast of Temperature, Wind Speed and Cloud Coverage (same stations and units) is at <code>GET /api/weather</code>, for about 10 days ahead.</li>
+        The SMHI forecast of Temperature, Wind Speed and Cloud Coverage (same stations and units) is at <code>GET /api/weather</code>, for about 10 days ahead.
+        Weather forecasts as they were 72 h before each hour (temperature and 100 m wind in Stockholm, Göteborg and Örebro, from 2022) are at
+        <code>GET /api/covariates?from=&amp;to=</code>; they are safe as known future inputs up to two days ahead.</li>
       <li>Weather lags 1–2 hours behind the clock. New data arrives every hour at about :17.</li>
       <li>Dates in <code>from</code> and <code>to</code> are UTC, so a day starts 1–2 hours before Swedish midnight.</li>
     </ul>
