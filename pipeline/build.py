@@ -8,7 +8,7 @@ Every run also fetches the latest SMHI weather forecast (Temperature, Wind Speed
 to the site's weather table, or with --csv writes it next to the csv as <name>_weather_forecast.csv. It is kept
 apart from the hourly table, whose weather columns are observations.
 
-Every run also sends the weather covariates of Chronos-2 v2 (weather) (sources.weather_covariates) from --start to the
+Every run also sends the weather covariates of Chronos-2 V3 (sources.weather_covariates) from --start to the
 day after --end, i.e. the day the price models predict, to the site's covariates table (--csv: <name>_weather_covariates.csv).
     python -m pipeline.build --covariates-only --start 2022-10-31   # backfill only the covariates
 

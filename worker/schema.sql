@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS weather_forecast (
   updated_at       TEXT NOT NULL
 );
 
--- Weather covariates of Chronos-2 v2 (weather) (sent by pipeline/build.py every hour, served by /api/covariates and read
+-- Weather covariates of Chronos-2 V3 (sent by pipeline/build.py every hour, served by /api/covariates and read
 -- by models/chronos2_tuned.py). Each hour as forecast 72 h before (Open-Meteo), so stored values never change; kept
 -- forever for training. The worker also creates this table on the first upload, so an existing database needs no migration.
 CREATE TABLE IF NOT EXISTS weather_covariates (

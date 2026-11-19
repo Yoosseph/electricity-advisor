@@ -27,7 +27,7 @@ from baseline import TEST_END, TEST_START, TZ, VAL_END, VAL_START, load, load_co
 from chronos2 import CONTEXT_DAYS, DEVICE, MODEL_ID, TARGET, forecast_days
 from report import period, report, upload_forecast, window_metrics
 
-MODEL = "Chronos-2 v2 (weather)"  # v1 is "Chronos-2" (chronos2.py, zero-shot), which keeps running for comparison
+MODEL = "Chronos-2 V3"  # v1 is "Chronos-2" (chronos2.py, zero-shot), which keeps running for comparison
 ADAPTER = Path(__file__).parent / "weights" / "chronos2-weather"  # LoRA adapter on top of MODEL_ID
 FINE_TUNE = {"mode": "lora", "lora_rank": 8, "learning_rate": 1e-4, "steps": 750, "batch_size": 16, "seed": 42,
              "trained_on": "prices and weather before VAL_START"}  # batch_size = price windows per step

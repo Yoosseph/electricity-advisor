@@ -19,7 +19,7 @@
 //   POST /api/forecasts                         release a model's forecast (same token), and store its price summaries
 //   GET  /api/weather?hours=|date=              latest SMHI weather forecast (same data as the get_weather_forecast MCP tool)
 //   POST /api/weather                           store the latest SMHI forecast (same token, sent by pipeline/build.py)
-//   GET  /api/covariates?from=&to=              weather covariates of Chronos-2 v2 (weather) (Open-Meteo, 72 h old forecasts)
+//   GET  /api/covariates?from=&to=              weather covariates of Chronos-2 V3 (Open-Meteo, 72 h old forecasts)
 //   POST /api/covariates                        upsert covariate rows (same token, sent by pipeline/build.py)
 //   GET  /api/live?days=                        every released forecast hour since then, with the real price once published
 //   GET|POST|DELETE /api/keys?name=             list, create or revoke MCP API keys (same token)
@@ -451,7 +451,7 @@ async function addWeather(req, env) {
   return json({ stored: forecast.length, reference_time });
 }
 
-// Weather covariates of Chronos-2 v2 (weather) (pipeline/sources.py: weather_covariates): each hour as forecast 72 h
+// Weather covariates of Chronos-2 V3 (pipeline/sources.py: weather_covariates): each hour as forecast 72 h
 // before, so the values never change once stored. Kept apart from hourly, whose weather columns are observations.
 const COVARIATE_COLS = ["temperature_2m_sthlm", "temperature_2m_gbg", "temperature_2m_orebro",
   "wind_speed_100m_sthlm", "wind_speed_100m_gbg", "wind_speed_100m_orebro"];
