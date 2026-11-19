@@ -267,7 +267,7 @@ async function respond(env, messages, send, reasoning, llm) {
   const outOfScope = checkScope(String(messages.at(-1)?.content || ""));
   if (outOfScope) return send({ text: outOfScope });
   // Semantic pre-filter: a common question gets its precomputed answer without the model. The page is told either
-  // way ({"prefilter"}), so it can show an instant answer, or why the model answers instead.
+  // way ({"prefilter"}), so it can show the similarity and threshold under every answer, and why the model answered.
   if (messages.at(-1)?.role === "user") {
     const { text, ...decision } = await answerFromCommonQuestions(env, String(messages.at(-1).content || ""), COMMON, INTENT_VECTORS);
     send({ prefilter: decision });
@@ -1382,9 +1382,6 @@ ${BASE_CSS}
   .switch span::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform .15s; }
   .switch input:checked + span { background: var(--sky); } .switch input:checked + span::after { transform: translateX(12px); }
   .meta { margin-top: 6px; font-size: 12px; color: var(--muted); }
-  .instant { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 8px; padding: 8px 12px; border-radius: 12px; font-size: 13px;
-    border: 1px solid color-mix(in srgb, var(--green) 45%, transparent); background: color-mix(in srgb, var(--green) 12%, transparent); animation: rise .2s ease-out; }
-  .instant svg { flex: none; margin-top: 2px; } .instant b { color: var(--green); }
   form { display: flex; align-items: flex-end; gap: 8px; padding: 8px 8px 8px 16px; border: 1px solid var(--line); border-radius: 18px; background: var(--card);
     transition: border-color .15s, box-shadow .15s; }
   form:focus-within { border-color: var(--violet); box-shadow: 0 0 0 4px color-mix(in srgb, var(--violet) 18%, transparent); }
@@ -1465,11 +1462,12 @@ const STEP = {
   get_history: (a) => ["Looked up " + (a.measures || ["price"]).join(", ") + " for " + a.from + (a.to && a.to !== a.from ? " to " + a.to : ""), "var(--amber)"],
 };
 
-// The semantic pre-filter's decision ({"prefilter"} from /api/chat): why the model answered instead of a precomputed answer.
+// The semantic pre-filter's decision ({"prefilter"} from /api/chat), shown under every answer: the similarity of the
+// question to the closest common question and the threshold, and why the model answered if it did.
 const WHY_LLM = {
-  below_threshold: (p) => "closest common question (" + p.best_intent + ") scored " + p.best_score + ", needs " + p.threshold,
-  margin: (p) => p.best_intent + " and " + p.second_intent + " scored too close (" + p.best_score + " vs " + p.second_score + ")",
-  stale_answer: () => "its precomputed answer is from the previous hour (they are refreshed in the first minutes of each hour)",
+  below_threshold: () => "similarity below the threshold",
+  margin: (p) => "too close to a second common question (" + p.second_score + ")",
+  stale_answer: () => "its precomputed answer is from the previous hour (refreshed in the first minutes of each hour)",
   no_stored_answer: () => "no precomputed answer is stored for it yet",
   no_live_price: () => "no price for the current hour yet",
   timeout: () => "the similarity check took too long",
@@ -1477,14 +1475,18 @@ const WHY_LLM = {
   llm_anchor: () => "it looks like a common question but isn't one",
   skipped_intent: () => "that common question isn't answered yet",
 };
-function whyLLM(p) {
-  if (!p || p.path !== "llm" || p.reason === "disabled") return "";
+function similarityNote(p) {
+  if (!p || p.reason === "disabled") return "";
+  const text = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  const score = p.best_score == null ? "" : "similarity of question " + p.best_score + " (threshold " + p.threshold + ")" +
+    (p.question ? ' to "' + text(p.question) + '"' : "");
+  if (p.path !== "llm") return "Used precomputed answer with " + score + (p.path === "cache" ? ", exact match" : "");
   const r = p.reason || "", f = WHY_LLM[r];
   const why = f ? f(p) : r.startsWith("guard:") ? "a word changes the meaning (" + r.slice(6).replace("_", "-") + ")"
     : r.startsWith("no_template_") ? "its answer has no " + (r.endsWith("sv") ? "Swedish" : "English") + " template"
     : r.startsWith("index_") ? "the question embeddings are not built" : r.startsWith("unresolved") ? "its precomputed data is incomplete"
     : "the similarity check failed";
-  return "Not precomputed: " + why;
+  return (score ? score.charAt(0).toUpperCase() + score.slice(1) + " · " : "") + "Not precomputed: " + why;
 }
 
 function el(tag, cls, html) {
@@ -1513,13 +1515,6 @@ async function ask(content) {
   const handle = (e) => {
     if (e.prefilter) {
       pre = e.prefilter;
-      if (pre.path !== "llm") {
-        const box = el("div", "instant", BOLT.replace(/width="18" height="18"/, 'width="14" height="14"'));
-        const note = el("div", "", "<b>Instant answer</b>, no LLM used: the precomputed answer to ");
-        note.append('"' + (pre.question || pre.intent) + '"', " (similarity " + pre.best_score + (pre.path === "cache" ? ", exact match" : "") + ").");
-        box.append(note);
-        steps.before(box);
-      }
     }
     if (e.think) { details.hidden = false; details.classList.add("live"); thought.textContent += e.think; thought.scrollTop = thought.scrollHeight; }
     if (e.tool) {
@@ -1555,9 +1550,9 @@ async function ask(content) {
   if (!reply && !answer.classList.contains("error")) answer.textContent = "(no answer)";
   // Latency of this answer: time to the first word and to the end.
   const sec = (ms) => (ms / 1000).toFixed(1) + " s";
-  const instant = pre && pre.path !== "llm", why = whyLLM(pre);
-  const meta = (instant ? "Instant answer · precomputed, no LLM" : llmName + " · " + (fast ? "Fast answer" : "Reasoning on")) +
-    (first == null ? "" : " · first word after " + sec(first)) + " · done after " + sec(Date.now() - started) + (why ? " · " + why : "");
+  const instant = pre && pre.path !== "llm", note = similarityNote(pre);
+  const meta = (instant ? note : llmName + " · " + (fast ? "Fast answer" : "Reasoning on")) +
+    (first == null ? "" : " · first word after " + sec(first)) + " · done after " + sec(Date.now() - started) + (!instant && note ? " · " + note : "");
   bot.querySelector(".body").append(el("div", "meta", meta));
   messages.push({ role: "assistant", content: reply, meta });
   save();

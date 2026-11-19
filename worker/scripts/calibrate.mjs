@@ -2,7 +2,7 @@
 // in test/calibration.json, with real bge-m3 embeddings from Workers AI.
 //
 //   cd worker
-//   CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=... node scripts/calibrate.mjs [--threshold 0.8 --margin 0.03]
+//   CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=... node scripts/calibrate.mjs [--threshold 0.7 --margin 0.03]
 //   (PowerShell: $env:CLOUDFLARE_ACCOUNT_ID="..."; $env:CLOUDFLARE_API_TOKEN="..."; node scripts/calibrate.mjs)
 //
 // Needs src/intent-vectors.json built from the current examples (python -m pipeline.embed_intents in the repository
@@ -83,7 +83,7 @@ async function main() {
   for (const r of all.filter((r) => r.margin === 0.03 || (best && r.threshold === best.threshold)))
     console.log(`  ${r.threshold.toFixed(2)}     ${r.margin.toFixed(2)}   ${String(r.correct).padStart(5)} ${String(r.wrong).padStart(5)} ${String(r.missed).padStart(6)} ${String(r.llm).padStart(6)}`);
 
-  const chosen = evaluate(items, index, { threshold: opt("threshold", 0.8), margin: opt("margin", 0.03) });
+  const chosen = evaluate(items, index, { threshold: opt("threshold", 0.7), margin: opt("margin", 0.03) });
   console.log(`\nWith SIMILARITY_THRESHOLD=${chosen.threshold} MARGIN=${chosen.margin}: ${chosen.correct} correct instant answers, ` +
     `${chosen.wrong} wrong, ${chosen.missed} sent to the LLM that could have been instant, ${chosen.llm} correctly sent to the LLM.`);
   for (const w of chosen.wrongs) console.log(`  WRONG  ${w.query}  (label ${w.label}, got ${w.got} at ${f3(w.score)})`);

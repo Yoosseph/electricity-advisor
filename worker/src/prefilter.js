@@ -16,7 +16,7 @@
 // here can be tested with node --test (worker/test) without Cloudflare.
 
 export const MODEL = "@cf/baai/bge-m3";
-export const DEFAULTS = { threshold: 0.8, margin: 0.03, timeoutMs: 300 };
+export const DEFAULTS = { threshold: 0.7, margin: 0.03, timeoutMs: 300 };
 export const LLM_ANCHOR = "_llm";   // intent id of llm_anchors: look-alike questions that must go to the LLM
 const CACHE_SIZE = 1000;            // exact-match cache entries per Worker instance (besides the examples)
 const MIN_WORDS = 3;                // shorter questions ("and tomorrow?") depend on the conversation
@@ -421,7 +421,8 @@ let INDEX = null, CACHE = null, INDEX_OF = null;
 // What the chat page is told about the decision: whether the answer was precomputed, and if not, why not.
 export function publicDecision(r, config, common) {
   const round = (v) => (typeof v === "number" ? Math.round(v * 1000) / 1000 : null);
-  const q = r.intent && common.questions.find((x) => x.id === r.intent);
+  const id = r.intent || r.best_intent;  // the matched question, or else the closest one
+  const q = id && common.questions.find((x) => x.id === id);
   return { path: r.path, reason: r.reason, intent: r.intent ?? null, question: q?.question ?? null,
     best_intent: r.best_intent, best_score: round(r.best_score), second_intent: r.second_intent, second_score: round(r.second_score),
     threshold: config.threshold, margin: config.margin };

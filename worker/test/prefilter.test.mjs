@@ -113,10 +113,10 @@ test("decide: the margin to the second-best intent is inclusive", () => {
 });
 
 test("configFrom reads the env vars and falls back to the defaults", () => {
-  assert.deepEqual(configFrom({}), { enabled: true, threshold: 0.8, margin: 0.03, timeoutMs: 300 });
+  assert.deepEqual(configFrom({}), { enabled: true, threshold: 0.7, margin: 0.03, timeoutMs: 300 });
   const c = configFrom({ SIMILARITY_THRESHOLD: "0.86", MARGIN: "0.05", PREFILTER_TIMEOUT_MS: "250", PREFILTER: "off" });
   assert.deepEqual(c, { enabled: false, threshold: 0.86, margin: 0.05, timeoutMs: 250 });
-  assert.equal(configFrom({ SIMILARITY_THRESHOLD: "high", MARGIN: "-1" }).threshold, 0.8);
+  assert.equal(configFrom({ SIMILARITY_THRESHOLD: "high", MARGIN: "-1" }).threshold, 0.7);
   assert.equal(configFrom({ MARGIN: "-1" }).margin, 0.03);
 });
 
@@ -385,7 +385,7 @@ test("answerFromCommonQuestions (the Worker entry) returns no text whenever the 
     assert.equal(hit.intent, "charge_tonight");
     assert.equal(hit.path, "semantic");
     assert.equal(hit.question, "When should I charge my car tonight?");
-    assert.equal(hit.threshold, 0.8);
+    assert.equal(hit.threshold, 0.7);
     assert.match(hit.text, /^Tonight/);
     const llm = async (...a) => { const r = await answerFromCommonQuestions(...a); assert.equal(r.path, "llm"); assert.equal(r.text ?? null, null); return r.reason; };
     // Failures: no AI binding, AI throws, AI hangs (300 ms timeout), D1 throws, no match.
