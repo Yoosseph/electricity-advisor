@@ -1,6 +1,11 @@
 // Minimal MCP server for LLM clients: Streamable HTTP, JSON responses, no sessions.
 // Connect to <site>/mcp with the header "Authorization: Bearer <API key>" (keys are made with POST /api/keys).
 import { MAX_WINDOW } from "./summaries.js";
+import COMMON from "../../pipeline/common_questions.json";
+
+// The common questions pipeline/answers.py answers every hour (the ones without skip), served by get_common_answer.
+export const ANSWERED = COMMON.questions.filter((q) => !q.skip);
+const STALE_HOURS = 3;  // an older answer comes with a note that it may be out of date
 
 const TZ = "Europe/Stockholm";
 const UNIT = "SEK/kWh, SE3 spot price excl. VAT and fees, times in Swedish time";
@@ -27,6 +32,20 @@ const SUMMARY_PROPERTIES = {
 };
 
 export const TOOLS = [
+  {
+    name: "get_common_answer",
+    description: "The ready answer to one of these common questions, computed every hour from the confirmed prices, the released " +
+      "forecast, the SMHI weather forecast and the latest energy news. Call it first whenever the user asks one of them or " +
+      "something with the same meaning, even in other words or another language, and base the reply on its answer and data " +
+      "(times are Swedish time, \"tonight\" is 18:00-07:00, or until 07:00 when asked after midnight, a car charge is 4 hours). For anything else, or a different date, " +
+      "length or place, use the other tools.\n" +
+      ANSWERED.map((q) => `- ${q.id}: ${q.question}`).join("\n"),
+    inputSchema: {
+      type: "object",
+      required: ["question_id"],
+      properties: { question_id: { type: "string", enum: ANSWERED.map((q) => q.id), description: "The id of the matching question." } },
+    },
+  },
   {
     name: "get_prices",
     description: "Confirmed SE3 electricity spot prices for one Swedish calendar day, one value per hour. " +
@@ -181,11 +200,38 @@ export async function handleMcp(req, env) {
   }
 }
 
-const TOOL_FUNCTIONS = { get_prices: getPrices, forecast_prices: forecastPrices, get_weather_forecast: getWeatherForecast, get_history: getHistory,
+const TOOL_FUNCTIONS = { get_common_answer: commonAnswer, get_prices: getPrices, forecast_prices: forecastPrices, get_weather_forecast: getWeatherForecast, get_history: getHistory,
   get_average_price: averagePrice, get_max_price: maxPrice, get_min_price: minPrice, get_cheapest_window: cheapestWindow, get_cheapest_hours: cheapestHours, compare_to_recent_days: compareToRecent };
 
 export function callTool(env, name, args) {
   return TOOL_FUNCTIONS[name](env, args);
+}
+
+// The stored answer to a common question (table common_answers, written by POST /api/answers).
+async function commonAnswer(env, { question_id }) {
+  const q = ANSWERED.find((x) => x.id === question_id);
+  if (!q) throw new Error("Unknown question_id. Use one of: " + ANSWERED.map((x) => x.id).join(", "));
+  let row = null;
+  try {
+    row = await env.DB.prepare("SELECT answer, data, hour, computed_at FROM common_answers WHERE id = ?1").bind(q.id).first();
+  } catch (e) {
+    if (!/no such table/.test(e.message)) throw e;
+  }
+  if (!row) throw new Error("No answer has been stored for this question yet. Use the other tools.");
+  const data = JSON.parse(row.data || "null");
+  const out = { question_id: q.id, question: q.question, answer: row.answer, computed: local(row.computed_at), data };
+  const hours = (Date.now() - Date.parse(row.computed_at)) / 36e5;
+  if (hours > STALE_HOURS)
+    out.note = `This answer was computed ${Math.floor(hours)} hours ago and may be out of date; check it with the other tools.`;
+  // "Right now" changes every hour: if the answer is from an earlier hour, give the current hour's price from its data.
+  const current = new Date().toISOString().slice(0, 13) + ":00:00Z";
+  if (q.id === "price_now" && row.hour < current) {
+    const now = data?.next_hours?.find((p) => p.time === local(current));
+    out.note = `This answer is for ${local(row.hour)}, an earlier hour. ` +
+      (now ? `The price for the current hour (${now.time}) is ${now.price} SEK/kWh (${now.kind}).` : "Use get_prices for the current hour.");
+    if (now) out.current_hour = now;
+  }
+  return out;
 }
 
 async function getPrices(env, { date }) {

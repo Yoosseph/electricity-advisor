@@ -28,9 +28,11 @@
 //   GET  /api/sentiment/forecasts?days=         every hour of the shifted forecasts since then (graph on /settings/sentiment)
 //   POST /api/sentiment/run                     start the model-news workflow now (same token, "Run now" on /settings/sentiment)
 //   GET  /api/rules                             what the chat model can answer and its rules (Docs button in the chat)
+//   GET  /api/answers?id=                       the stored answers to the common questions (same as the get_common_answer MCP tool)
+//   POST /api/answers                           replace all stored answers at once (same token, sent by pipeline/answers.py)
 //   POST /mcp                                   MCP server for LLMs, needs "Authorization: Bearer <API key>" (see mcp.js)
 
-import { TOOLS, callTool, handleMcp, sha256 } from "./mcp.js";
+import { ANSWERED, TOOLS, callTool, handleMcp, sha256 } from "./mcp.js";
 import { MAX_WINDOW, daysOf, rebuildSummaries, summarizeConfirmed, summarizeForecast } from "./summaries.js";
 import ZONES from "../../evidence/config/zones.json";
 import SE_ZONES from "./se-zones.json";
@@ -112,6 +114,7 @@ async function route(req, env) {
   if (url.pathname === "/api/latest") return latest(env);
   if (url.pathname === "/api/ingest" && req.method === "POST") return ingest(req, env);
   if (url.pathname === "/api/summaries") return req.method === "POST" ? summaries(url, req, env) : daySummary(url, env);
+  if (url.pathname === "/api/answers") return req.method === "POST" ? addAnswers(req, env) : answers(url, env);
   return new Response("Not found", { status: 404 });
 }
 
@@ -197,13 +200,14 @@ async function chat(req, env) {
 }
 
 const SYSTEM_PROMPT = `You answer questions about electricity prices in the SE3 bidding zone of Sweden, and about the weather forecast
-that drives them. Any place in the question has already been checked in code and is in SE3, so never refuse because of the location. Use the tools for prices, forecasts and the SMHI weather forecast instead of guessing, and say when a number is a forecast.
+that drives them. Any place in the question has already been checked in code and is in SE3, so never refuse because of the location. Use the tools for prices, forecasts and the SMHI weather forecast instead of guessing, and say when a number is a forecast. If the question is one of the common questions listed in get_common_answer, or means the same, call get_common_answer first and answer from it.
 The weather forecast is for the stations the models use (temperature Visingsö, wind Växjö, clouds Falsterbo); say so when you give it. Confirmed prices for the next day are published around 13:00;
 forecasts cover the hours after the last confirmed price, and nothing exists beyond what forecast_prices returns: for later times, such as next week, say you cannot answer and give no prices. Give prices exactly as the tools return them, never rounded. For questions about the past, use get_history and quote its computed mean, minimum and maximum; never calculate these yourself. For one day's average, lowest and highest price, cheapest block of hours, cheapest or most expensive hours, or how it compares with recent days, use get_average_price, get_max_price, get_min_price, get_cheapest_window, get_cheapest_hours and compare_to_recent_days and quote their numbers. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
 const HISTORY = 20, STEPS = 5, MAX_TOKENS = 2048;  // messages sent to the model, tool rounds per answer, tokens per model call
 
 // Example questions per tool, shown by the Docs button in the chat.
 const EXAMPLES = {
+  get_common_answer: ["When is electricity cheapest tomorrow?", "Should I charge my car tonight or wait until tomorrow?"],
   get_prices: ["What does electricity cost right now?", "When is electricity cheapest tomorrow?"],
   forecast_prices: ["What is the price forecast for the next 24 hours?"],
   get_weather_forecast: ["Will it be windy tomorrow?"],
@@ -579,6 +583,54 @@ async function daySummary(url, env) {
   }
 }
 
+// Common questions (pipeline/common_questions.json), answered every hour by pipeline/answers.py and served by the
+// get_common_answer MCP tool. GET /api/answers lists them all, or ?id= one, from the same tool.
+async function answers(url, env) {
+  const id = url.searchParams.get("id");
+  if (id) {
+    try {
+      return json(await callTool(env, "get_common_answer", { question_id: id }));
+    } catch (e) {
+      return json({ error: e.message }, 404);
+    }
+  }
+  let rows = [];
+  try {
+    ({ results: rows } = await env.DB.prepare("SELECT id, question, answer, computed_at, updated_at FROM common_answers").all());
+  } catch (e) {
+    if (!/no such table/.test(e.message)) throw e;
+  }
+  const order = ANSWERED.map((q) => q.id);
+  return json(rows.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)));
+}
+
+// POST /api/answers: {hour, computed_at, answers: [{id, question, answer, data}]}, one answer for every question that
+// isn't skipped. They replace the stored ones in one batch (a transaction in D1), so a run that fails half-way, or sends
+// only some answers, never leaves a mix: the previous answers stay. The table is created on the first upload, so no
+// migration is needed.
+const ANSWERS_TABLE = "CREATE TABLE IF NOT EXISTS common_answers (id TEXT PRIMARY KEY, question TEXT NOT NULL, answer TEXT NOT NULL, " +
+  "data TEXT, hour TEXT NOT NULL, computed_at TEXT NOT NULL, updated_at TEXT NOT NULL)";
+async function addAnswers(req, env) {
+  if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
+  const { hour, computed_at, answers: list } = await req.json();
+  const expected = ANSWERED.map((q) => q.id).sort();
+  const ids = Array.isArray(list) ? list.map((a) => a?.id).sort() : [];
+  if (typeof hour !== "string" || typeof computed_at !== "string" || ids.join() !== expected.join() ||
+      list.some((a) => typeof a.answer !== "string" || !a.answer))
+    return json({ error: "expected hour, computed_at and one answer (id, answer, data) for each of: " + expected.join(", ") }, 400);
+  const now = new Date().toISOString();
+  await env.DB.batch([
+    env.DB.prepare(ANSWERS_TABLE),
+    env.DB.prepare(`DELETE FROM common_answers WHERE id NOT IN (${expected.map(() => "?").join(", ")})`).bind(...expected),
+    ...list.map((a) => env.DB.prepare(
+      "INSERT INTO common_answers (id, question, answer, data, hour, computed_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) " +
+        "ON CONFLICT(id) DO UPDATE SET question = excluded.question, answer = excluded.answer, data = excluded.data, " +
+        "hour = excluded.hour, computed_at = excluded.computed_at, updated_at = excluded.updated_at"
+    ).bind(a.id, ANSWERED.find((q) => q.id === a.id).question, a.answer, JSON.stringify(a.data ?? null), hour, computed_at, now)),
+  ]);
+  return json({ stored: list.length, hour });
+}
+
 // Recompute the stored price summaries of the Swedish days from..to, e.g. for the history after deploying.
 async function summaries(url, req, env) {
   if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
@@ -933,6 +985,7 @@ all_data = pd.concat(load(f"{y}-01-01", f"{y + 1}-01-01") for y in range(2022, 2
     <p style="margin: 0 0 8px">An LLM can call this data as tools through MCP (Streamable HTTP) at <code>{SITE}/mcp</code>. It needs an API key; ask the project owner for one.</p>
     <table>
       <tr><th>Tool</th><th>Returns</th></tr>
+      <tr><td><code>get_common_answer(question_id)</code></td><td>The ready answer to one of the common questions in <code>pipeline/common_questions.json</code> (cheapest hours tomorrow, the price now, the next 24 hours, when to charge the car, ...), computed every hour; also at <code>GET /api/answers</code>.</td></tr>
       <tr><td><code>get_prices(date)</code></td><td>Confirmed hourly prices for a Swedish date (default today).</td></tr>
       <tr><td><code>forecast_prices(hours, model)</code></td><td>Forecast for the hours after the last confirmed price (default 24 h, released model with the best validation MAE). All models refresh daily, after tomorrow's prices are published.</td></tr>
       <tr><td><code>get_weather_forecast(date, hours)</code></td><td>Latest SMHI weather forecast (temperature, wind speed, cloud cover) per time and per day, for a Swedish date or the next <code>hours</code> (default 48). Refreshed every hour; also at <code>GET /api/weather</code>.</td></tr>

@@ -1,0 +1,33 @@
+name: answers
+
+# Answers the common questions (pipeline/common_questions.json) with pipeline/answers.py and stores them on the site
+# for the get_common_answer MCP tool. The hourly answers are made by the last step of ingest.yml; this workflow refreshes
+# them after every successful forecast release and news run (a few times a day), so they use the newest forecast and
+# news without waiting for the next ingest. Also manually with Run workflow.
+# A failed run uploads nothing, so the previous answers stay.
+on:
+  workflow_run:
+    workflows: [model-baseline, model-xgboost, model-chronos, model-news]
+    types: [completed]
+  workflow_dispatch:
+
+concurrency: answers
+
+jobs:
+  answers:
+    # A failed model or news run released nothing new, so there is nothing to refresh.
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pipeline/requirements.txt
+      - run: pip install -r pipeline/requirements.txt
+      - run: python -m pipeline.answers
+        env:
+          SITE_URL: ${{ secrets.SITE_URL }}
+          INGEST_TOKEN: ${{ secrets.INGEST_TOKEN }}
