@@ -5,7 +5,8 @@ results on /models compare directly. Two differences: weights/chronos2-weather i
 on the data before VAL_START only, and the model also gets COVARIATES (temperature in Stockholm, Göteborg and Örebro and
 their average 100 m wind, each hour as forecast 72 h before, from GET /api/covariates) for the context and for the day it
 predicts. The covariates and settings were chosen in the experiments on the branch forecast-improvement-experiments.
-Loading the adapter needs `peft`. SE3 only: the adapter and the covariate cities are SE3's (--zone other than SE3 exits).
+Loading the adapter needs `peft`. SE3 only: the adapter was fine-tuned on SE3's prices and covariate cities (--zone other than SE3 exits). Other zones'
+covariates are stored too (GET /api/covariates?zone=SE4), for an adapter of their own.
 
 Run from the project root (the first run downloads the base model, about 0.5 GB):
     python models/chronos2_tuned.py              # score on validation

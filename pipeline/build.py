@@ -9,7 +9,7 @@ Every run also fetches the latest SMHI weather forecast (Temperature, Wind Speed
 to the site's weather table, or with --csv writes it next to the csv as <name>_weather_forecast.csv. It is kept
 apart from the hourly table, whose weather columns are observations.
 
-Every run also sends (SE3 only) the weather covariates of Chronos-2 V3 (sources.weather_covariates) from --start to the
+Every run also sends the zone's weather covariates (Open-Meteo, sources.weather_covariates; used by Chronos-2 V3 for SE3) from --start to the
 day after --end, i.e. the day the price models predict, to the site's covariates table (--csv: <name>_weather_covariates.csv).
     python -m pipeline.build --covariates-only --start 2022-10-31   # backfill only the covariates
 
@@ -97,10 +97,10 @@ def run_zone(a, zone):
             print(f"::warning::{zone} SMHI weather forecast skipped: {e}")
 
     # The covariates must not stop the hourly data either (unless they are all this run is for).
-    # Only zones with covariate_cities (SE3, for Chronos-2 V3) have them.
+    # Only zones with covariate_cities in bidding_zones.json have them.
     if not sources.covariate_columns(zone):
         if a.covariates_only:
-            print(f"{zone} has no weather covariates (only SE3 uses them)")
+            print(f"{zone} has no covariate cities in bidding_zones.json")
         return
     try:
         last = str((pd.Timestamp(a.end) + pd.Timedelta(days=1)).date())  # the day the price models predict

@@ -1,6 +1,6 @@
 """Check a zone's data sources before its first ingest: every SMHI station in bidding_zones.json has the parameter
 it is used for, both for the backfill (corrected-archive back to --since) and for the hourly runs (latest-months),
-plus the SMHI forecast at the stations, the Open-Meteo covariate cities (SE3 only), the prices and (with ENTSOE_API_KEY) the
+plus the SMHI forecast at the stations, the Open-Meteo covariate cities, the prices and (with ENTSOE_API_KEY) the
 ENTSO-E load forecast. Uploads nothing.
 
     python -m pipeline.check_stations --zone SE4
@@ -69,7 +69,7 @@ def check(zone, since):
     except Exception as e:
         problems.append(f"SMHI forecast: {e}")
 
-    if sources.covariate_columns(zone):  # only SE3 has them (Chronos-2 V3)
+    if sources.covariate_columns(zone):  # zones with covariate_cities
         print("Open-Meteo covariates (yesterday)")
         try:
             end = pd.Timestamp.now(tz="UTC").normalize()

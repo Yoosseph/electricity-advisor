@@ -247,7 +247,7 @@ def _open_meteo(url, suffix, first_day, last_day, zone):
 
 def weather_covariates(start_utc, end_utc, zone=ZONE):
     """Temperature and 100 m wind per city of the zone for the hours start_utc <= t < end_utc, each as forecast 72 h before
-    (short-lead forecasts before PREVIOUS_RUNS_START). Only zones with covariate_cities (SE3) have them."""
+    (short-lead forecasts before PREVIOUS_RUNS_START). Only zones with covariate_cities in bidding_zones.json have them."""
     if not zone_config(zone).get("covariate_cities"):
         raise ValueError(f"{zone} has no covariate cities")
     parts = []

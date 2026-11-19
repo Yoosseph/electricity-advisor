@@ -39,10 +39,8 @@ def load():
 
 def load_covariates():
     """Weather covariates (GET /api/covariates, see weather_covariates in pipeline/sources.py) on an hourly UTC index.
-    Only SE3 has them (Chronos-2 V3)."""
-    if ZONE != DEFAULT_ZONE:
-        raise SystemExit(f"weather covariates are only stored for {DEFAULT_ZONE}, not {ZONE}")
-    df = pd.read_json(SITE_URL.rstrip("/") + "/api/covariates?from=2022-10-30", storage_options=HEADERS)
+    Of ZONE: the columns are its covariate cities (pipeline/bidding_zones.json), e.g. temperature_2m_sthlm for SE3."""
+    df = pd.read_json(SITE_URL.rstrip("/") + "/api/covariates?from=2022-10-30" + zone_param(), storage_options=HEADERS)
     return df.set_index(pd.to_datetime(df.pop("time_utc"), utc=True))
 
 

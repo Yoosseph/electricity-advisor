@@ -3,8 +3,8 @@
 // per-zone tables with the zone as suffix (hourly_se4, forecasts_se4, ...), so adding a zone never migrates SE3's data,
 // and a zone can be removed with DROP TABLE. Those tables are created on the zone's first request (ensureZone).
 // Per zone: hourly, forecasts, weather_forecast and price_summaries. Shared by all zones: model_runs
-// (each run's JSON has a zone; runs without one are SE3), api_keys and sentiment_runs. weather_covariates is SE3 only
-// (Chronos-2 V3).
+// (each run's JSON has a zone; runs without one are SE3), api_keys and sentiment_runs. weather_covariates(_se4) is per
+// zone too, but created on the zone's first covariate upload, since its columns are the zone's covariate cities.
 import BZ from "../../pipeline/bidding_zones.json";
 
 export const DEFAULT_ZONE = BZ.default;

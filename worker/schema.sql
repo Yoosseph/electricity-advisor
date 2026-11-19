@@ -2,7 +2,7 @@
 -- own copy of hourly, forecasts, weather_forecast and price_summaries with the zone as suffix
 -- (hourly_se4, forecasts_se4, ...), created by the Worker on the zone's first request (worker/src/zones.js), so they need
 -- no migration. model_runs, api_keys and sentiment_runs are shared (each model run's JSON has its zone; none = SE3).
--- weather_covariates is SE3 only (Chronos-2 V3).
+-- weather_covariates_se4 too, with SE4's covariate cities as columns, created on its first upload.
 
 -- One row per hour. time_utc is the start of the hour; Time is the same hour in Swedish time.
 CREATE TABLE IF NOT EXISTS hourly (

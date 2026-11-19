@@ -550,18 +550,20 @@ async function addWeather(req, env, zone) {
   return json({ stored: forecast.length, zone, reference_time });
 }
 
-// Weather covariates of Chronos-2 V3 (pipeline/sources.py: weather_covariates): each hour as forecast 72 h
-// before, so the values never change once stored. Kept apart from hourly, whose weather columns are observations.
-// SE3 only: Chronos-2 V3, the only model that uses them, runs for SE3 only (bidding_zones.json has no covariate cities elsewhere).
-const COVARIATE_COLS = ["temperature_2m_sthlm", "temperature_2m_gbg", "temperature_2m_orebro",
-  "wind_speed_100m_sthlm", "wind_speed_100m_gbg", "wind_speed_100m_orebro"];
+// Weather covariates (pipeline/sources.py: weather_covariates): each hour as forecast 72 h before (Open-Meteo), so the
+// values never change once stored. Kept apart from hourly, whose weather columns are observations. One table per zone
+// (weather_covariates, weather_covariates_se4) with a temperature and a 100 m wind column per covariate city of the zone
+// (bidding_zones.json; SE3: sthlm, gbg, orebro, the columns Chronos-2 V3 reads). Created on the zone's first upload.
+const covariateCols = (zone) => ["temperature_2m", "wind_speed_100m"]
+  .flatMap((v) => Object.keys(ZONE_INFO[zone].covariate_cities || {}).map((c) => `${v}_${c}`));
 async function covariates(url, env, zone) {
-  if (zone !== DEFAULT_ZONE) return json([]);
+  const COVARIATE_COLS = covariateCols(zone);
+  if (!COVARIATE_COLS.length) return json([]);
   const from = url.searchParams.get("from") || daysAgo(7);
   const to = url.searchParams.get("to") || "9999";
   try {
     const { results } = await env.DB.prepare(
-      `SELECT time_utc, ${COVARIATE_COLS.map(q).join(", ")} FROM weather_covariates WHERE time_utc >= ?1 AND time_utc < ?2 ORDER BY time_utc`
+      `SELECT time_utc, ${COVARIATE_COLS.map(q).join(", ")} FROM ${table("weather_covariates", zone)} WHERE time_utc >= ?1 AND time_utc < ?2 ORDER BY time_utc`
     ).bind(from, to).all();
     return json(results);
   } catch (e) {
@@ -572,23 +574,24 @@ async function covariates(url, env, zone) {
 
 async function addCovariates(req, env, zone) {
   if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
-  if (zone !== DEFAULT_ZONE) return json({ error: `weather covariates are only stored for ${DEFAULT_ZONE}` }, 400);
+  const COVARIATE_COLS = covariateCols(zone), t = table("weather_covariates", zone);
+  if (!COVARIATE_COLS.length) return json({ error: `${zone} has no covariate cities in bidding_zones.json` }, 400);
   const rows = await req.json();
   if (!Array.isArray(rows) || rows.some((r) => !/^\d{4}-\d\d-\d\dT\d\d:00:00Z$/.test(r.time_utc)))
     return json({ error: "expected an array of rows with time_utc" }, 400);
   await env.DB.batch([
     env.DB.prepare(
-      `CREATE TABLE IF NOT EXISTS weather_covariates (time_utc TEXT PRIMARY KEY, ` +
+      `CREATE TABLE IF NOT EXISTS ${t} (time_utc TEXT PRIMARY KEY, ` +
         `${COVARIATE_COLS.map((c) => `${q(c)} REAL`).join(", ")}, updated_at TEXT NOT NULL)`
     ),
     env.DB.prepare(
-      `INSERT INTO weather_covariates (time_utc, ${COVARIATE_COLS.map(q).join(", ")}, updated_at) ` +
+      `INSERT INTO ${t} (time_utc, ${COVARIATE_COLS.map(q).join(", ")}, updated_at) ` +
         `SELECT json_extract(value, '$.time_utc'), ${COVARIATE_COLS.map((c) => `json_extract(value, '$."${c}"')`).join(", ")}, ?2 ` +
         `FROM json_each(?1) WHERE true ON CONFLICT(time_utc) DO UPDATE SET ` +
         COVARIATE_COLS.map((c) => `${q(c)} = COALESCE(excluded.${q(c)}, ${q(c)})`).join(", ") + `, updated_at = excluded.updated_at`
     ).bind(JSON.stringify(rows), new Date().toISOString()),
   ]);
-  return json({ upserted: rows.length });
+  return json({ upserted: rows.length, zone });
 }
 
 // Live comparison: every released forecast hour of the last `days` days and ahead, with the real price once published.
