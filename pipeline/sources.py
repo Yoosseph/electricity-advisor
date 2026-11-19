@@ -39,7 +39,7 @@ SMHI_FORECAST = {
     "Cloud Coverage": ("cloud_area_fraction", "Falsterbo A", 55.3837, 12.8166),  # station 52240, octas -> %
 }
 
-# Weather covariates for Chronos-2 + weather, from Open-Meteo, no key (chosen in the experiments on the branch
+# Weather covariates for Chronos-2 v2 (weather), from Open-Meteo, no key (chosen in the experiments on the branch
 # forecast-improvement-experiments).
 # Each hour is the forecast made 72 h before it (_previous_day3): the price forecast runs at 13:45 UTC two days before
 # the day it predicts, and a 72 h old forecast exists then for every hour of that day. That archive starts on
