@@ -16,7 +16,7 @@ elprisetjustnu.se, ENTSO-E, SMHI
 - **Data sources:** elprisetjustnu.se (SE3 day-ahead prices; from 2025-10-01 the four 15-minute prices of each hour are averaged), ENTSO-E (day-ahead load forecast), SMHI (weather) and Open-Meteo (weather forecasts as they were 72 h before each hour, the covariates of Chronos-2 V3; stored apart from the hourly table and served at `/api/covariates`).
 - **Ingest:** `pipeline/` (converted from the KNIME workflow `XGboost 1.knwf`) builds one row per UTC hour and uploads it to the Worker. Missing values stay empty instead of dropping the hour, and timestamps carry a UTC offset, so DST days have no duplicates.
 - **Models:** `models/` scores each model on the same split and releases forecasts for the 24 hours after the last known price.
-- **Site:** `worker/` stores everything in D1 and serves the chat `/` and, under Settings, the dashboard `/settings`, the CSV view `/settings/data`, the API docs `/settings/docs`, model results `/settings/models`, released forecasts `/settings/forecasts` and the live comparison `/settings/live`. The old addresses redirect.
+- **Site:** `worker/` stores everything in D1 and serves the chat `/` and, under Settings, the dashboard `/settings`, the CSV view `/settings/data`, the API docs `/settings/docs`, model results `/settings/models`, the MCP Layer `/settings/forecasts` (released forecasts, day summaries, weather and the stored common answers) and the live comparison `/settings/live`. The old addresses redirect.
 
 ## Repository
 
