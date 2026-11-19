@@ -3,7 +3,9 @@ name: answers
 # Answers the common questions (pipeline/common_questions.json) with pipeline/answers.py and stores them on the site
 # for the get_common_answer MCP tool. The hourly answers are made by the last step of ingest.yml; this workflow refreshes
 # them after every successful forecast release and news run (a few times a day), so they use the newest forecast and
-# news without waiting for the next ingest. Also manually with Run workflow.
+# news without waiting for the next ingest. The Worker also starts it at :00 every hour (SCHEDULE in worker/src/index.js),
+# so the chat's instant answers, which only use answers of the current hour, are back a few minutes into each hour.
+# Also manually with Run workflow.
 # A failed run uploads nothing, so the previous answers stay.
 on:
   workflow_run:
