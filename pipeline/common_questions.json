@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "note": "Common questions answered every hour by pipeline/answers.py and served by the get_common_answer MCP tool. A question with skip is not answered yet.",
+  "questions": [
+    { "id": "cheapest_tomorrow", "question": "When is electricity cheapest tomorrow?" },
+    { "id": "price_now", "question": "What does electricity cost right now?" },
+    { "id": "forecast_24h", "question": "What is the price forecast for the next 24 hours?" },
+    { "id": "charge_tonight", "question": "When should I charge my car tonight?" },
+    { "id": "most_expensive", "question": "When is the electricity price most expensive?" },
+    { "id": "charge_tonight_or_tomorrow", "question": "Should I charge my car tonight or wait until tomorrow?" },
+    { "id": "forecast_outlook", "question": "How does the energy forecast look?" },
+    { "id": "news", "question": "Any news that may be affecting energy prices?" },
+    { "id": "cheapest_zone", "question": "What electricity zone in Sweden has the cheapest energy prices?",
+      "skip": "until all bidding zones have been added" },
+    { "id": "forecast_certainty", "question": "How sure are you about your estimations?",
+      "skip": "until uncertainty ranges are fully developed" }
+  ]
+}

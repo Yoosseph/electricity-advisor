@@ -22,10 +22,10 @@ elprisetjustnu.se, ENTSO-E, SMHI
 
 | Path | Contents |
 |---|---|
-| `pipeline/` | `sources.py` fetches the three sources, `build.py` builds the hourly dataset, `upload.py` sends it to the site |
+| `pipeline/` | `sources.py` fetches the three sources, `build.py` builds the hourly dataset, `upload.py` sends it to the site, `answers.py` answers the common questions in `common_questions.json` |
 | `models/` | `baseline.py`, `xgboost_hourly_price.py`, `chronos2.py`, `chronos2_tuned.py` (adapter in `weights/chronos2-weather`), and `report.py` (posts results and forecasts to the site) |
 | `worker/` | Cloudflare Worker: `src/index.js` (site and API), `src/mcp.js` (MCP server), `schema.sql` (D1 tables) |
-| `.github/workflows/` | `ingest`, `model-baseline`, `model-xgboost`, `model-chronos`, `model-news` |
+| `.github/workflows/` | `ingest`, `answers`, `model-baseline`, `model-xgboost`, `model-chronos`, `model-news` |
 
 ## Models and results
 
@@ -35,7 +35,7 @@ elprisetjustnu.se, ENTSO-E, SMHI
 | `model-xgboost` | `models/xgboost_hourly_price.py` | `XGBoost`: weather, demand, calendar and lagged prices (evaluation only, since same-hour weather is not known in advance). `XGBoost forecaster`: calendar and lagged prices only, retrained on all data for each forecast |
 | `model-chronos` | `models/chronos2.py` | Chronos-2 (amazon/chronos-2), pretrained, zero-shot on the price history. The first version (v1), kept running daily so its results and forecasts compare with V3 |
 | `model-chronos` | `models/chronos2_tuned.py` | `Chronos-2 V3`: Chronos-2 with a LoRA adapter fine-tuned on prices and weather forecasts (temperature in Stockholm, Göteborg, Örebro and their average 100 m wind, each as forecast 72 h before). `--train` makes the adapter |
-| `model-news` | `models/news_sentiment.py` | Proof of concept on the last two days of Swedish energy headlines (Google News). The script groups headlines about the same story, an LLM only picks a letter per story (more or less power, more or less demand in the next two days, or other), and the script turns the letters into a direction and a score from -1 to +1 (stories up minus down, over relevant stories). The Chronos-2 V3 forecast would shift by score × 20 % of each hour's price. Each run is posted to `/api/sentiment`, kept, and shown on `/settings/sentiment`: headlines, prompt, the LLM's reply, scores, the shift, the hourly forecast and any error, for the latest run or any day picked in the calendar, plus a graph of the shifted forecast against the real price and the other models. Live comparison shows it as `Chronos-2 V3 + news`. **Run now** starts a run. Nothing reaches the chat or `/mcp`: the shifted forecast is not released until it is calibrated |
+| `model-news` | `models/news_sentiment.py` | Proof of concept on the last two days of Swedish energy headlines (Google News). The script groups headlines about the same story, an LLM only picks a letter per story (more or less power, more or less demand in the next two days, or other), and the script turns the letters into a direction and a score from -1 to +1 (stories up minus down, over relevant stories). The Chronos-2 V3 forecast would shift by score × 20 % of each hour's price. Each run is posted to `/api/sentiment`, kept, and shown on `/settings/sentiment`: headlines, prompt, the LLM's reply, scores, the shift, the hourly forecast and any error, for the latest run or any day picked in the calendar, plus a graph of the shifted forecast against the real price and the other models. Live comparison shows it as `Chronos-2 V3 + news`. **Run now** starts a run. The score and the shifted forecast don't reach the chat or `/mcp` until they are calibrated; only the story titles and their categories do, in the common answer `news` |
 
 Every model uses the same train/validation/test split (defined in `models/baseline.py`). Running a workflow with task `evaluate` scores the model on validation (or on `test`, once, at the end) and posts its parameters, split, runtime and MAE/RMSE/R² to `/settings/models`.
 
@@ -45,14 +45,14 @@ A model other than the baseline is only released if its latest validation MAE is
 
 GitHub's own schedule skips runs when GitHub is busy, so the Worker's cron (`worker/wrangler.toml`, `SCHEDULE` in `worker/src/index.js`) starts the workflows. Times are UTC:
 
-- `ingest` every hour at :17
+- `ingest` every hour at :17, followed by `answers` (it runs after every ingest, forecast and news run)
 - baseline, XGBoost, Chronos-2 and Chronos-2 V3 forecasts daily at 13:45, after tomorrow's prices are published
 - baseline, XGBoost and Chronos-2 forecasts daily at 13:45, after tomorrow's prices are published
 - news sentiment daily at 14:30, after the forecasts (also **Run now** on `/settings/sentiment`); shown on that page only
 
 ## MCP server and chat
 
-`POST /mcp` is an MCP server (Streamable HTTP) with ten tools: `get_prices(date)` for confirmed prices, `forecast_prices(hours, model)` for forecasts, `get_weather_forecast(date, hours)` for the SMHI forecast and `get_history(from, to, measures, group)` for past prices, weather and load with the mean, minimum and maximum computed in code.
+`POST /mcp` is an MCP server (Streamable HTTP) with eleven tools: `get_prices(date)` for confirmed prices, `forecast_prices(hours, model)` for forecasts, `get_weather_forecast(date, hours)` for the SMHI forecast and `get_history(from, to, measures, group)` for past prices, weather and load with the mean, minimum and maximum computed in code.
 
 Six more tools answer questions about one Swedish day from a summary computed once when its prices are released (`worker/src/summaries.js`): `get_average_price`, `get_max_price` and `get_min_price` (the latter two with the hour it occurs), `get_cheapest_window` (cheapest block of 1-8 consecutive hours), `get_cheapest_hours` (cheapest and most expensive hours, and hours below a price) and `compare_to_recent_days` (against the 7 and 30 days before). Confirmed prices are summarized by `/api/ingest` once all hours of a day have a price, forecasts by `/api/forecasts` when a model releases one. They use the confirmed prices when they exist and otherwise the forecast. To fill in the history after deploying, call `POST /api/summaries?from=YYYY-MM-DD&to=YYYY-MM-DD` (same token as ingest, at most 92 days per call).
 
@@ -64,6 +64,11 @@ API keys are created with the `INGEST_TOKEN` and shown once. `-X DELETE` revokes
 curl -X POST "<SITE_URL>/api/keys?name=yoseph" -H "Authorization: Bearer <INGEST_TOKEN>"
 claude mcp add --transport http electricity-advisor <SITE_URL>/mcp --header "Authorization: Bearer <API key>"
 ```
+
+
+### Common questions
+
+`pipeline/common_questions.json` lists the common questions (a question with `skip` is not answered yet). The `answers` workflow runs `python -m pipeline.answers` after every ingest (so every hour), forecast and news run: it answers each question from the site's own data (`/api/hourly`, `/api/forecasts`, `/api/weather`, `/api/sentiment`) for the current hour and sends all answers to `POST /api/answers` (same token as ingest), which replaces the stored ones in one transaction in the `common_answers` table. If any step fails nothing is sent, so the previous answers stay. The MCP tool `get_common_answer(question_id)`, whose description lists the questions, returns the stored answer text and the data it was computed from; the chat calls it first when a question matches. `GET /api/answers` lists the stored answers. `python -m pipeline.answers --print` shows the answers without uploading. Choices made: "tonight" is 18:00 (or now) to 07:00, "tomorrow" in the charging question is 07:00 to midnight after that night, a car charge is 4 consecutive hours, "most expensive" covers the rest of today and tomorrow, and the "energy forecast" is the price outlook for every day the prices and forecast reach, with the SMHI weather for those days.
 
 ## Setup
 
