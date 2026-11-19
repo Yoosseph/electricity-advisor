@@ -1,4 +1,4 @@
-"""News sentiment, a proof of concept: how the tone of recent energy news would shift the served forecast.
+"""News sentiment, a proof of concept: how the tone of recent energy news would shift the Chronos-2 V3 forecast.
 
 Nothing of it reaches the chat or /mcp: the shifted forecast is not released until it is calibrated.
 
@@ -6,7 +6,7 @@ Each run does four steps:
     1. Fetch    the last two days of Swedish headlines about electricity from the Google News RSS search.
     2. Score    every headline with an LLM (NVIDIA Nemotron, as in the chat) from -1 (pushes SE3 prices down)
                 to +1 (pushes them up), 0 if unrelated.
-    3. Shift    every hour of the forecast /mcp serves by `average score × MAX_SHIFT` of its price.
+    3. Shift    every hour of BASE_MODEL's released forecast by `average score × MAX_SHIFT` of its price.
     4. Post     the whole run (headlines, prompt, the LLM's raw reply, scores, shift, hourly forecast, any error) to
                 /api/sentiment, even if a step failed. /settings/sentiment shows the latest run.
 
@@ -28,6 +28,7 @@ from baseline import HEADERS, SITE_URL
 from report import raise_for_site
 
 MODEL = "News sentiment"  # name of the shifted forecast on /settings/sentiment
+BASE_MODEL = "Chronos-2 V3"  # the forecast every run shifts (Live comparison shows it as "Chronos-2 V3 + news")
 MAX_SHIFT = 1.0           # an average score of +1 doubles every hour, -1 lowers it to 0; +0.3 adds 30 %
 MAX_HEADLINES = 30        # newest items sent to the LLM
 
@@ -88,16 +89,17 @@ def parse_scores(reply, count):
     return scores
 
 
-def served_forecast():
-    """The forecast /mcp serves by default: its model name and its future hours (SEK/kWh, indexed by UTC hour).
+def base_forecast():
+    """BASE_MODEL's released forecast for the hours without a real price yet (SEK/kWh, indexed by UTC hour).
 
-    /api/forecasts lists the default model first; /api/live has the same forecast with UTC times, and hours
-    without an actual price are the ones still in the future.
+    /api/live has every released forecast with UTC times; hours without an actual price are still in the future.
+    Fails if there is none, so a run never shifts another model under BASE_MODEL's name.
     """
-    model = requests.get(SITE + "/api/forecasts", headers=HEADERS, timeout=30).json()["forecasts"][0]["model"]
     live = requests.get(SITE + "/api/live", params={"days": 1}, headers=HEADERS, timeout=30).json()
-    future = {pd.Timestamp(r["time_utc"]): r["forecast"] for r in live if r["model"] == model and r["actual"] is None}
-    return model, pd.Series(future).sort_index()
+    future = {pd.Timestamp(r["time_utc"]): r["forecast"] for r in live if r["model"] == BASE_MODEL and r["actual"] is None}
+    if not future:
+        raise ValueError(f"no released {BASE_MODEL} forecast for the coming hours (run model-chronos first)")
+    return BASE_MODEL, pd.Series(future).sort_index()
 
 
 def shift_forecast(forecast, score):
@@ -139,8 +141,8 @@ def main():
             run["score"] = round(sum(scored) / len(scored), 4)
         run["shift"] = round(run["score"] * MAX_SHIFT, 4)
 
-        # 3. Shift the served forecast. It is only stored with the run, not released, until it is calibrated.
-        run["base_model"], forecast = served_forecast()
+        # 3. Shift BASE_MODEL's forecast. It is only stored with the run, not released, until it is calibrated.
+        run["base_model"], forecast = base_forecast()
         shifted = shift_forecast(forecast, run["score"])
         run["hours"] = len(forecast)
         run["forecast"] = [{"time_utc": t.strftime("%Y-%m-%dT%H:%M:%SZ"), "base": round(float(forecast[t]), 5),

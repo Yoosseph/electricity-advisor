@@ -1766,7 +1766,8 @@ ${BASE_CSS}
   <p><a class="back" href="/settings">← Settings</a></p>
   <h1>Live comparison</h1>
   <p>Every released forecast next to the real price once it is published. For each past hour this is the last forecast made before its
-     price was known, i.e. exactly what /mcp and the chat served. Upcoming hours show the forecasts until their prices arrive (around 13:00 the day before).</p>
+     price was known, i.e. exactly what /mcp and the chat served. Upcoming hours show the forecasts until their prices arrive (around 13:00 the day before).
+     Chronos-2 V3 + news is the daily news sentiment run applied to Chronos-2 V3 (see News sentiment): shown here for comparison, never served.</p>
   <div class="bar range"><div>
     <button data-days="1">24 hours</button> <button data-days="7">7 days</button> <button data-days="30">30 days</button>
     <button data-days="90">3 months</button> <button data-days="365">1 year</button> <button data-days="36500">All</button></div><span class="muted" id="period"></span></div>
@@ -1789,7 +1790,14 @@ let chart;
 
 async function load(days) {
   document.querySelectorAll("[data-days]").forEach((b) => b.classList.toggle("on", +b.dataset.days === days));
-  const rows = await (await fetch("/api/live?days=" + days)).json();
+  const [live, news] = await Promise.all([fetch("/api/live?days=" + days), fetch("/api/sentiment/forecasts?days=" + days)].map((r) => r.then((x) => x.json())));
+  // Chronos-2 V3 + news: the news runs' shifted forecast (GET /api/sentiment/forecasts), shown here but never released, so /mcp
+  // doesn't see it. Earlier runs that shifted V3 under its old name count too. The old "News sentiment" release (a test on
+  // Chronos-2, before news stayed off /mcp) is left out.
+  const actual = new Map(live.map((r) => [r.time_utc, r.actual]));
+  const rows = [...live.filter((r) => r.model !== "News sentiment"),
+    ...news.filter((n) => ["Chronos-2 V3", "Chronos-2 v2 (weather)"].includes(n.base_model))
+      .map((n) => ({ time_utc: n.time_utc, model: "Chronos-2 V3 + news", forecast: n.shifted, actual: actual.get(n.time_utc) ?? null }))];
   const models = [...new Set(rows.map((r) => r.model))].sort();
   const hours = new Map();
   for (const r of rows) {
@@ -1921,7 +1929,7 @@ ${BASE_CSS}
   <div class="bar"><label for="day">Run from</label><input type="date" id="day"><button id="latest">Latest</button>
     <span class="muted" id="days" style="margin: 0"></span></div>
   <div id="list">Loading…</div>
-  <div id="graph"><p class="muted">The real price, the news sentiment forecast (the served forecast shifted by each day's run), then the
+  <div id="graph"><p class="muted">The real price, the news sentiment forecast (Chronos-2 V3 shifted by each day's run), then the
     models without it, in SEK/kWh.</p>
     <div class="range tabs"><button data-days="7">7 days</button><button data-days="30">30 days</button><button data-days="36500">All</button></div>
     <div class="chart"><canvas id="chart"></canvas></div><p class="muted" id="graphNote" hidden></p></div>
@@ -2097,7 +2105,7 @@ function forecast(run) {
   return { label: "Forecast shift (" + percent(run.shift) + ")",
     body: [el("p", "muted", "Average score " + signed(run.score) + " × " + run.max_shift * 100 + " % = " + percent(run.shift) +
       ". The shift is applied to every released model: each hour becomes price + shift × |price|. The run itself shifted " +
-      (run.base_model || "the served forecast") + " (the forecast the chat serves). Shown here only and not released, so the chat and /mcp never see it. " +
+      (run.base_model || "the served forecast") + ". Shown here only and not released, so the chat and /mcp never see it. " +
       "Green: closer to the real price than the same model without news; red: further away. Hover a value to see it without news."),
       ...(hours.length ? [el("p", stats.length ? "" : "muted", verdict)] : []), ...(stats.length ? [summary] : []),
       ...(run.run_url ? [newTabLink("Workflow run", run.run_url)] : []), ...(hours.length ? [table] : [])] };
