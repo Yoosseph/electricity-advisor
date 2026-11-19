@@ -203,10 +203,11 @@ const OPENAI_MODELS = {
 };
 const isOpenAI = (llm) => Object.values(OPENAI_MODELS).flat().includes(llm);
 
-// The <option>s of the chat's model picker.
+// The items of the chat's model menu.
 function llmOptions() {
-  return '<option value="nemotron" class="nemotron">Nemotron</option>' + Object.entries(OPENAI_MODELS).map(([group, models]) =>
-    '<optgroup label="' + group + '">' + models.map((m) => '<option value="' + m + '" class="openai">' + m + "</option>").join("") + "</optgroup>").join("");
+  const item = (value, name, cls) => '<button type="button" role="option" class="' + cls + '" data-llm="' + value + '">' + name + "</button>";
+  return '<div class="mgroup">NVIDIA</div>' + item("nemotron", "Nemotron", "nemotron") + Object.entries(OPENAI_MODELS).map(([group, models]) =>
+    '<div class="mgroup">' + group + "</div>" + models.map((m) => item(m, m, "openai")).join("")).join("");
 }
 
 async function chat(req, env) {
@@ -1363,8 +1364,18 @@ ${BASE_CSS}
   .opts { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 13px; color: var(--muted); }
   .switch { display: inline-flex; flex: none; align-items: center; gap: 8px; white-space: nowrap; color: var(--text); cursor: pointer; user-select: none; }
   .switch input { display: none; }
-  .opts select { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 3px 6px; font: inherit; }
-  .opts .nemotron { color: #76b900; } .opts .openai { color: #6ea0ff; } .opts optgroup { color: var(--muted); }
+  .picker { position: relative; flex: none; }
+  .picker .ghost { height: 30px; padding: 0 10px; font-size: 13px; }
+  .picker .ghost svg { color: var(--muted); }
+  .nemotron::before, .openai::before { content: ""; width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--green); }
+  .openai::before { background: var(--sky); }
+  .menu { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 10; width: 250px; max-height: 360px; overflow-y: auto; padding: 6px;
+    border: 1px solid var(--line); border-radius: 12px; background: var(--card); box-shadow: 0 12px 32px rgba(0, 0, 0, .45); }
+  .mgroup { padding: 8px 10px 4px; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+  .menu button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px; border: 0; border-radius: 8px; background: none;
+    color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+  .menu button:hover { background: color-mix(in srgb, var(--line) 55%, transparent); }
+  .menu button.on { background: color-mix(in srgb, var(--sky) 14%, transparent); font-weight: 600; }
   .switch span { position: relative; width: 30px; height: 18px; border-radius: 999px; background: var(--line); transition: background .15s; }
   .switch span::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform .15s; }
   .switch input:checked + span { background: var(--sky); } .switch input:checked + span::after { transform: translateX(12px); }
@@ -1426,7 +1437,9 @@ ${BASE_CSS}
   <form id="form"><textarea id="text" rows="1" placeholder="Ask about electricity prices…"></textarea>
     <button id="send" aria-label="Send" disabled><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></form>
   </div>
-  <div class="opts"><select id="llm" aria-label="Model">{LLM_OPTIONS}</select>
+  <div class="opts"><div class="picker"><button type="button" id="llm" class="ghost" aria-haspopup="listbox" aria-expanded="false" aria-label="Model">
+      <span id="llmName"></span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 15 6-6 6 6"/></svg></button>
+      <div id="llmMenu" class="menu" role="listbox" hidden>{LLM_OPTIONS}</div></div>
     <label class="switch"><input type="checkbox" id="fast"><span></span>Fast answers</label>
     <span id="hint">Reasoning on: slower, more careful with calculations</span></div>
 </div></footer>
@@ -1469,7 +1482,7 @@ async function ask(content) {
   thread.append(user, bot);
   scroll();
   const details = bot.querySelector("details"), thought = details.lastChild, steps = bot.querySelector(".steps"), answer = bot.querySelector(".answer");
-  const started = Date.now(), fast = $("fast").checked, llm = $("llm").value, llmName = $("llm").selectedOptions[0].textContent;
+  const started = Date.now(), fast = $("fast").checked, llm = $("llm").dataset.value, llmName = $("llmName").textContent;
   let reply = "", first = null;
   const handle = (e) => {
     if (e.think) { details.hidden = false; details.classList.add("live"); thought.textContent += e.think; thought.scrollTop = thought.scrollHeight; }
@@ -1606,11 +1619,26 @@ $("fast").onchange = () => {
   $("hint").textContent = $("fast").checked ? "Reasoning off: quicker, less careful with calculations" : "Reasoning on: slower, more careful with calculations";
 };
 // The picked model is remembered in this browser (localStorage, which can be unavailable: then it is just not kept).
-// The picker takes the color of the picked model (Nemotron green, OpenAI blue).
-const pickLlm = () => { $("llm").className = $("llm").selectedOptions[0].className; };
-try { const saved = localStorage.getItem("llm"); if ([...$("llm").options].some((o) => o.value === saved)) $("llm").value = saved; } catch {}
-pickLlm();
-$("llm").onchange = () => { pickLlm(); try { localStorage.setItem("llm", $("llm").value); } catch {} };
+// Model menu: opens above the button; the dot shows the kind of model (Nemotron green, OpenAI blue).
+const llmMenu = $("llmMenu"), showMenu = (open) => { llmMenu.hidden = !open; $("llm").setAttribute("aria-expanded", open); };
+function pickLlm(value) {
+  const item = llmMenu.querySelector('[data-llm="' + value + '"]') || llmMenu.querySelector("[data-llm]");
+  for (const b of llmMenu.querySelectorAll("[data-llm]")) b.classList.toggle("on", b === item);
+  $("llm").dataset.value = item.dataset.llm;
+  $("llm").className = "ghost " + (item.dataset.llm === "nemotron" ? "nemotron" : "openai");
+  $("llmName").textContent = item.textContent;
+}
+try { pickLlm(localStorage.getItem("llm")); } catch { pickLlm("nemotron"); }
+$("llm").onclick = (e) => { e.stopPropagation(); showMenu(llmMenu.hidden); };
+llmMenu.onclick = (e) => {
+  const item = e.target.closest("[data-llm]");
+  if (!item) return;
+  pickLlm(item.dataset.llm);
+  showMenu(false);
+  try { localStorage.setItem("llm", item.dataset.llm); } catch {}
+};
+document.addEventListener("click", (e) => { if (!e.target.closest(".picker")) showMenu(false); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") showMenu(false); });
 // The chat is kept for this browser tab (sessionStorage), so it is still there after a visit to Settings.
 function save() {
   try { sessionStorage.setItem("chat", JSON.stringify(messages)); } catch {}
