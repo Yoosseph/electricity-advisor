@@ -103,20 +103,32 @@ export function polarityOf(norm) {
   return cheap && pricey ? "both" : cheap ? "cheap" : pricey ? "expensive" : null;
 }
 
-// null if the question may get this intent's answer, else why not (the guard that disagrees).
-export function checkGuards(norm, intent) {
-  if (NEGATION.test(norm)) return "guard:negation";
-  if (WHY.test(norm)) return "guard:why";
-  if (FOLLOW_UP.test(norm) || norm.split(" ").length < MIN_WORDS) return "guard:follow_up";
+// Every keyword guard for this intent, in order: [{name, ok, detail}]. Shown on the MCP Layer page.
+export function guardChecks(norm, intent) {
   const digits = norm.replace(/(?<![\p{L}\p{N}])se3(?![\p{L}\p{N}])/gu, " ").match(/\d+/g) || [];  // SE3 is the zone the chat covers
-  if (digits.some((d) => !(intent.allow_numbers || []).includes(d)) || NUMBER_WORDS.test(norm)) return "guard:number";
+  const badDigits = digits.filter((d) => !(intent.allow_numbers || []).includes(d));
   const p = polarityOf(norm), want = intent.polarity || "neutral";
-  if (p === "both") return "guard:polarity";
-  if (want === "cheap" && p === "expensive") return "guard:polarity";
-  if (want === "expensive" && p === "cheap") return "guard:polarity";
-  if (want === "neutral" && EXTREME.test(norm)) return "guard:polarity";
-  if (!timesAllowed(extractTimeRefs(norm), intent.times)) return "guard:time";
-  return null;
+  const polarityOk = p !== "both" && !(want === "cheap" && p === "expensive") && !(want === "expensive" && p === "cheap") &&
+    !(want === "neutral" && EXTREME.test(norm));
+  const refs = extractTimeRefs(norm);
+  const label = (t) => (t ? t.replace("+", " and ") : "none");
+  return [
+    { name: "negation", ok: !NEGATION.test(norm), detail: "not, never, avoid, inte, aldrig, undvika ..." },
+    { name: "why", ok: !WHY.test(norm), detail: "why, explain, varför, förklara ..." },
+    { name: "follow_up", ok: !(FOLLOW_UP.test(norm) || norm.split(" ").length < MIN_WORDS),
+      detail: `starts like a follow-up (and, what about, och ...) or has fewer than ${MIN_WORDS} words` },
+    { name: "number", ok: !badDigits.length && !NUMBER_WORDS.test(norm),
+      detail: badDigits.length ? "numbers in the question: " + badDigits.join(", ") : "another number of hours, days ..." },
+    { name: "polarity", ok: polarityOk, detail: `question: ${p || "neutral"}, answer: ${want}` },
+    { name: "time", ok: timesAllowed(refs, intent.times),
+      detail: `question: ${label([...refs].sort().join("+"))}, answer covers: ${(intent.times || [""]).map(label).join(", ")}` },
+  ];
+}
+
+// null if the question may get this intent's answer, else why not (the first guard that disagrees).
+export function checkGuards(norm, intent) {
+  const failed = guardChecks(norm, intent).find((g) => !g.ok);
+  return failed ? "guard:" + failed.name : null;
 }
 
 // ---------- vectors ----------
@@ -173,10 +185,10 @@ export function buildIndex(common, file) {
   if (file.model !== MODEL) return fail("other_model");
   if (file.hash !== textsHash(common)) return fail("outdated");
   const dims = file.vectors[0].vector.length, vectors = [];
-  for (const { id, vector } of file.vectors) {
+  for (const { id, vector, text } of file.vectors) {
     const v = vector.length === dims && intents[id] ? l2Normalize(vector) : null;
     if (!v) return fail("bad_vector");
-    vectors.push({ id, v });
+    vectors.push({ id, v, text });
   }
   // The examples themselves are exact-match hits: score 1 for their intent.
   const seeds = new Map();
@@ -455,6 +467,62 @@ export async function answerFromCommonQuestions(env, question, common, vectors, 
     console.error("prefilter", e);
     return { path: "llm", reason: "error", text: null };
   }
+}
+
+// For the MCP Layer page (GET /api/prefilter): the settings and the common questions, and with a question every step
+// the chat takes for it: normalization, exact match, the similarity to every common question, threshold and margin,
+// each guard, language and the filled template. Uses the same functions as the chat. Nothing is cached or logged.
+export async function explain(env, question, common, vectors, now = Date.now()) {
+  if (INDEX_OF !== vectors) { INDEX = buildIndex(common, vectors); CACHE = new QueryCache(INDEX.seeds); INDEX_OF = vectors; }
+  const config = configFrom(env), index = INDEX;
+  const questions = common.questions.map((q) => ({ id: q.id, question: q.question, skip: q.skip || null, examples: q.examples || [],
+    polarity: q.polarity || null, times: q.times || null, templates: Object.keys(q.templates || {}),
+    vectors: index.vectors.filter((v) => v.id === q.id).length }));
+  const out = { model: MODEL, config, index: { ok: index.ok, reason: index.reason, vectors: index.vectors.length, dims: index.dims ?? null,
+    anchors: (common.llm_anchors || []).length }, questions, llm_anchors: common.llm_anchors || [] };
+  if (question == null) return out;
+  const norm = normalizeQuery(question);
+  const trace = { question, normalized: norm, language: detectLanguage(norm), time_refs: [...extractTimeRefs(norm)], polarity: polarityOf(norm),
+    exact_match: CACHE.get(norm)?.[0]?.id ?? null };
+  out.trace = trace;
+  if (!config.enabled) return { ...out, trace: { ...trace, path: "llm", reason: "disabled" } };
+  if (!index.ok) return { ...out, trace: { ...trace, path: "llm", reason: "index_" + index.reason } };
+  const started = Date.now();
+  let raw;
+  try {
+    if (!env.AI) throw new Error("no AI binding");
+    raw = (await withTimeout(env.AI.run(MODEL, { text: [norm] }), Math.max(config.timeoutMs, 3000)))?.data?.[0];
+  } catch (e) {
+    return { ...out, trace: { ...trace, path: "llm", reason: e.message === "timeout" ? "timeout" : "error:" + e.message } };
+  }
+  trace.embed_ms = Date.now() - started;
+  trace.slow = trace.embed_ms > config.timeoutMs;   // the chat would have given up and asked the LLM
+  const v = raw ? l2Normalize(raw) : null;
+  if (!v || v.length !== index.dims) return { ...out, trace: { ...trace, path: "llm", reason: "bad_embedding" } };
+  const ranked = rankIntents(v, index);
+  const text = (id) => (id === LLM_ANCHOR ? "Look-alike questions (to the LLM)" : index.intents[id]?.question ?? id);
+  trace.scores = ranked.map((r) => ({ id: r.id, question: text(r.id), score: Math.round(r.score * 1000) / 1000,
+    skip: r.id === LLM_ANCHOR || !!index.intents[r.id]?.skip }));
+  // The best example of the best intent, to show which phrasing it was closest to.
+  const ex = index.vectors.filter((x) => x.id === ranked[0].id).map((x) => [dot(v, x.v), x.text]).sort((a, b) => b[0] - a[0])[0];
+  trace.closest_example = ex?.[1] ?? null;
+  const ranks = CACHE.get(norm) || ranked;   // an exact match decides with score 1, as in the chat
+  const d = route(norm, ranks, index, config);
+  Object.assign(trace, { best: d.best, second: d.second, threshold_ok: (d.best?.score ?? 0) >= config.threshold,
+    margin_ok: (d.best?.score ?? 0) - (d.second?.score ?? 0) >= config.margin });
+  const best = index.intents[d.best?.id];
+  trace.guards = best && !best.skip ? guardChecks(norm, best) : [];
+  if (!d.intent) return { ...out, trace: { ...trace, path: "llm", reason: d.reason } };
+  const r = await resolveTemplate(index.intents[d.intent], { lang: trace.language, timeRefs: extractTimeRefs(norm), now,
+    loadAnswer: (id) => env.DB.prepare("SELECT answer, data, hour FROM common_answers WHERE id = ?1").bind(id).first(),
+    loadLive: async () => {
+      const row = await env.DB.prepare(`SELECT "SEK_per_kWh" AS price FROM hourly WHERE time_utc = ?1 AND "SEK_per_kWh" IS NOT NULL`)
+        .bind(currentHour(now)).first();
+      return row && typeof row.price === "number" ? row : null;
+    } }).catch((e) => ({ reason: "error:" + e.message }));
+  trace.template = index.intents[d.intent].templates?.[trace.language] ?? null;
+  if (!r.text) return { ...out, trace: { ...trace, path: "llm", reason: r.reason, intent: d.intent } };
+  return { ...out, trace: { ...trace, path: trace.exact_match ? "cache" : "semantic", reason: "match", intent: d.intent, answer: r.text } };
 }
 
 // For /api/rules: what the pre-filter does right now.

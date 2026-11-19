@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import {
   LLM_ANCHOR, MODEL, QueryCache, answerFromCommonQuestions, buildIndex, checkGuards, configFrom, cosine, currentHour, decide,
   detectLanguage, dot, embeddedTexts, extractTimeRefs, fnv1a, l2Normalize, normalizeQuery, polarityOf, prefilter, rankIntents,
-  resolveTemplate, route, textsHash, timesAllowed,
+  resolveTemplate, route, textsHash, timesAllowed, explain, guardChecks,
 } from "../src/prefilter.js";
 import { evaluate, sweep } from "../scripts/calibrate.mjs";
 
@@ -400,6 +400,28 @@ test("answerFromCommonQuestions (the Worker entry) returns no text whenever the 
   } finally {
     console.log = quiet;
   }
+});
+
+test("explain (MCP Layer page) runs the chat's steps and shows every guard", async () => {
+  const vectors = fakeVectors();
+  const db = { prepare: (sql) => ({ bind: (arg) => ({ first: async () => (/common_answers/.test(sql) ? ROWS[arg] ?? null : null) }) }) };
+  const env = { DB: db, AI: { run: async () => ({ data: [between("charge_tonight", null, 1, 0)] }) } };
+  const info = await explain(env, null, COMMON, vectors, NOW);
+  assert.equal(info.trace, undefined);
+  assert.equal(info.config.threshold, 0.7);
+  assert.equal(info.questions.length, COMMON.questions.length);
+  const hit = (await explain(env, "Best time to charge the car this evening, any idea?", COMMON, vectors, NOW)).trace;
+  assert.equal(hit.path, "semantic");
+  assert.equal(hit.intent, "charge_tonight");
+  assert.match(hit.answer, /^Tonight/);
+  assert.equal(hit.scores.length, ids.length);
+  assert.deepEqual(hit.guards.map((g) => g.ok), [true, true, true, true, true, true]);
+  const no = (await explain(env, "When is electricity most expensive tonight?", COMMON, vectors, NOW)).trace;
+  assert.equal(no.path, "llm");
+  assert.equal(no.reason, "guard:polarity");
+  assert.equal(no.guards.find((g) => g.name === "polarity").ok, false);
+  assert.equal((await explain({ DB: db }, "Best hours for charging tonight?", COMMON, vectors, NOW)).trace.reason, "error:no AI binding");
+  assert.equal(guardChecks(normalizeQuery("When should I not charge tonight?"), INTENTS.charge_tonight)[0].ok, false);
 });
 
 // ---------- calibration ----------
