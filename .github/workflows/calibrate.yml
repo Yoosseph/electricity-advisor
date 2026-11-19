@@ -1,0 +1,53 @@
+name: calibrate-prefilter
+
+# Calibrates the chat's pre-filter with real bge-m3 embeddings, without deploying anything: runs the unit tests,
+# embeds the common questions' examples (python -m pipeline.embed_intents) and runs worker/scripts/calibrate.mjs on
+# the labelled questions in worker/test/calibration.json. The recommended SIMILARITY_THRESHOLD and MARGIN are at the
+# end of the "Calibrate" step's log, and on the run's summary page. intent-vectors.json is kept as an artifact, so it
+# can be committed and later deploys skip the API calls.
+# Runs on a push to any branch except main that changes the pre-filter, or manually with Run workflow.
+# Uses the same secrets as deploy: CLOUDFLARE_API_TOKEN (with the Workers AI permission) and CLOUDFLARE_ACCOUNT_ID.
+on:
+  push:
+    branches-ignore: [main]
+    paths: [worker/src/prefilter.js, worker/test/**, worker/scripts/**, pipeline/common_questions.json,
+            pipeline/embed_intents.py, .github/workflows/calibrate.yml]
+  workflow_dispatch:
+
+concurrency: calibrate-prefilter
+
+jobs:
+  calibrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Unit tests
+        working-directory: worker
+        run: node --test test/*.test.mjs
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install "requests>=2.31"
+      - name: Embed the common questions
+        run: python -m pipeline.embed_intents
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Calibrate
+        working-directory: worker
+        run: |
+          node scripts/calibrate.mjs | tee calibration-report.txt
+          { echo '```'; cat calibration-report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prefilter-calibration
+          path: |
+            worker/src/intent-vectors.json
+            worker/calibration-report.txt
