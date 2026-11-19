@@ -418,13 +418,24 @@ export async function prefilter(query, deps) {
 
 let INDEX = null, CACHE = null, INDEX_OF = null;
 
-// The Worker's entry point (worker/src/index.js): {text, intent, score} to answer at once, or null for the LLM.
+// What the chat page is told about the decision: whether the answer was precomputed, and if not, why not.
+export function publicDecision(r, config, common) {
+  const round = (v) => (typeof v === "number" ? Math.round(v * 1000) / 1000 : null);
+  const q = r.intent && common.questions.find((x) => x.id === r.intent);
+  return { path: r.path, reason: r.reason, intent: r.intent ?? null, question: q?.question ?? null,
+    best_intent: r.best_intent, best_score: round(r.best_score), second_intent: r.second_intent, second_score: round(r.second_score),
+    threshold: config.threshold, margin: config.margin };
+}
+
+// The Worker's entry point (worker/src/index.js). Never throws and always returns the decision:
+// {text, intent, ...} to answer at once (path "cache" or "semantic"), or path "llm" with the reason.
 // common and vectors are pipeline/common_questions.json and intent-vectors.json, imported by index.js.
 export async function answerFromCommonQuestions(env, question, common, vectors, now = Date.now()) {
   try {
     if (INDEX_OF !== vectors) { INDEX = buildIndex(common, vectors); CACHE = new QueryCache(INDEX.seeds); INDEX_OF = vectors; }
+    const config = configFrom(env);
     const r = await prefilter(question, {
-      index: INDEX, cache: CACHE, config: configFrom(env), now,
+      index: INDEX, cache: CACHE, config, now,
       embed: async (text) => {
         if (!env.AI) throw new Error("no AI binding");
         const res = await env.AI.run(MODEL, { text: [text] });
@@ -438,10 +449,10 @@ export async function answerFromCommonQuestions(env, question, common, vectors, 
       },
       log: (entry) => console.log(JSON.stringify({ prefilter: { ...entry, text: undefined } })),
     });
-    return r.text ? { text: r.text, intent: r.intent, score: r.best_score, path: r.path } : null;
+    return { ...publicDecision(r, config, common), text: r.text ?? null };
   } catch (e) {
     console.error("prefilter", e);
-    return null;
+    return { path: "llm", reason: "error", text: null };
   }
 }
 

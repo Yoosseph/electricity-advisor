@@ -374,7 +374,7 @@ test("every request is logged with query, best and second intent, scores and pat
   assert.equal(lines[1].path, "llm");
 });
 
-test("answerFromCommonQuestions (the Worker entry) returns null whenever the LLM should answer", async () => {
+test("answerFromCommonQuestions (the Worker entry) returns no text whenever the LLM should answer, with the reason", async () => {
   const vectors = fakeVectors();
   const db = (rows, live) => ({ prepare: (sql) => ({ bind: (arg) => ({ first: async () => (/common_answers/.test(sql) ? rows[arg] ?? null : live) }) }) });
   const quiet = console.log;
@@ -383,15 +383,20 @@ test("answerFromCommonQuestions (the Worker entry) returns null whenever the LLM
     const ok = { AI: { run: async () => ({ data: [between("charge_tonight", null, 1, 0)] }) }, DB: db(ROWS, { price: 0.5 }) };
     const hit = await answerFromCommonQuestions(ok, "Best time to charge the car this evening, any idea?", COMMON, vectors, NOW);
     assert.equal(hit.intent, "charge_tonight");
+    assert.equal(hit.path, "semantic");
+    assert.equal(hit.question, "When should I charge my car tonight?");
+    assert.equal(hit.threshold, 0.8);
     assert.match(hit.text, /^Tonight/);
+    const llm = async (...a) => { const r = await answerFromCommonQuestions(...a); assert.equal(r.path, "llm"); assert.equal(r.text ?? null, null); return r.reason; };
     // Failures: no AI binding, AI throws, AI hangs (300 ms timeout), D1 throws, no match.
-    assert.equal(await answerFromCommonQuestions({ DB: db(ROWS, null) }, "Best hours for charging the car this evening?", COMMON, vectors, NOW), null);
-    assert.equal(await answerFromCommonQuestions({ ...ok, AI: { run: async () => { throw new Error("x"); } } }, "Good hours to charge my car this evening?", COMMON, vectors, NOW), null);
+    assert.equal(await llm({ DB: db(ROWS, null) }, "Best hours for charging the car this evening?", COMMON, vectors, NOW), "error:no AI binding");
+    assert.equal(await llm({ ...ok, AI: { run: async () => { throw new Error("x"); } } }, "Good hours to charge my car this evening?", COMMON, vectors, NOW), "error:x");
     const t = Date.now();
-    assert.equal(await answerFromCommonQuestions({ ...ok, AI: { run: () => new Promise(() => {}) } }, "Good hours for charging this evening?", COMMON, vectors, NOW), null);
+    assert.equal(await llm({ ...ok, AI: { run: () => new Promise(() => {}) } }, "Good hours for charging this evening?", COMMON, vectors, NOW), "timeout");
     assert.ok(Date.now() - t < 1000);
-    assert.equal(await answerFromCommonQuestions({ ...ok, DB: { prepare: () => { throw new Error("D1"); } } }, "Which evening hours suit car charging?", COMMON, vectors, NOW), null);
-    assert.equal(await answerFromCommonQuestions({ ...ok, AI: { run: async () => ({ data: [between("news", null, 0.2, 0)] }) } }, "What is the meaning of life?", COMMON, vectors, NOW), null);
+    assert.equal(await llm({ ...ok, DB: { prepare: () => { throw new Error("D1"); } } }, "Which evening hours suit car charging?", COMMON, vectors, NOW), "error:D1");
+    assert.equal(await llm({ ...ok, AI: { run: async () => ({ data: [Array.from({ length: DIMS }, (_, i) => (i === DIMS - 1 ? 1 : 0))] }) } }, "What is the meaning of life?", COMMON, vectors, NOW), "below_threshold");
+    assert.equal(await llm({ ...ok, DB: db({ ...ROWS, charge_tonight: { ...ROWS.charge_tonight, hour: "2026-11-19T18:00:00Z" } }, null) }, "Best time to charge the car this evening, any tips?", COMMON, vectors, NOW), "stale_answer");
   } finally {
     console.log = quiet;
   }

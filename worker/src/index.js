@@ -68,6 +68,9 @@ function checkScope(question) {
 
 // Cloudflare cron (wrangler.toml) -> GitHub workflows to start, with their inputs. Times are UTC.
 const SCHEDULE = {
+  // The common answers for the new hour right away, so the chat's instant answers (prefilter.js), which only use
+  // answers of the current hour, are back within a few minutes instead of after the ingest at :17.
+  "0 * * * *": [["answers.yml", {}]],
   "17 * * * *": [["ingest.yml", {}]],  // new data every hour
   "45 13 * * *": [["baseline.yml", { task: "forecast" }], ["xgboost.yml", { task: "forecast" }],
                   ["chronos.yml", { task: "forecast" }]],  // daily, after tomorrow's prices
@@ -263,13 +266,12 @@ async function respond(env, messages, send, reasoning, llm) {
   if (!env[llm === "nemotron" ? "NVIDIA_API_KEY" : "OPENAI_API_KEY"]) return send({ text: (llm === "nemotron" ? "Nemotron" : "OpenAI") + " is not connected yet." });
   const outOfScope = checkScope(String(messages.at(-1)?.content || ""));
   if (outOfScope) return send({ text: outOfScope });
-  // Semantic pre-filter: a common question gets its answer without the model. Returns null on no match or any failure.
+  // Semantic pre-filter: a common question gets its precomputed answer without the model. The page is told either
+  // way ({"prefilter"}), so it can show an instant answer, or why the model answers instead.
   if (messages.at(-1)?.role === "user") {
-    const fast = await answerFromCommonQuestions(env, String(messages.at(-1).content || ""), COMMON, INTENT_VECTORS);
-    if (fast) {
-      send({ tool: "common_answer", args: JSON.stringify({ id: fast.intent, score: Number(fast.score.toFixed(3)) }) });
-      return send({ text: fast.text });
-    }
+    const { text, ...decision } = await answerFromCommonQuestions(env, String(messages.at(-1).content || ""), COMMON, INTENT_VECTORS);
+    send({ prefilter: decision });
+    if (text) return send({ text });
   }
   const now = new Date().toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" }).slice(0, 16);
   const history = [
@@ -1380,6 +1382,9 @@ ${BASE_CSS}
   .switch span::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform .15s; }
   .switch input:checked + span { background: var(--sky); } .switch input:checked + span::after { transform: translateX(12px); }
   .meta { margin-top: 6px; font-size: 12px; color: var(--muted); }
+  .instant { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 8px; padding: 8px 12px; border-radius: 12px; font-size: 13px;
+    border: 1px solid color-mix(in srgb, var(--green) 45%, transparent); background: color-mix(in srgb, var(--green) 12%, transparent); animation: rise .2s ease-out; }
+  .instant svg { flex: none; margin-top: 2px; } .instant b { color: var(--green); }
   form { display: flex; align-items: flex-end; gap: 8px; padding: 8px 8px 8px 16px; border: 1px solid var(--line); border-radius: 18px; background: var(--card);
     transition: border-color .15s, box-shadow .15s; }
   form:focus-within { border-color: var(--violet); box-shadow: 0 0 0 4px color-mix(in srgb, var(--violet) 18%, transparent); }
@@ -1457,9 +1462,30 @@ const STEP = {
   get_prices: (a) => ["Checked prices" + (a.date ? " for " + a.date : ""), "var(--green)"],
   forecast_prices: (a) => ["Loaded the forecast" + (a.model ? " (" + a.model + ")" : ""), "var(--violet)"],
   get_weather_forecast: (a) => ["Checked the weather forecast" + (a.date ? " for " + a.date : ""), "var(--cyan)"],
-  common_answer: (a) => ["Answered from the common questions (" + a.id + ", similarity " + a.score + ")", "var(--green)"],
   get_history: (a) => ["Looked up " + (a.measures || ["price"]).join(", ") + " for " + a.from + (a.to && a.to !== a.from ? " to " + a.to : ""), "var(--amber)"],
 };
+
+// The semantic pre-filter's decision ({"prefilter"} from /api/chat): why the model answered instead of a precomputed answer.
+const WHY_LLM = {
+  below_threshold: (p) => "closest common question (" + p.best_intent + ") scored " + p.best_score + ", needs " + p.threshold,
+  margin: (p) => p.best_intent + " and " + p.second_intent + " scored too close (" + p.best_score + " vs " + p.second_score + ")",
+  stale_answer: () => "its precomputed answer is from the previous hour (they are refreshed in the first minutes of each hour)",
+  no_stored_answer: () => "no precomputed answer is stored for it yet",
+  no_live_price: () => "no price for the current hour yet",
+  timeout: () => "the similarity check took too long",
+  bad_embedding: () => "the similarity check failed",
+  llm_anchor: () => "it looks like a common question but isn't one",
+  skipped_intent: () => "that common question isn't answered yet",
+};
+function whyLLM(p) {
+  if (!p || p.path !== "llm" || p.reason === "disabled") return "";
+  const r = p.reason || "", f = WHY_LLM[r];
+  const why = f ? f(p) : r.startsWith("guard:") ? "a word changes the meaning (" + r.slice(6).replace("_", "-") + ")"
+    : r.startsWith("no_template_") ? "its answer has no " + (r.endsWith("sv") ? "Swedish" : "English") + " template"
+    : r.startsWith("index_") ? "the question embeddings are not built" : r.startsWith("unresolved") ? "its precomputed data is incomplete"
+    : "the similarity check failed";
+  return "Not precomputed: " + why;
+}
 
 function el(tag, cls, html) {
   const e = document.createElement(tag);
@@ -1483,8 +1509,18 @@ async function ask(content) {
   scroll();
   const details = bot.querySelector("details"), thought = details.lastChild, steps = bot.querySelector(".steps"), answer = bot.querySelector(".answer");
   const started = Date.now(), fast = $("fast").checked, llm = $("llm").dataset.value, llmName = $("llmName").textContent;
-  let reply = "", first = null;
+  let reply = "", first = null, pre = null;
   const handle = (e) => {
+    if (e.prefilter) {
+      pre = e.prefilter;
+      if (pre.path !== "llm") {
+        const box = el("div", "instant", BOLT.replace(/width="18" height="18"/, 'width="14" height="14"'));
+        const note = el("div", "", "<b>Instant answer</b>, no LLM used: the precomputed answer to ");
+        note.append('"' + (pre.question || pre.intent) + '"', " (similarity " + pre.best_score + (pre.path === "cache" ? ", exact match" : "") + ").");
+        box.append(note);
+        steps.before(box);
+      }
+    }
     if (e.think) { details.hidden = false; details.classList.add("live"); thought.textContent += e.think; thought.scrollTop = thought.scrollHeight; }
     if (e.tool) {
       let args = {};
@@ -1519,8 +1555,9 @@ async function ask(content) {
   if (!reply && !answer.classList.contains("error")) answer.textContent = "(no answer)";
   // Latency of this answer: time to the first word and to the end.
   const sec = (ms) => (ms / 1000).toFixed(1) + " s";
-  const meta = llmName + " · " + (fast ? "Fast answer" : "Reasoning on") + (first == null ? "" : " · first word after " + sec(first)) +
-    " · done after " + sec(Date.now() - started);
+  const instant = pre && pre.path !== "llm", why = whyLLM(pre);
+  const meta = (instant ? "Instant answer · precomputed, no LLM" : llmName + " · " + (fast ? "Fast answer" : "Reasoning on")) +
+    (first == null ? "" : " · first word after " + sec(first)) + " · done after " + sec(Date.now() - started) + (why ? " · " + why : "");
   bot.querySelector(".body").append(el("div", "meta", meta));
   messages.push({ role: "assistant", content: reply, meta });
   save();
