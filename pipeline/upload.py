@@ -6,6 +6,12 @@ import os
 import requests
 
 
+def raise_for_site(r):
+    """r.raise_for_status() with the site's error message, which the Worker sends as {"error": ...} with a 500."""
+    if not r.ok:
+        raise requests.HTTPError(f"{r.status_code} from {r.request.path_url}: {r.text[:500]}", response=r)
+
+
 def _site(path):
     url = os.environ["SITE_URL"].rstrip("/") + path
     return url, {"Authorization": f"Bearer {os.environ['INGEST_TOKEN']}"}
@@ -18,7 +24,7 @@ def upload(df, path="/api/ingest", batch=500):
     rows = json.loads(df.to_json(orient="records"))  # NaN -> null
     for i in range(0, len(rows), batch):
         r = requests.post(url, json=rows[i:i + batch], headers=headers, timeout=60)
-        r.raise_for_status()
+        raise_for_site(r)
     print(f"uploaded {len(rows)} hours to {path}")
 
 
@@ -27,5 +33,5 @@ def upload_weather_forecast(df, reference_time):
     url, headers = _site("/api/weather")
     rows = json.loads(df.to_json(orient="records"))
     r = requests.post(url, json={"reference_time": reference_time, "forecast": rows}, headers=headers, timeout=60)
-    r.raise_for_status()
+    raise_for_site(r)
     print(f"uploaded weather forecast: {len(rows)} times, made {reference_time}")

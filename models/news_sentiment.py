@@ -24,6 +24,7 @@ import pandas as pd
 import requests
 
 from baseline import HEADERS, SITE_URL
+from report import raise_for_site
 
 MODEL = "News sentiment"  # name of the shifted forecast on /settings/sentiment
 MAX_SHIFT = 1.0           # an average score of +1 doubles every hour, -1 lowers it to 0; +0.3 adds 30 %
@@ -103,7 +104,7 @@ def post_run(run):
     token = os.environ.get("INGEST_TOKEN")
     if not (os.environ.get("SITE_URL") and token):
         return
-    requests.post(SITE + "/api/sentiment", json=run, timeout=30, headers={"Authorization": f"Bearer {token}"}).raise_for_status()
+    raise_for_site(requests.post(SITE + "/api/sentiment", json=run, timeout=30, headers={"Authorization": f"Bearer {token}"}))
     print("posted to", SITE + "/api/sentiment")
 
 

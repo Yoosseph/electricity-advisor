@@ -9,6 +9,12 @@ import pandas as pd
 import requests
 
 
+def raise_for_site(r):
+    """r.raise_for_status() with the site's error message, which the Worker sends as {"error": ...} with a 500."""
+    if not r.ok:
+        raise requests.HTTPError(f"{r.status_code} from {r.request.path_url}: {r.text[:500]}", response=r)
+
+
 def period(series):
     """First and last hour (Swedish time) and number of hours of a time-indexed series."""
     t = series.index.tz_convert("Europe/Stockholm")
@@ -32,7 +38,7 @@ def report(model, params, split, evaluated_on, metrics, seconds):
     if env.get("SITE_URL") and env.get("INGEST_TOKEN"):
         r = requests.post(env["SITE_URL"].rstrip("/") + "/api/results", json=run,
                           headers={"Authorization": f"Bearer {env['INGEST_TOKEN']}"}, timeout=30)
-        r.raise_for_status()
+        raise_for_site(r)
         print("uploaded to", env["SITE_URL"].rstrip("/") + "/models")
 
 
@@ -81,5 +87,5 @@ def upload_forecast(model, forecast):
             return
     r = requests.post(site + "/api/forecasts", json={"model": model, "version": env.get("GITHUB_SHA", "")[:7], "forecast": rows},
                       headers={"Authorization": f"Bearer {env['INGEST_TOKEN']}"}, timeout=30)
-    r.raise_for_status()
+    raise_for_site(r)
     print("released, served through", site + "/mcp")
