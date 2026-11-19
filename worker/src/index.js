@@ -28,11 +28,11 @@
 //   GET  /api/sentiment/forecasts?days=         every hour of the shifted forecasts since then (graph on /settings/sentiment)
 //   POST /api/sentiment/run                     start the model-news workflow now (same token, "Run now" on /settings/sentiment)
 //   GET  /api/rules                             what the chat model can answer and its rules (Docs button in the chat)
-//   GET  /api/answers?id=                       the stored answers to the common questions (same as the get_common_answer MCP tool)
+//   GET  /api/answers?id=                       the stored answers to the common questions (same as the get_common_answer MCP tool, MCP Layer page)
 //   POST /api/answers                           replace all stored answers at once (same token, sent by pipeline/answers.py)
 //   POST /mcp                                   MCP server for LLMs, needs "Authorization: Bearer <API key>" (see mcp.js)
 
-import { ANSWERED, TOOLS, callTool, handleMcp, sha256 } from "./mcp.js";
+import { ANSWERED, SKIPPED, TOOLS, callTool, handleMcp, sha256 } from "./mcp.js";
 import { MAX_WINDOW, daysOf, rebuildSummaries, summarizeConfirmed, summarizeForecast } from "./summaries.js";
 import ZONES from "../../evidence/config/zones.json";
 import SE_ZONES from "./se-zones.json";
@@ -1572,7 +1572,7 @@ ${BASE_CSS}
   .served { font-weight: 700; color: var(--accent); }
   #hours { max-height: 520px; overflow-y: auto; }
   #hours th { position: sticky; top: 0; background: var(--card); }
-  .tabs { display: flex; gap: 6px; margin-bottom: 16px; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
   .tabs button { padding: 6px 14px; font: inherit; }
   .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
   .bar select { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 3px 6px; font: inherit; }
@@ -1586,6 +1586,17 @@ ${BASE_CSS}
   .split { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 0 16px; }
   pre { margin: 6px 0 12px; font-size: 12px; overflow-x: auto; white-space: pre; }
   details summary { cursor: pointer; }
+  .qas { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 16px; margin-bottom: 16px; }
+  .qas .card { margin: 0; display: flex; flex-direction: column; }
+  .qhead { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+  .qhead h2 { margin: 0; }
+  .qas .tool { overflow-wrap: anywhere; }
+  .status { flex: none; font-size: 12px; font-weight: 600; border: 1px solid currentColor; border-radius: 999px; padding: 1px 9px; }
+  .status.fresh { color: #2e9e5b; } .status.old { color: #d9822b; }
+  .hl { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; margin: 10px 0 8px; }
+  .answer { color: var(--text); margin: 0 0 10px; }
+  .qnote { color: #d9822b; font-size: 14px; margin: 0 0 10px; }
+  .qas details { margin-top: auto; font-size: 14px; color: var(--muted); }
 </style>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 </head>
@@ -1593,7 +1604,7 @@ ${BASE_CSS}
 <main>
   <p><a class="back" href="/settings">← Settings</a></p>
   <h1>MCP Layer</h1>
-  <div class="range tabs"><button data-tab="prices" class="on">Electricity prices</button><button data-tab="summary">Day summaries</button><button data-tab="weather">Weather</button></div>
+  <div class="range tabs"><button data-tab="prices" class="on">Electricity prices</button><button data-tab="summary">Day summaries</button><button data-tab="weather">Weather</button><button data-tab="answers">Common answers</button></div>
   <section id="prices">
   <p>What <a href="/settings/docs#mcp">/mcp</a> and the chat serve right now: each released model's forecast for the hours after the last published price.
      The model with the lowest validation MAE is served by default. Prices in SEK/kWh, excl. VAT and fees, Swedish time.</p>
@@ -1630,14 +1641,24 @@ ${BASE_CSS}
     <div class="chart" hidden><canvas id="wchart"></canvas></div></div>
   <div class="card overflow" id="wdays" hidden><h2>Per day</h2><table id="wtable"></table></div>
   </section>
+
+  <section id="answers" hidden>
+  <p>Ready answers to the common questions in <code>pipeline/common_questions.json</code>, exactly as <a href="/settings/docs#mcp">/mcp</a> and the chat
+     get them from get_common_answer. pipeline/answers.py computes them every hour after the new prices are ingested, and again after every forecast
+     and news run, from the confirmed prices, the served forecast, the SMHI forecast and the latest news. Prices in SEK/kWh, excl. VAT and fees, Swedish time.</p>
+  <div class="card"><h2 id="atitle">Loading…</h2><p class="muted" id="anote" style="margin: 0"></p></div>
+  <div class="tiles" id="atiles" hidden></div>
+  <div class="qas" id="alist"></div>
+  <div class="card overflow" id="askipped" hidden><h2>Not answered yet</h2><table id="askiptable"></table></div>
+  </section>
 </main>
 <script>
 const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 const COLORS = [css("--accent"), "#d9532b", "#2a9d8f", "#e0a400", "#7a5cc7"];
 
-// Tabs: electricity prices, day summaries or weather; #summary or #weather in the address opens that tab.
-const TABS = ["prices", "summary", "weather"];
+// Tabs: electricity prices, day summaries, weather or common answers; #summary, #weather or #answers in the address opens that tab.
+const TABS = ["prices", "summary", "weather", "answers"];
 function show(tab) {
   document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
   for (const t of TABS) document.getElementById(t).hidden = t !== tab;
@@ -1787,6 +1808,62 @@ async function weather() {
   document.getElementById("wdays").hidden = false;
 }
 weather().catch((e) => { document.getElementById("wnote").textContent = "Could not load the weather forecast: " + e.message; });
+
+// Common answers: every stored answer from get_common_answer (GET /api/answers?id=), so the page shows exactly what an LLM gets,
+// including its notes when an answer is out of date. Questions marked skip in pipeline/common_questions.json are listed below them.
+const SKIPPED = ${JSON.stringify(SKIPPED.map(({ id, question, skip }) => ({ id, question, skip })))};
+const span = (w) => w ? esc(w.start.slice(11)) + "–" + esc(w.end.slice(11)) : "";
+// The headline number of each answer, from its data: [value, what it is, colour class].
+const HEADLINE = {
+  cheapest_tomorrow: (d) => d.min && [sek(d.min.price), "cheapest hour, " + esc(d.min.time.slice(11)), "down"],
+  price_now: (d, r) => { const p = r.current_hour || d; return p.price != null && [sek(p.price), "this hour" + (p.kind === "forecast" ? " (forecast)" : "")]; },
+  forecast_24h: (d) => d.mean != null && [sek(d.mean), "average over the next " + d.hours + " hours"],
+  charge_tonight: (d) => { const w = (d.cheapest_windows || []).find((x) => x.hours === d.charge_hours); return w && [sek(w.mean), "best " + w.hours + " hours, " + span(w), "down"]; },
+  most_expensive: (d) => { const p = (d.most_expensive_hours || [])[0]; return p && [sek(p.price), "priciest hour, " + esc(p.time), "up"]; },
+  charge_tonight_or_tomorrow: (d) => d.recommendation && [esc(d.recommendation[0].toUpperCase() + d.recommendation.slice(1)),
+    d.difference == null ? "" : "tomorrow is " + sek(Math.abs(d.difference)) + " SEK/kWh " + (d.difference > 0 ? "dearer" : "cheaper")],
+  forecast_outlook: (d) => d.mean != null && [sek(d.mean), "average to " + esc(d.to) + (d.last_7_days_mean == null ? "" : ", last 7 days " + sek(d.last_7_days_mean))],
+  news: (d) => d.stories && [String(d.stories.length), "stories, " + (d.relevant || 0) + " about power or demand"],
+};
+
+async function commonAnswers() {
+  const rows = await (await fetch("/api/answers")).json();
+  if (rows.error) throw new Error(rows.error);
+  if (SKIPPED.length) {
+    $("askiptable").innerHTML = "<tr><th>Question</th><th>Id</th><th>Skipped</th></tr>" +
+      SKIPPED.map((q) => "<tr><td>" + esc(q.question) + "</td><td><code>" + esc(q.id) + "</code></td><td>" + esc(q.skip === true ? "–" : q.skip) + "</td></tr>").join("");
+    $("askipped").hidden = false;
+  }
+  if (!rows.length) {
+    $("atitle").textContent = "No answers stored yet";
+    $("anote").textContent = "They appear after the next run of pipeline/answers.py (the last step of every hourly ingest).";
+    return;
+  }
+  const results = await Promise.all(rows.map(async (row) => {
+    const r = await (await fetch("/api/answers?id=" + encodeURIComponent(row.id))).json();
+    return r.error ? { question_id: row.id, question: row.question, answer: row.answer, note: r.error, data: null } : r;
+  }));
+  const stale = results.filter((r) => r.note).length;
+  $("atitle").textContent = results.length + " of " + (results.length + SKIPPED.length) + " common questions answered";
+  $("anote").textContent = "Computed " + results[0].computed + " (Swedish time). " +
+    (stale ? stale + (stale === 1 ? " answer has a note" : " answers have notes") + " that the chat passes on." : "All answers are current.");
+  $("atiles").innerHTML =
+    tile("Answered", results.length + " / " + (results.length + SKIPPED.length), "questions", "common_questions.json") +
+    tile("Computed", esc(results[0].computed.slice(11)), esc(results[0].computed.slice(0, 10)) + ", Swedish time", "pipeline/answers.py") +
+    tile("Status", stale ? "Check notes" : "Current", stale ? stale + " with a note" : "every answer is up to date", "get_common_answer", stale ? "up" : "down");
+  $("atiles").hidden = false;
+  $("alist").innerHTML = results.map((r) => {
+    const h = r.data && HEADLINE[r.question_id] ? HEADLINE[r.question_id](r.data, r) : null;
+    return '<div class="card"><div class="qhead"><h2>' + esc(r.question) + '</h2><span class="status ' + (r.note ? "old" : "fresh") + '">' +
+      (r.note ? (r.current_hour ? "Earlier hour" : "Check") : "Current") + "</span></div>" +
+      '<div class="tool">get_common_answer("' + esc(r.question_id) + '")</div>' +
+      (h ? '<div class="hl"><span class="tile-value ' + (h[2] || "") + '">' + h[0] + '</span><span class="tile-sub">' + h[1] + "</span></div>" : "") +
+      '<p class="answer"' + (h ? "" : ' style="margin-top: 10px"') + ">" + esc(r.answer) + "</p>" +
+      (r.note ? '<p class="qnote">' + esc(r.note) + "</p>" : "") +
+      "<details><summary>Data the answer was computed from (JSON)</summary><pre>" + esc(JSON.stringify(r.data, null, 2)) + "</pre></details></div>";
+  }).join("");
+}
+commonAnswers().catch((e) => { $("atitle").textContent = "Could not load the common answers"; $("anote").textContent = e.message; });
 </script>
 </body>
 </html>`;

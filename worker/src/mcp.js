@@ -5,6 +5,7 @@ import COMMON from "../../pipeline/common_questions.json";
 
 // The common questions pipeline/answers.py answers every hour (the ones without skip), served by get_common_answer.
 export const ANSWERED = COMMON.questions.filter((q) => !q.skip);
+export const SKIPPED = COMMON.questions.filter((q) => q.skip);  // listed as "not answered yet" on the MCP Layer page
 const STALE_HOURS = 3;  // an older answer comes with a note that it may be out of date
 
 const TZ = "Europe/Stockholm";
