@@ -1,6 +1,7 @@
 name: model-news
 
-# How the tone of recent energy news would shift the served forecast (models/news_sentiment.py); shown on /settings/sentiment only.
+# How the tone of recent energy news would shift the Chronos-2 V3 forecast (models/news_sentiment.py); shown on /settings/sentiment
+# and as "Chronos-2 V3 + news" on Live comparison, never released to the chat or /mcp.
 # The Cloudflare Worker's cron starts it daily at 14:30 UTC, after the forecasts. Also here (Run workflow) or "Run now" on /settings/sentiment.
 # Needs the repository secret NVIDIA_API_KEY (same key as the chat).
 on:
