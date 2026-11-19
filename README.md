@@ -45,7 +45,7 @@ A model other than the baseline is only released if its latest validation MAE is
 
 GitHub's own schedule skips runs when GitHub is busy, so the Worker's cron (`worker/wrangler.toml`, `SCHEDULE` in `worker/src/index.js`) starts the workflows. Times are UTC:
 
-- `ingest` every hour at :17, followed by `answers` (it runs after every ingest, forecast and news run)
+- `ingest` every hour at :17; its last step answers the common questions (`answers` does the same after every forecast and news run)
 - baseline, XGBoost, Chronos-2 and Chronos-2 V3 forecasts daily at 13:45, after tomorrow's prices are published
 - baseline, XGBoost and Chronos-2 forecasts daily at 13:45, after tomorrow's prices are published
 - news sentiment daily at 14:30, after the forecasts (also **Run now** on `/settings/sentiment`); shown on that page only
@@ -68,7 +68,7 @@ claude mcp add --transport http electricity-advisor <SITE_URL>/mcp --header "Aut
 
 ### Common questions
 
-`pipeline/common_questions.json` lists the common questions (a question with `skip` is not answered yet). The `answers` workflow runs `python -m pipeline.answers` after every ingest (so every hour), forecast and news run: it answers each question from the site's own data (`/api/hourly`, `/api/forecasts`, `/api/weather`, `/api/sentiment`) for the current hour and sends all answers to `POST /api/answers` (same token as ingest), which replaces the stored ones in one transaction in the `common_answers` table. If any step fails nothing is sent, so the previous answers stay. The MCP tool `get_common_answer(question_id)`, whose description lists the questions, returns the stored answer text and the data it was computed from; the chat calls it first when a question matches. `GET /api/answers` lists the stored answers. `python -m pipeline.answers --print` shows the answers without uploading. Choices made: "tonight" is 18:00 (or now) to 07:00, "tomorrow" in the charging question is 07:00 to midnight after that night, a car charge is 4 consecutive hours, "most expensive" covers the rest of today and tomorrow, and the "energy forecast" is the price outlook for every day the prices and forecast reach, with the SMHI weather for those days.
+`pipeline/common_questions.json` lists the common questions (a question with `skip` is not answered yet). `python -m pipeline.answers` runs as the last step of `ingest` (so every hour) and in the `answers` workflow after every successful forecast and news run: it answers each question from the site's own data (`/api/hourly`, `/api/forecasts`, `/api/weather`, `/api/sentiment`) for the current hour and sends all answers to `POST /api/answers` (same token as ingest), which replaces the stored ones in one transaction in the `common_answers` table. If any step fails nothing is sent, so the previous answers stay. The MCP tool `get_common_answer(question_id)`, whose description lists the questions, returns the stored answer text and the data it was computed from; the chat calls it first when a question matches. `GET /api/answers` lists the stored answers. `python -m pipeline.answers --print` shows the answers without uploading. Choices made: "tonight" is 18:00 (or now) to 07:00, and between 00:00 and 07:00 the rest of that night, "tomorrow" in the charging question is 07:00 to midnight after that night, a car charge is 4 consecutive hours, "most expensive" covers the rest of today and tomorrow, and the "energy forecast" is the price outlook for every day the prices and forecast reach, with the SMHI weather for those days.
 
 ## Setup
 

@@ -4,7 +4,8 @@
     python -m pipeline.answers --print    # compute and print, upload nothing
 
 The get_common_answer MCP tool (worker/src/mcp.js) serves the stored answers, so the chat answers these questions
-with one database read. The workflow answers.yml runs this after every ingest (hourly) and every forecast release.
+with one database read. The ingest workflow runs this as its last step (hourly), and answers.yml after every successful
+forecast and news run.
 
 Every answer is computed before anything is sent, and the site stores them all in one transaction: if any step
 fails, nothing is uploaded and the previous answers stay. Missing data (tomorrow's prices not published yet, no
@@ -31,7 +32,8 @@ TZ = sources.TZ
 QUESTIONS = json.loads((Path(__file__).parent / "common_questions.json").read_text(encoding="utf-8"))["questions"]
 
 CHARGE_HOURS = 4    # length of a car charge (questions charge_tonight and charge_tonight_or_tomorrow)
-NIGHT = (18, 7)     # "tonight" is from 18:00 (or now, if later) until 07:00 the next morning, Swedish time
+NIGHT = (18, 7)     # "tonight" is from 18:00 (or now, if later) until 07:00 the next morning, Swedish time; between
+                    # 00:00 and 07:00 it is the rest of the night under way (now until 07:00 today)
 SAME = 0.01         # SEK/kWh: a smaller difference between tonight and tomorrow counts as "about the same"
 UNIT = "SEK/kWh, SE3 spot price excl. VAT and fees, times in Swedish time"
 
@@ -167,7 +169,10 @@ def stats(df):
 
 
 def night(now):
-    """Start and end of "tonight": from 18:00 today (or now, if later) to 07:00 tomorrow."""
+    """Start and end of "tonight": from 18:00 today (or now, if later) to 07:00 tomorrow. Between 00:00 and 07:00
+    the night is already under way, so it is from now to 07:00 today (not the next evening)."""
+    if now.tz_convert(TZ).hour < NIGHT[1]:
+        return now, day_start(swedish_date(now), NIGHT[1])
     start = max(now, day_start(swedish_date(now), NIGHT[0]))
     return start, day_start(swedish_date(now, 1), NIGHT[1])
 
@@ -239,6 +244,9 @@ def charge_tonight(df, model, now):
     data = {"from": local(start), "to": local(end), "charge_hours": CHARGE_HOURS}
     windows = [w for w in (cheapest_window(d, h) for h in range(1, 9)) if w]
     best = next((w for w in windows if w["hours"] == CHARGE_HOURS), None)
+    if not best and end - start < pd.Timedelta(hours=CHARGE_HOURS):
+        return (f"Less than {CHARGE_HOURS} hours of tonight are left (until {hhmm(end)}), too short for a {CHARGE_HOURS}-hour "
+                "charge; the next charging night starts at 18:00.", {**data, "hours": len(d)})
     if not best:
         return (f"There are not enough prices for tonight ({local(start)} to {local(end)}) to find a {CHARGE_HOURS}-hour "
                 "charging window yet.", {**data, "hours": len(d)})
@@ -294,6 +302,10 @@ def charge_tonight_or_tomorrow(df, model, now):
         data["recommendation"] = "tonight"
         return (f"Tomorrow's prices after {hhmm(end)} are not known yet, so they can't be compared. Tonight the best "
                 f"{CHARGE_HOURS} hours are {span(a)} at {a['mean']} SEK/kWh on average. " + source_note(tonight, model), data)
+    if b and end - start < pd.Timedelta(hours=CHARGE_HOURS):
+        data["recommendation"] = "tomorrow"
+        return (f"Less than {CHARGE_HOURS} hours of tonight are left (until {hhmm(end)}), so wait: the best {CHARGE_HOURS} hours "
+                f"after that are {b['start']} to {b['end'][11:]} at {b['mean']} SEK/kWh on average. " + source_note(later, model), data)
     return "There are not enough prices for tonight and tomorrow yet to compare them.", data
 
 

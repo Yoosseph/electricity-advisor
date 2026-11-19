@@ -37,7 +37,7 @@ export const TOOLS = [
     description: "The ready answer to one of these common questions, computed every hour from the confirmed prices, the released " +
       "forecast, the SMHI weather forecast and the latest energy news. Call it first whenever the user asks one of them or " +
       "something with the same meaning, even in other words or another language, and base the reply on its answer and data " +
-      "(times are Swedish time, \"tonight\" is 18:00-07:00, a car charge is 4 hours). For anything else, or a different date, " +
+      "(times are Swedish time, \"tonight\" is 18:00-07:00, or until 07:00 when asked after midnight, a car charge is 4 hours). For anything else, or a different date, " +
       "length or place, use the other tools.\n" +
       ANSWERED.map((q) => `- ${q.id}: ${q.question}`).join("\n"),
     inputSchema: {
