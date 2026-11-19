@@ -81,7 +81,7 @@ const FAVICON = '<link rel="icon" href="data:image/svg+xml,' + encodeURIComponen
   '<path d="M17.5 6 10 18h5.5l-1.5 8 8-12h-5.6z" fill="#0b0b0c"/></svg>') + '">';
 
 const PAGES = {
-  "/": () => CHAT_PAGE,
+  "/": () => CHAT_PAGE.replace("{LLM_OPTIONS}", llmOptions()),
   "/settings": () => PAGE,
   "/settings/data": () => DATA_PAGE,
   "/settings/docs": (url) => DOCS_PAGE.replaceAll("{SITE}", url.origin),
@@ -176,8 +176,7 @@ async function hourly(url, env) {
   });
 }
 
-// Chat on /chat: an NVIDIA Nemotron model (NVIDIA_MODEL in wrangler.toml, key in the NVIDIA_API_KEY secret) answers
-// with the same tools as /mcp. The answer is streamed as lines of JSON while it is made:
+// Chat on /chat: the LLM picked in the chat (Nemotron or an OpenAI model) answers with the same tools as /mcp. The answer is streamed as lines of JSON while it is made:
 // {"think"} reasoning, {"tool", "args"} a tool call, {"text"} part of the answer, {"error"}.
 // The forecasts /mcp serves right now, from the same tool: the default model first, then the other released ones.
 async function forecasts(env) {
@@ -190,12 +189,29 @@ async function forecasts(env) {
   }
 }
 
+// The chat's LLMs, picked in the chat: Nemotron (NVIDIA's Chat Completions API) or one of the OpenAI models in OpenAI's
+// free daily usage (with data sharing on), grouped by their daily token limit. OpenAI's newer models only call tools
+// through the Responses API, so they have their own loop (respondOpenAI).
+const OPENAI_MODELS = {
+  "OpenAI · 250k free tokens/day": ["gpt-5.4", "gpt-5.2", "gpt-5.1", "gpt-5", "gpt-4.1", "gpt-4o", "o1", "o3"],
+  "OpenAI mini · 2.5M free tokens/day": ["gpt-5.4-mini", "gpt-5.4-nano", "gpt-5-mini", "gpt-5-nano", "gpt-4.1-mini",
+    "gpt-4.1-nano", "gpt-4o-mini", "o3-mini", "o4-mini"],
+};
+const isOpenAI = (llm) => Object.values(OPENAI_MODELS).flat().includes(llm);
+
+// The <option>s of the chat's model picker.
+function llmOptions() {
+  return '<option value="nemotron" class="nemotron">Nemotron</option>' + Object.entries(OPENAI_MODELS).map(([group, models]) =>
+    '<optgroup label="' + group + '">' + models.map((m) => '<option value="' + m + '" class="openai">' + m + "</option>").join("") + "</optgroup>").join("");
+}
+
 async function chat(req, env) {
-  const { messages, reasoning = true } = await req.json();
+  const { messages, reasoning = true, llm: picked } = await req.json();
+  const llm = isOpenAI(picked) ? picked : "nemotron";
   const { readable, writable } = new TransformStream();
   const writer = writable.getWriter(), encoder = new TextEncoder();
   const send = (event) => writer.write(encoder.encode(JSON.stringify(event) + "\n")).catch(() => {});
-  respond(env, messages, send, reasoning).catch((e) => send({ error: e.message })).finally(() => writer.close().catch(() => {}));
+  respond(env, messages, send, reasoning, llm).catch((e) => send({ error: e.message })).finally(() => writer.close().catch(() => {}));
   return new Response(readable, { headers: { "content-type": "application/x-ndjson" } });
 }
 
@@ -204,6 +220,7 @@ that drives them. Any place in the question has already been checked in code and
 The weather forecast is for the stations the models use (temperature Visingsö, wind Växjö, clouds Falsterbo); say so when you give it. Confirmed prices for the next day are published around 13:00;
 forecasts cover the hours after the last confirmed price, and nothing exists beyond what forecast_prices returns: for later times, such as next week, say you cannot answer and give no prices. Give prices exactly as the tools return them, never rounded. For questions about the past, use get_history and quote its computed mean, minimum and maximum; never calculate these yourself. For one day's average, lowest and highest price, cheapest block of hours, cheapest or most expensive hours, or how it compares with recent days, use get_average_price, get_max_price, get_min_price, get_cheapest_window, get_cheapest_hours and compare_to_recent_days and quote their numbers. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
 const HISTORY = 20, STEPS = 5, MAX_TOKENS = 2048;  // messages sent to the model, tool rounds per answer, tokens per model call
+const OPENAI_MAX_TOKENS = 8192;  // OpenAI reasoning models count their reasoning in the output tokens too, so it needs more room
 
 // Example questions per tool, shown by the Docs button in the chat.
 const EXAMPLES = {
@@ -226,18 +243,18 @@ function rules(env) {
   const examples = ["What is the price in Malmö tomorrow?", "Cheapest hour in Gävle tomorrow?", "Price in Hjortkvarn tomorrow?",
     "Price in Stockholm tomorrow?"];
   return {
-    zone: ZONES.zone, model: env.NVIDIA_MODEL, municipalities: all.length, in_zone: all.filter((z) => z === ZONES.zone).length,
+    zone: ZONES.zone, model: env.NVIDIA_MODEL + " or an OpenAI model", municipalities: all.length, in_zone: all.filter((z) => z === ZONES.zone).length,
     source: ZONES.source, retrieved: ZONES.retrieved, countries: ZONES.countries,
     examples: examples.map((question) => ({ question, reply: checkScope(question) })),  // real output of the gate
     prompt: SYSTEM_PROMPT.replace("{now}", "<current time>").replace(/\s*\n/g, " "),
     tools: TOOLS.map(({ name, description }) => ({ name, description, examples: EXAMPLES[name] || [] })),
     limits: { "Messages sent to the model": HISTORY, "Tool rounds per answer": STEPS, "Tokens per model call": MAX_TOKENS,
-      "Reasoning": "On, unless the user picks Fast answers" },
+      "Reasoning": "On, unless the user picks Fast answers (OpenAI: low reasoning effort)", "OpenAI output tokens per call": OPENAI_MAX_TOKENS },
   };
 }
 
-async function respond(env, messages, send, reasoning) {
-  if (!env.NVIDIA_API_KEY) return send({ text: "The assistant is not connected yet." });
+async function respond(env, messages, send, reasoning, llm) {
+  if (!env[llm === "nemotron" ? "NVIDIA_API_KEY" : "OPENAI_API_KEY"]) return send({ text: (llm === "nemotron" ? "Nemotron" : "OpenAI") + " is not connected yet." });
   const outOfScope = checkScope(String(messages.at(-1)?.content || ""));
   if (outOfScope) return send({ text: outOfScope });
   const now = new Date().toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" }).slice(0, 16);
@@ -245,6 +262,7 @@ async function respond(env, messages, send, reasoning) {
     { role: "system", content: SYSTEM_PROMPT.replace("{now}", now) },
     ...messages.slice(-HISTORY).map(({ role, content }) => ({ role: role === "user" ? "user" : "assistant", content: String(content) })),
   ];
+  if (llm !== "nemotron") return respondOpenAI(env, llm, history, send, reasoning);
   const tools = TOOLS.map(({ name, description, inputSchema }) => ({ type: "function", function: { name, description, parameters: inputSchema } }));
   for (let step = 0; step < STEPS; step++) {
     const r = await fetch("https://integrate.api.nvidia.com/v1/chat/completions", {
@@ -267,6 +285,62 @@ async function respond(env, messages, send, reasoning) {
     }
   }
   send({ error: "The model used too many steps. Try a simpler question." });
+}
+
+// An OpenAI model (key in the OPENAI_API_KEY secret) through OpenAI's Responses API: same prompt,
+// tools and streamed events as Nemotron. After tool calls, only their results are sent, with previous_response_id, so
+// OpenAI keeps the conversation and the model's reasoning between rounds (the Responses API needs that for tool calls).
+async function respondOpenAI(env, model, history, send, reasoning) {
+  const [system, ...messages] = history;
+  const tools = TOOLS.map(({ name, description, inputSchema }) => ({ type: "function", name, description, parameters: inputSchema }));
+  let input = messages, previous;
+  for (let step = 0; step < STEPS; step++) {
+    const r = await fetch("https://api.openai.com/v1/responses", {
+      method: "POST",
+      headers: { authorization: `Bearer ${env.OPENAI_API_KEY}`, "content-type": "application/json" },
+      body: JSON.stringify({ model, instructions: system.content, input, tools, stream: true,
+        previous_response_id: previous, max_output_tokens: OPENAI_MAX_TOKENS,
+        // Only the o-series and GPT-5 models reason (GPT-4.1 and GPT-4o reject the setting); "Fast answers" means low effort.
+        ...(/^(o\d|gpt-5)/.test(model) ? { reasoning: { effort: reasoning ? "medium" : "low" } } : {}) }),
+    });
+    if (!r.ok) return send({ error: `The model could not answer (${r.status}): ${(await r.text()).slice(0, 300)}` });
+    const { id, calls } = await readResponsesStream(r.body, send);
+    if (!calls.length) return;
+    previous = id;
+    input = [];
+    for (const call of calls) {
+      send({ tool: call.name, args: call.arguments });
+      let result;
+      try { result = await callTool(env, call.name, JSON.parse(call.arguments || "{}")); }
+      catch (e) { result = { error: e.message }; }
+      input.push({ type: "function_call_output", call_id: call.call_id, output: JSON.stringify(result) });
+    }
+  }
+  send({ error: "The model used too many steps. Try a simpler question." });
+}
+
+// Reads a streamed Responses API reply: passes text on as it arrives, and returns the response id and the finished
+// function calls (each with call_id, name and arguments).
+async function readResponsesStream(body, send) {
+  const reader = body.pipeThrough(new TextDecoderStream()).getReader();
+  const calls = [];
+  let id, buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    const lines = (buffer + value).split("\n");
+    buffer = lines.pop();
+    for (const line of lines.map((l) => l.trim())) {
+      if (!line.startsWith("data: ")) continue;
+      const e = JSON.parse(line.slice(6));
+      if (e.response?.id) id = e.response.id;
+      if (e.type === "response.output_text.delta") send({ text: e.delta });
+      else if (e.type === "response.output_item.done" && e.item?.type === "function_call") calls.push(e.item);
+      else if (e.type === "error" || e.type === "response.failed") throw new Error(e.message || e.response?.error?.message || "The model failed");
+      else if (e.type === "response.incomplete") send({ error: "The answer was cut off (" + (e.response?.incomplete_details?.reason || "incomplete") + ")." });
+    }
+  }
+  return { id, calls };
 }
 
 // Reads the model's streamed reply (server-sent events) and passes reasoning and text on as they arrive.
@@ -1276,6 +1350,8 @@ ${BASE_CSS}
   .opts { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 13px; color: var(--muted); }
   .switch { display: inline-flex; flex: none; align-items: center; gap: 8px; white-space: nowrap; color: var(--text); cursor: pointer; user-select: none; }
   .switch input { display: none; }
+  .opts select { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 3px 6px; font: inherit; }
+  .opts .nemotron { color: #76b900; } .opts .openai { color: #6ea0ff; } .opts optgroup { color: var(--muted); }
   .switch span { position: relative; width: 30px; height: 18px; border-radius: 999px; background: var(--line); transition: background .15s; }
   .switch span::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform .15s; }
   .switch input:checked + span { background: var(--sky); } .switch input:checked + span::after { transform: translateX(12px); }
@@ -1337,7 +1413,8 @@ ${BASE_CSS}
   <form id="form"><textarea id="text" rows="1" placeholder="Ask about electricity prices…"></textarea>
     <button id="send" aria-label="Send" disabled><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></form>
   </div>
-  <div class="opts"><label class="switch"><input type="checkbox" id="fast"><span></span>Fast answers</label>
+  <div class="opts"><select id="llm" aria-label="Model">{LLM_OPTIONS}</select>
+    <label class="switch"><input type="checkbox" id="fast"><span></span>Fast answers</label>
     <span id="hint">Reasoning on: slower, more careful with calculations</span></div>
 </div></footer>
 <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
@@ -1378,7 +1455,7 @@ async function ask(content) {
   thread.append(user, bot);
   scroll();
   const details = bot.querySelector("details"), thought = details.lastChild, steps = bot.querySelector(".steps"), answer = bot.querySelector(".answer");
-  const started = Date.now(), fast = $("fast").checked;
+  const started = Date.now(), fast = $("fast").checked, llm = $("llm").value, llmName = $("llm").selectedOptions[0].textContent;
   let reply = "", first = null;
   const handle = (e) => {
     if (e.think) { details.hidden = false; details.classList.add("live"); thought.textContent += e.think; thought.scrollTop = thought.scrollHeight; }
@@ -1400,7 +1477,7 @@ async function ask(content) {
     scroll();
   };
   try {
-    const r = await fetch("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ messages, reasoning: !fast }) });
+    const r = await fetch("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ messages, reasoning: !fast, llm }) });
     const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
     let buffer = "";
     for (;;) {
@@ -1415,7 +1492,7 @@ async function ask(content) {
   if (!reply && !answer.classList.contains("error")) answer.textContent = "(no answer)";
   // Latency of this answer: time to the first word and to the end.
   const sec = (ms) => (ms / 1000).toFixed(1) + " s";
-  const meta = (fast ? "Fast answer" : "Reasoning on") + (first == null ? "" : " · first word after " + sec(first)) +
+  const meta = llmName + " · " + (fast ? "Fast answer" : "Reasoning on") + (first == null ? "" : " · first word after " + sec(first)) +
     " · done after " + sec(Date.now() - started);
   bot.querySelector(".body").append(el("div", "meta", meta));
   messages.push({ role: "assistant", content: reply, meta });
@@ -1514,6 +1591,12 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") demo(false
 $("fast").onchange = () => {
   $("hint").textContent = $("fast").checked ? "Reasoning off: quicker, less careful with calculations" : "Reasoning on: slower, more careful with calculations";
 };
+// The picked model is remembered in this browser (localStorage, which can be unavailable: then it is just not kept).
+// The picker takes the color of the picked model (Nemotron green, OpenAI blue).
+const pickLlm = () => { $("llm").className = $("llm").selectedOptions[0].className; };
+try { const saved = localStorage.getItem("llm"); if ([...$("llm").options].some((o) => o.value === saved)) $("llm").value = saved; } catch {}
+pickLlm();
+$("llm").onchange = () => { pickLlm(); try { localStorage.setItem("llm", $("llm").value); } catch {} };
 // The chat is kept for this browser tab (sessionStorage), so it is still there after a visit to Settings.
 function save() {
   try { sessionStorage.setItem("chat", JSON.stringify(messages)); } catch {}
