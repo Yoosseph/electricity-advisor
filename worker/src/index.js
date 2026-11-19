@@ -23,7 +23,9 @@
 //   POST /api/covariates                        upsert covariate rows (same token, sent by pipeline/build.py)
 //   GET  /api/live?days=                        every released forecast hour since then, with the real price once published
 //   GET|POST|DELETE /api/keys?name=             list, create or revoke MCP API keys (same token)
-//   GET  /api/sentiment, POST /api/sentiment   latest news sentiment run (POST from models/news_sentiment.py, same token)
+//   GET  /api/sentiment?date=, POST /api/sentiment  a news sentiment run: the latest, or a Swedish day's (POST from
+//                                               models/news_sentiment.py, same token); also lists the days that have one
+//   GET  /api/sentiment/forecasts?days=         every hour of the shifted forecasts since then (graph on /settings/sentiment)
 //   POST /api/sentiment/run                     start the model-news workflow now (same token, "Run now" on /settings/sentiment)
 //   GET  /api/rules                             what the chat model can answer and its rules (Docs button in the chat)
 //   POST /mcp                                   MCP server for LLMs, needs "Authorization: Bearer <API key>" (see mcp.js)
@@ -98,7 +100,8 @@ export default {
       if (url.pathname === "/api/chat" && req.method === "POST") return chat(req, env);
       if (url.pathname === "/api/rules") return json(rules(env));
       if (url.pathname === "/api/sentiment/run" && req.method === "POST") return runSentiment(req, env);
-      if (url.pathname === "/api/sentiment") return req.method === "POST" ? addSentiment(req, env) : sentiment(env);
+      if (url.pathname === "/api/sentiment/forecasts") return sentimentForecasts(url, env);
+      if (url.pathname === "/api/sentiment") return req.method === "POST" ? addSentiment(req, env) : sentiment(url, env);
       if (url.pathname === "/mcp") return handleMcp(req, env);
       if (url.pathname === "/api/forecasts") return req.method === "POST" ? addForecast(req, env) : forecasts(env);
       if (url.pathname === "/api/weather") return req.method === "POST" ? addWeather(req, env) : weather(url, env);
@@ -335,21 +338,45 @@ async function addForecast(req, env) {
   return json({ released: model, hours: forecast.length, summarized });
 }
 
-// News sentiment (models/news_sentiment.py). Every daily run is stored whole in sentiment_runs (see schema.sql):
-// GET returns the latest one for /settings/sentiment. Nothing of it reaches the chat or /mcp until it is calibrated.
+// News sentiment (models/news_sentiment.py). Every run is stored whole in sentiment_runs (see schema.sql) and kept, so
+// /settings/sentiment can show any earlier day. Nothing of it reaches the chat or /mcp until it is calibrated.
 const SENTIMENT_TABLE = "CREATE TABLE IF NOT EXISTS sentiment_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, run TEXT NOT NULL)";
+const swedish = (t) => new Date(t).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" }).slice(0, 16);  // "2026-11-18 20:58"
 
-// GET /api/sentiment: the latest run with its time in Swedish time, or a note before the first run.
-async function sentiment(env) {
-  let row = null;
+// Rows of sentiment_runs, or none before the first upload (which creates the table).
+async function sentimentRows(env, sql, ...args) {
   try {
-    row = await env.DB.prepare("SELECT created_at, run FROM sentiment_runs ORDER BY id DESC LIMIT 1").first();
+    return (await env.DB.prepare(sql).bind(...args).all()).results;
   } catch (e) {
-    if (!/no such table/.test(e.message)) throw e;  // the table is created by the first upload
+    if (!/no such table/.test(e.message)) throw e;
+    return [];
   }
-  if (!row) return json({ headlines: [], note: "No news sentiment run yet. It runs daily at 14:30 UTC (workflow model-news)." });
-  const created = new Date(row.created_at).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" }).slice(0, 16);
-  return json({ created, ...JSON.parse(row.run) });
+}
+
+// GET /api/sentiment?date=YYYY-MM-DD: the latest run of that Swedish day (default: the latest run), with its time in
+// Swedish time and dates, every Swedish day that has a run (for the calendar).
+async function sentiment(url, env) {
+  const rows = await sentimentRows(env, "SELECT id, created_at FROM sentiment_runs ORDER BY id");
+  const dates = [...new Set(rows.map((r) => swedish(r.created_at).slice(0, 10)))];
+  const date = url.searchParams.get("date");
+  const pick = date ? rows.filter((r) => swedish(r.created_at).startsWith(date)).at(-1) : rows.at(-1);
+  if (!pick) return json({ headlines: [], dates, note: date ? "No news sentiment run on " + date + "." : "No news sentiment run yet. It runs daily at 14:30 UTC (workflow model-news)." });
+  const { run } = await env.DB.prepare("SELECT run FROM sentiment_runs WHERE id = ?1").bind(pick.id).first();
+  return json({ created: swedish(pick.created_at), dates, ...JSON.parse(run) });
+}
+
+// GET /api/sentiment/forecasts?days=N: every hour of the shifted forecasts from the last N days (default 7), oldest first,
+// with the forecast it shifted. Where runs overlap, the newest run's hour wins, like a newer release of a model.
+async function sentimentForecasts(url, env) {
+  const days = Math.min(Math.max(parseInt(url.searchParams.get("days")) || 7, 1), 36500);
+  const from = new Date(Date.now() - days * 864e5).toISOString();
+  const since = new Date(Date.now() - (days + 2) * 864e5).toISOString();  // a run made 2 days earlier still covers these hours
+  const hours = new Map();
+  for (const { run } of await sentimentRows(env, "SELECT run FROM sentiment_runs WHERE created_at >= ?1 ORDER BY id", since)) {
+    const r = JSON.parse(run);
+    for (const f of r.forecast || []) if (f.time_utc >= from) hours.set(f.time_utc, { ...f, base_model: r.base_model });
+  }
+  return json([...hours.values()].sort((a, b) => a.time_utc.localeCompare(b.time_utc)));
 }
 
 // POST /api/sentiment/run: start the model-news workflow (INGEST_TOKEN). The run is posted back to /api/sentiment when it ends.
@@ -538,8 +565,8 @@ async function summaries(url, req, env) {
 
 // Shared by the dashboard and the /data page.
 const BASE_CSS = `
-  :root { --bg: #f7f7f5; --card: #fff; --text: #1d1d1b; --muted: #6b6b66; --line: #e3e3de; --accent: #2a6fdb; }
-  @media (prefers-color-scheme: dark) { :root { --bg: #161615; --card: #1f1f1d; --text: #ececea; --muted: #9a9a94; --line: #33332f; --accent: #6ea0ff; } }
+  /* One dark theme for every page, with clearly visible outlines (the same palette as the chat) */
+  :root { color-scheme: dark; --bg: #131516; --card: #181a1b; --text: #e8e6e3; --muted: #a8a095; --line: #3e4446; --accent: #6ea0ff; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
   main { max-width: 1100px; margin: 0 auto; padding: 24px 16px; }
   h1 { font-size: 22px; margin: 0 0 4px; }
@@ -586,7 +613,7 @@ ${BASE_CSS}
   .head h1 { margin: 0; }
   .btn { display: inline-block; padding: 7px 16px; border-radius: 6px; background: var(--accent); color: var(--card); font-weight: 600; font-size: 14px; text-decoration: none; }
   .btn:hover { opacity: .85; }
-  .btn.extra { background: #1e3a8a; color: #fff; }
+  .btn.extra { background: #1e3a8a; color: #fff; box-shadow: inset 0 0 0 1px #3b5bdb; }
   .bar { display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; }
   body.grid main { max-width: 1600px; }
   body.grid #charts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }
@@ -1067,7 +1094,7 @@ const CHAT_PAGE = `<!doctype html>
 <style>
 ${BASE_CSS}
   :root { --brand: #6366f1; --amber: #f59e0b; --green: #10b981; --violet: #8b5cf6; --cyan: #06b6d4;
-    --sky: #7dd3fc; color-scheme: dark; --bg: #0b0b0c; --card: #141416; --line: #26262b; --text: #ededf0; --muted: #8b8b94; }
+    --sky: #7dd3fc; color-scheme: dark; --bg: #131516; --card: #181a1b; --line: #3e4446; --text: #e8e6e3; --muted: #a8a095; }
   body { display: flex; flex-direction: column; height: 100dvh; font-family: Inter, system-ui, sans-serif;
     background: radial-gradient(ellipse 70% 45% at 50% -15%, rgba(99, 102, 241, .16), transparent 70%) var(--bg); }
   .wrap { width: 100%; max-width: 760px; margin: 0 auto; padding: 0 16px; box-sizing: border-box; }
@@ -1831,6 +1858,7 @@ const SENTIMENT_PAGE = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>News sentiment</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <style>
 ${BASE_CSS}
   .muted { color: var(--muted); font-size: 14px; margin: 0 0 10px; }
@@ -1850,19 +1878,27 @@ ${BASE_CSS}
   .card.err { border-color: #d9532b; } .card.err h2 { color: #d9532b; }
   table { border-collapse: collapse; font: 12px ui-monospace, Consolas, monospace; }
   th, td { padding: 2px 14px 2px 0; text-align: right; } th:first-child, td:first-child { text-align: left; }
+  .chart { position: relative; height: 340px; }
 </style>
 </head>
 <body>
 <main>
   <p><a class="back" href="/settings">← Settings</a></p>
   <h1>News sentiment</h1>
-  <p>The latest run of models/news_sentiment.py: what was read, how it was scored and how it would shift the forecast.
+  <p>A run of models/news_sentiment.py: what was read, how it was scored and how it would shift the forecast. Every run is kept:
+     pick a day to see its run, and the graph compares the shifted forecast with the real price and the other models.
      Nothing here reaches the chat or /mcp: the shifted forecast is not released until it is calibrated.
      It runs daily at 14:30 UTC, after the day's forecasts, and when started here or with the model-news workflow on GitHub.
      Run now needs the site's INGEST_TOKEN.</p>
   <div class="bar"><input type="password" id="token" placeholder="INGEST_TOKEN" autocomplete="off">
     <button id="run">Run now</button><span class="muted" id="status" style="margin: 0"></span></div>
+  <div class="bar"><label for="day">Run from</label><input type="date" id="day"><button id="latest">Latest</button>
+    <span class="muted" id="days" style="margin: 0"></span></div>
   <div id="list">Loading…</div>
+  <div id="graph"><p class="muted">The real price, the news sentiment forecast (the served forecast shifted by each day's run), then the
+    models without it, in SEK/kWh.</p>
+    <div class="range tabs"><button data-days="7">7 days</button><button data-days="30">30 days</button><button data-days="36500">All</button></div>
+    <div class="chart"><canvas id="chart"></canvas></div><p class="muted" id="graphNote" hidden></p></div>
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
@@ -1879,14 +1915,17 @@ const newTabLink = (text, href) => /^https?:/.test(href || "")
 const signed = (v) => (typeof v !== "number" ? "–" : (v > 0 ? "+" : "") + v.toFixed(2));  // +0.25, or – if not scored
 const percent = (v) => (v > 0 ? "+" : "") + (v * 100).toFixed(1) + " %";                  // +2.5 %
 
-// The latest run (GET /api/sentiment): its error first if it failed, the summary chips, and one tab per part of the run.
-// Only redrawn when the run changes, and the open tab is kept, so nothing jumps while Run now waits for a new run.
-const TABS = [["headlines", headlines], ["scores", scores], ["prompt", promptTab], ["reply", replyTab], ["forecast", forecast]];
-let shown, tab = "headlines";
+// A run (GET /api/sentiment): the picked day's, or the latest. Its error first if it failed, the summary chips, and one
+// tab per part of the run. Only redrawn when the run changes, and the open tab is kept, so nothing jumps while Run now waits.
+const TABS = [["headlines", headlines], ["scores", scores], ["prompt", promptTab], ["reply", replyTab], ["forecast", forecast], ["graph", graphTab]];
+let shown, tab = "headlines", day = "";  // day: YYYY-MM-DD picked in the calendar, "" for the latest run
 async function load() {
-  const run = await (await fetch("/api/sentiment")).json();
-  if (run.created && run.created === shown) return run;
-  shown = run.created;
+  const run = await (await fetch("/api/sentiment" + (day ? "?date=" + day : ""))).json();
+  const dates = run.dates || [];
+  Object.assign($("day"), { min: dates[0] || "", max: dates.at(-1) || "", value: day || (run.created || "").slice(0, 10) });
+  $("days").textContent = dates.length ? dates.length + " days with a run, " + dates[0] + " to " + dates.at(-1) : "";
+  if (day + run.created === shown) return run;
+  shown = day + run.created;
   if (!run.created) return $("list").replaceChildren(el("p", "", run.note || "No run yet.")), run;
   const bar = el("div", "range tabs"), panel = el("div", "card");
   const views = TABS.map(([id, view]) => [id, view(run)]);  // each view: { label, body: [elements] }
@@ -1894,6 +1933,7 @@ async function load() {
     tab = id;
     bar.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.tab === id));
     panel.replaceChildren(...views.find(([v]) => v === id)[1].body);
+    if (id === "graph") graph(graphDays);  // drawn once it is visible, so the chart gets its size
   };
   for (const [id, view] of views) {
     const b = el("button", "", view.label);
@@ -1906,10 +1946,15 @@ async function load() {
   return run;
 }
 
+// The calendar: a day shows that day's run, Latest goes back to the newest one.
+$("day").onchange = () => { day = $("day").value; load(); };
+$("latest").onclick = () => { day = ""; load(); };
+
 // "Run now": starts the model-news workflow (POST /api/sentiment/run), then checks every 10 s for up to 10 minutes
-// until a newer run has been posted, and shows it.
+// until a newer run has been posted, and shows it (and the graph with it).
 $("run").onclick = async () => {
   const status = (t) => ($("status").textContent = t);
+  day = "";
   const before = (await (await fetch("/api/sentiment")).json()).created;
   const r = await fetch("/api/sentiment/run", { method: "POST", headers: { authorization: "Bearer " + $("token").value } });
   const res = await r.json();
@@ -1919,7 +1964,10 @@ $("run").onclick = async () => {
   for (let i = 0; i < 60; i++) {
     await new Promise((done) => setTimeout(done, 10000));
     const run = await load();
-    if (run.created && run.created !== before) { $("run").disabled = false; return status(run.error ? "Finished with an error (below)." : "Finished."); }
+    if (run.created && run.created !== before) {
+      $("run").disabled = false;
+      return status(run.error ? "Finished with an error (below)." : "Finished.");
+    }
   }
   $("run").disabled = false;
   status("No new run after 10 minutes. Check the workflow runs on GitHub: " + res.runs);
@@ -1991,6 +2039,59 @@ function forecast(run) {
       run.hours + " hours). It is shown here only and not released, so the chat and /mcp never see it."),
       ...(run.run_url ? [newTabLink("Workflow run", run.run_url)] : []), ...(run.forecast?.length ? [table] : [])] };
 }
+
+// Tab: the graph. Its element is moved into the panel, so the chart and the picked range stay between tabs and days.
+const GRAPH = $("graph");
+GRAPH.remove();
+function graphTab() {
+  return { label: "Graph", body: [GRAPH] };
+}
+
+// Graph: the real price, the news sentiment forecast (GET /api/sentiment/forecasts), then every released model
+// (GET /api/live, as on Live comparison), the model the sentiment shifts first. Plain models are dashed.
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const when = (t) => new Date(t).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm", dateStyle: "short", timeStyle: "short" });
+const COLORS = [css("--accent"), "#2a9d8f", "#e0a400", "#7a5cc7"];
+let chart, graphDays = 7;
+async function graph(days) {
+  graphDays = days;
+  GRAPH.querySelectorAll("[data-days]").forEach((b) => b.classList.toggle("on", +b.dataset.days === days));
+  const [live, news] = await Promise.all([fetch("/api/live?days=" + days), fetch("/api/sentiment/forecasts?days=" + days)].map((r) => r.then((x) => x.json())));
+  const hours = new Map(), at = (t) => hours.get(t) || hours.set(t, { time: t, actual: null, f: {} }).get(t);
+  for (const r of live) {
+    if (r.model === "News sentiment") continue;  // released by the first runs, before it stayed on this page only
+    const h = at(r.time_utc);
+    h.f[r.model] = r.forecast;
+    if (r.actual != null) h.actual = r.actual;
+  }
+  for (const n of news) at(n.time_utc).f["News sentiment"] = n.shifted;
+  const list = [...hours.values()].sort((a, b) => a.time.localeCompare(b.time));
+  const bases = new Set(news.map((n) => n.base_model));
+  const models = [...new Set(live.map((r) => r.model))].filter((m) => m !== "News sentiment")
+    .sort((a, b) => bases.has(b) - bases.has(a) || a.localeCompare(b));
+  chart?.destroy();
+  $("graphNote").hidden = list.length > 0;
+  $("graphNote").textContent = "No forecasts in this period yet.";
+  if (!list.length) return;
+  chart = new Chart($("chart"), {
+    type: "line",
+    data: { labels: list.map((h) => when(h.time)), datasets: [
+      { label: "Real price", data: list.map((h) => h.actual), borderColor: css("--text"), backgroundColor: css("--text"), borderWidth: 2.5, stepped: true },
+      { label: "News sentiment (" + ([...bases].join(", ") || "served forecast") + " shifted)", data: list.map((h) => h.f["News sentiment"] ?? null),
+        borderColor: "#d9532b", backgroundColor: "#d9532b", borderWidth: 2.5 },
+      ...models.map((m, i) => ({ label: m, data: list.map((h) => h.f[m] ?? null), borderColor: COLORS[i % COLORS.length],
+        backgroundColor: COLORS[i % COLORS.length], borderDash: [5, 4] })),
+    ] },
+    options: {
+      animation: false, maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
+      elements: { point: { radius: 0 }, line: { borderWidth: 1.5 } },
+      plugins: { legend: { labels: { color: css("--muted") } } },
+      scales: { x: { ticks: { color: css("--muted"), maxTicksLimit: 10 }, grid: { color: css("--line") } },
+                y: { ticks: { color: css("--muted") }, grid: { color: css("--line") } } },
+    },
+  });
+}
+GRAPH.querySelectorAll("[data-days]").forEach((b) => (b.onclick = () => graph(+b.dataset.days)));
 
 load();
 </script>

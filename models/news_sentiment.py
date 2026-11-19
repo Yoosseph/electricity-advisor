@@ -26,7 +26,7 @@ import requests
 from baseline import HEADERS, SITE_URL
 
 MODEL = "News sentiment"  # name of the shifted forecast on /settings/sentiment
-MAX_SHIFT = 0.10          # an average score of +1 raises every hour by 10 %, -1 lowers it by 10 %
+MAX_SHIFT = 1.0           # an average score of +1 doubles every hour, -1 lowers it to 0; +0.3 adds 30 %
 MAX_HEADLINES = 30        # newest items sent to the LLM
 
 # Google News search, in Swedish, limited to the last two days ("when:2d").
