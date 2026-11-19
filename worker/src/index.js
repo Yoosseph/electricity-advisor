@@ -253,7 +253,7 @@ function rules(env) {
     prompt: SYSTEM_PROMPT.replace("{now}", "<current time>").replace(/\s*\n/g, " "),
     tools: TOOLS.map(({ name, description }) => ({ name, description, examples: EXAMPLES[name] || [] })),
     limits: { "Messages sent to the model": HISTORY, "Tool rounds per answer": STEPS, "Tokens per model call": MAX_TOKENS,
-      "Reasoning": "On, unless the user picks Fast answers (OpenAI: low reasoning effort)", "OpenAI output tokens per call": OPENAI_MAX_TOKENS },
+      "Reasoning": "On, unless the user picks Fast answers (OpenAI: low reasoning effort)", "OpenAI output tokens per call": OPENAI_MAX_TOKENS,
       "Common-question pre-filter": describePrefilter(env, COMMON, INTENT_VECTORS) },
   };
 }
