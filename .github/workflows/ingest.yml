@@ -1,6 +1,7 @@
 name: ingest
 
 # Started every hour by the Cloudflare Worker's cron (worker/wrangler.toml), or manually with Run workflow.
+# Every run covers each bidding zone in pipeline/bidding_zones.json (input zone: only one, e.g. to backfill a new zone).
 # Each run also sends the latest SMHI weather forecast to /api/weather (see pipeline/build.py).
 on:
   workflow_dispatch:
@@ -8,6 +9,11 @@ on:
       start:
         description: "Backfill from this local date (YYYY-MM-DD). Empty = last 3 days."
         required: false
+      zone:
+        description: "Bidding zone: all, or one zone (pipeline/bidding_zones.json)"
+        type: choice
+        options: [all, SE3, SE4]
+        default: all
 
 jobs:
   ingest:
@@ -20,9 +26,10 @@ jobs:
           cache: pip
           cache-dependency-path: pipeline/requirements.txt
       - run: pip install -r pipeline/requirements.txt
-      - run: python -m pipeline.build ${START:+--start "$START"}
+      - run: python -m pipeline.build --zone "${ZONE:-all}" ${START:+--start "$START"}
         env:
           START: ${{ inputs.start }}
+          ZONE: ${{ inputs.zone }}
           ENTSOE_API_KEY: ${{ secrets.ENTSOE_API_KEY }}
           SITE_URL: ${{ secrets.SITE_URL }}
           INGEST_TOKEN: ${{ secrets.INGEST_TOKEN }}
