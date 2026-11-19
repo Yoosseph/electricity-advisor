@@ -14,5 +14,4 @@ crons = ["17 * * * *", "45 13 * * *", "30 14 * * *"]
 [vars]
 GITHUB_REPO = "Yoosseph/electricity-advisor"
 NVIDIA_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"  # used by /chat
-OPENAI_MODEL = "gpt-6.2-sol"  # the ChatGPT option in the chat (key in the OPENAI_API_KEY secret)
 # deployed by GitHub Actions (.github/workflows/deploy.yml)
