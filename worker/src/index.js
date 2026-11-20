@@ -1321,7 +1321,12 @@ ${BASE_CSS}
   .bot .body { flex: 1; min-width: 0; padding-top: 4px; }
   .answer p, .answer ul, .answer ol, .answer table, .answer pre { margin: 0 0 10px; color: var(--text); }
   .answer > :last-child { margin-bottom: 0; }
-  .answer strong { color: var(--violet); }
+  .answer strong { color: var(--text); font-weight: 650; }
+  .price { padding: 0 5px; border-radius: 5px; background: var(--card); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .price.low { color: var(--green); background: color-mix(in srgb, var(--green) 13%, transparent); }
+  .price.mid { color: var(--amber); background: color-mix(in srgb, var(--amber) 13%, transparent); }
+  .price.high { color: #f87171; background: color-mix(in srgb, #f87171 13%, transparent); }
+  .answer .time { color: var(--sky); font-variant-numeric: tabular-nums; white-space: nowrap; }
   .answer li { margin-bottom: 2px; }
   .answer table { border-collapse: collapse; font-size: 14px; display: block; overflow-x: auto; }
   .answer th { text-align: left; padding: 6px 14px 6px 0; border-bottom: 2px solid var(--violet); }
@@ -1547,6 +1552,7 @@ async function ask(content) {
       if (!reply) { first = Date.now() - started; details.classList.remove("live"); details.firstChild.textContent = "Thought for " + Math.max(1, Math.round((Date.now() - started) / 1000)) + " s"; }
       reply += e.text;
       answer.innerHTML = DOMPurify.sanitize(marked.parse(reply));
+      colorPrices(answer);
     }
     if (e.error) { answer.classList.add("error"); answer.textContent = e.error; }
     scroll();
@@ -1667,6 +1673,50 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") demo(false
 $("fast").onchange = () => {
   $("hint").textContent = $("fast").checked ? "Reasoning off: quicker, less careful with calculations" : "Reasoning on: slower, more careful with calculations";
 };
+// Prices in an answer are colored by where they lie between its lowest and highest price (green cheaper, amber, red
+// pricier) and times are set apart, so a list of prices is easy to scan. Only the page changes, not the answer's text.
+const PRICE = /(-?\\d+(?:[.,]\\d+)?)(?:(\\s*(?:to|till|–|-)\\s*)(-?\\d+(?:[.,]\\d+)?))?(\\s*(?:SEK|kr)\\/kWh)/g;  // "0.86 SEK/kWh", "0.86 to 1.34 SEK/kWh"
+const TIME = /\\b\\d{1,2}:\\d{2}(?:\\s*[-–]\\s*\\d{1,2}:\\d{2})?/g;  // "04:00", "04:00-05:00"
+const LEVELS = { low: "Cheaper than most prices in this answer", mid: "In the middle of the prices in this answer",
+  high: "Pricier than most prices in this answer" };
+function chip(text, value) {
+  const span = Object.assign(el("span", "price"), { textContent: text });
+  span.dataset.v = value;
+  return span;
+}
+// Replaces each match of re in the text under root (not in code or an earlier chip) with what make returns.
+function wrapText(root, re, make) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT,
+    { acceptNode: (n) => n.parentElement.closest("code, pre, .price, .time") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT });
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  for (const node of nodes) {
+    const text = node.nodeValue, parts = [];
+    let last = 0;
+    for (const m of text.matchAll(re)) { parts.push(text.slice(last, m.index), ...make(m)); last = m.index + m[0].length; }
+    if (parts.length) node.replaceWith(...parts, text.slice(last));
+  }
+}
+function colorPrices(answer) {
+  wrapText(answer, PRICE, (m) => m[3] ? [chip(m[1], m[1]), m[2], chip(m[3] + m[4], m[3])] : [chip(m[1] + m[4], m[1])]);
+  for (const table of answer.querySelectorAll("table")) {  // number columns headed in SEK/kWh, like the outlook's averages
+    const cols = [...table.querySelectorAll("th")].flatMap((th, i) => /(SEK|kr)\\/kWh/.test(th.textContent) ? [i] : []);
+    for (const row of table.querySelectorAll("tbody tr")) for (const i of cols) {
+      const cell = row.children[i], text = cell?.textContent.trim();
+      if (/^-?\\d+(?:[.,]\\d+)?$/.test(text || "")) cell.replaceChildren(chip(text, text));
+    }
+  }
+  wrapText(answer, TIME, (m) => [Object.assign(el("span", "time"), { textContent: m[0] })]);
+  const prices = [...answer.querySelectorAll(".price")], values = prices.map((p) => parseFloat(p.dataset.v.replace(",", ".")));
+  const min = Math.min(...values), max = Math.max(...values);
+  if (!(max > min)) return;  // one price, or all the same: nothing to compare
+  prices.forEach((p, i) => {
+    const t = (values[i] - min) / (max - min), level = t <= 1 / 3 ? "low" : t >= 2 / 3 ? "high" : "mid";
+    p.classList.add(level);
+    p.title = LEVELS[level];
+  });
+}
+
 // The picked model is remembered in this browser (localStorage, which can be unavailable: then it is just not kept).
 // Model menu: opens above the button; the dot shows the kind of model (Nemotron green, OpenAI blue).
 const llmMenu = $("llmMenu"), showMenu = (open) => { llmMenu.hidden = !open; $("llm").setAttribute("aria-expanded", open); };
@@ -1698,6 +1748,7 @@ function restore() {
     if (m.role === "user") { thread.append(Object.assign(el("div", "user"), { textContent: m.content })); continue; }
     const bot = el("div", "bot", '<span class="logo">' + BOLT + '</span><div class="body"><div class="answer"></div></div>');
     bot.querySelector(".answer").innerHTML = DOMPurify.sanitize(marked.parse(m.content || "(no answer)"));
+    colorPrices(bot.querySelector(".answer"));
     if (m.meta) bot.querySelector(".body").append(el("div", "meta", m.meta));
     thread.append(bot);
   }
