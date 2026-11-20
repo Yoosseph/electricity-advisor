@@ -2543,9 +2543,9 @@ function replyTab(run) {
   return { label: "LLM reply", body: [run.reply ? el("div", "pre", run.reply) : el("p", "muted", "Not reached in this run.")] };
 }
 
-// Only the Chronos-2 models are compared in the Forecast shift tab (Chronos-2 and Chronos-2 V3, the one the run shifts):
-// the other models (naive baseline, XGBoost) are left out of it.
-const isChronos = (m) => /^Chronos/i.test(m || "");
+// Only the latest model, Chronos-2 V3, is compared in the Forecast shift tab: older runs without it fall back to the model
+// the run shifted. The other models (Chronos-2, naive baseline, XGBoost) are left out of it.
+const LATEST_MODEL = "Chronos-2 V3";
 
 // Tab: how the score became the shift, and every hour in Swedish time (SEK/kWh). Shown here only, not released.
 // Each Chronos-2 model without and with the run's news shift (price + shift × |price|) next to the real price, hour by
@@ -2553,7 +2553,8 @@ const isChronos = (m) => /^Chronos/i.test(m || "");
 // further away. Once real prices are in, a summary gives each model's MAE without and with news and a verdict.
 function forecast(run) {
   const hours = run.forecast || [];
-  const models = (run.models || [run.base_model]).filter(isChronos);
+  const all = (run.models || [run.base_model]).filter(Boolean);
+  const models = all.includes(LATEST_MODEL) ? [LATEST_MODEL] : all.filter((m) => m === run.base_model);
   const plain = (f, m) => f.models?.[m] ?? (m === run.base_model ? f.base : null);
   const news = (v) => v + run.shift * Math.abs(v);
   const err = (v, f) => Math.abs(v - f.actual);
@@ -2596,13 +2597,12 @@ function forecast(run) {
   const better = stats.filter((x) => x.with < x.without).length, worse = stats.filter((x) => x.with > x.without).length;
   const verdict = !stats.length ? el("p", "muted", "The real prices are added here as soon as they are published (around 13:00 the day before).") :
     el("p", better && !worse ? "better" : worse && !better ? "worse" : "", "Real price known for " + known.length + " of " + hours.length + " hours (SEK/kWh). " +
-      (better && !worse ? "The news shift made Chronos-2 better: it lowered the error of " + (stats.length > 1 ? "both models." : "the model.") :
-       worse && !better ? "The news shift made Chronos-2 worse: it raised the error of " + (stats.length > 1 ? "both models." : "the model.") :
-       "Mixed: the news shift helped " + better + " of " + stats.length + " Chronos-2 models."));
+      stats.map((x) => "The news shift made " + x.m + (x.with < x.without ? " better: MAE " : x.with > x.without ? " worse: MAE " : " no better or worse: MAE ") +
+        x.without.toFixed(4) + " → " + x.with.toFixed(4) + " (" + ((x.with - x.without) / x.without * 100 > 0 ? "+" : "") +
+        ((x.with - x.without) / x.without * 100).toFixed(1) + " %), closer to the real price in " + x.helped + " of " + x.n + " hours.").join(" "));
   return { label: "Forecast shift (" + percent(run.shift) + ")",
     body: [el("p", "muted", (run.stories ? "Score " : "Average score ") + signed(run.score) + " × " + run.max_shift * 100 + " % = " + percent(run.shift) +
-      ". Each hour becomes price + shift × |price|, applied to Chronos-2 and Chronos-2 V3 (the run itself shifted " +
-      (run.base_model || "the served forecast") + "). Shown here only and not released, so the chat and /mcp never see it. " +
+      ". Each hour of " + (models[0] || "the forecast") + ", our latest model, becomes price + shift × |price|. Shown here only and not released, so the chat and /mcp never see it. " +
       "Error change = |with news − real| − |without news − real|: green (negative) means the news brought the forecast closer to the real price, red further away."),
       ...(hours.length ? [verdict] : []), ...(stats.length ? [summary] : []),
       ...(run.run_url ? [newTabLink("Workflow run", run.run_url)] : []), ...(hours.length ? [table] : [])] };
