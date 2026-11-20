@@ -2388,7 +2388,7 @@ ${BASE_CSS}
   <p><a class="back" href="/settings">← Settings</a></p>
   <h1>News sentiment</h1>
   <p>A run of models/news_sentiment.py: what was read, how it was scored and how it would shift the forecast. Every run is kept:
-     pick a day to see its run, and the Chronos-2 forecasts are compared with and without the news shift against the real price.
+     pick a day to see its run, and the graph compares the shifted forecast with the real price and the other models.
      Nothing here reaches the chat or /mcp: the shifted forecast is not released until it is calibrated.
      It runs daily at 14:30 UTC, after the day's forecasts, and when started here or with the model-news workflow on GitHub.
      Run now needs the site's INGEST_TOKEN.</p>
@@ -2398,7 +2398,7 @@ ${BASE_CSS}
     <span class="muted" id="days" style="margin: 0"></span></div>
   <div id="list">Loading…</div>
   <div id="graph"><p class="muted">The real price, the news sentiment forecast (Chronos-2 V3 shifted by each day's run), then the
-    Chronos-2 models without it, in SEK/kWh.</p>
+    models without it, in SEK/kWh.</p>
     <div class="range tabs"><button data-days="7">7 days</button><button data-days="30">30 days</button><button data-days="36500">All</button></div>
     <div class="chart"><canvas id="chart"></canvas></div><p class="muted" id="graphNote" hidden></p></div>
 </main>
@@ -2543,8 +2543,8 @@ function replyTab(run) {
   return { label: "LLM reply", body: [run.reply ? el("div", "pre", run.reply) : el("p", "muted", "Not reached in this run.")] };
 }
 
-// Only the Chronos-2 models are compared here (Chronos-2 and Chronos-2 V3, the one the run shifts): the other models
-// (naive baseline, XGBoost) are left out of this page.
+// Only the Chronos-2 models are compared in the Forecast shift tab (Chronos-2 and Chronos-2 V3, the one the run shifts):
+// the other models (naive baseline, XGBoost) are left out of it.
 const isChronos = (m) => /^Chronos/i.test(m || "");
 
 // Tab: how the score became the shift, and every hour in Swedish time (SEK/kWh). Shown here only, not released.
@@ -2615,7 +2615,7 @@ function graphTab() {
   return { label: "Graph", body: [GRAPH] };
 }
 
-// Graph: the real price, the news sentiment forecast (GET /api/sentiment/forecasts), then the released Chronos-2 models
+// Graph: the real price, the news sentiment forecast (GET /api/sentiment/forecasts), then every released model
 // (GET /api/live, as on Live comparison), the model the sentiment shifts first. Plain models are dashed.
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 const when = (t) => new Date(t).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm", dateStyle: "short", timeStyle: "short" });
@@ -2629,14 +2629,13 @@ async function graph(days) {
   for (const r of live) {
     if (r.model === "News sentiment") continue;  // released by the first runs, before it stayed on this page only
     const h = at(r.time_utc);
-    if (r.actual != null) h.actual = r.actual;
-    if (!isChronos(r.model)) continue;  // only Chronos-2 here
     h.f[r.model] = r.forecast;
+    if (r.actual != null) h.actual = r.actual;
   }
   for (const n of news) at(n.time_utc).f["News sentiment"] = n.shifted;
   const list = [...hours.values()].sort((a, b) => a.time.localeCompare(b.time));
   const bases = new Set(news.map((n) => n.base_model));
-  const models = [...new Set(live.map((r) => r.model))].filter(isChronos)
+  const models = [...new Set(live.map((r) => r.model))].filter((m) => m !== "News sentiment")
     .sort((a, b) => bases.has(b) - bases.has(a) || a.localeCompare(b));
   chart?.destroy();
   $("graphNote").hidden = list.length > 0;
