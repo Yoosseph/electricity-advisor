@@ -2388,7 +2388,7 @@ ${BASE_CSS}
   <p><a class="back" href="/settings">← Settings</a></p>
   <h1>News sentiment</h1>
   <p>A run of models/news_sentiment.py: what was read, how it was scored and how it would shift the forecast. Every run is kept:
-     pick a day to see its run, and the graph compares the shifted forecast with the real price and the other models.
+     pick a day to see its run, and the Chronos-2 forecasts are compared with and without the news shift against the real price.
      Nothing here reaches the chat or /mcp: the shifted forecast is not released until it is calibrated.
      It runs daily at 14:30 UTC, after the day's forecasts, and when started here or with the model-news workflow on GitHub.
      Run now needs the site's INGEST_TOKEN.</p>
@@ -2398,7 +2398,7 @@ ${BASE_CSS}
     <span class="muted" id="days" style="margin: 0"></span></div>
   <div id="list">Loading…</div>
   <div id="graph"><p class="muted">The real price, the news sentiment forecast (Chronos-2 V3 shifted by each day's run), then the
-    models without it, in SEK/kWh.</p>
+    Chronos-2 models without it, in SEK/kWh.</p>
     <div class="range tabs"><button data-days="7">7 days</button><button data-days="30">30 days</button><button data-days="36500">All</button></div>
     <div class="chart"><canvas id="chart"></canvas></div><p class="muted" id="graphNote" hidden></p></div>
 </main>
@@ -2543,29 +2543,36 @@ function replyTab(run) {
   return { label: "LLM reply", body: [run.reply ? el("div", "pre", run.reply) : el("p", "muted", "Not reached in this run.")] };
 }
 
-// Tab: how the average score became the shift, and every hour in Swedish time (SEK/kWh). Shown here only, not released.
-// Every released model with the run's news shift applied (price + shift × |price|), hour by hour: a cell is green where the
-// shift brought that model closer to the real price, red where further away (hover shows the forecast without news).
-// Once real prices are in, a summary gives each model's MAE without and with the news, and which one does best with it.
+// Only the Chronos-2 models are compared here (Chronos-2 and Chronos-2 V3, the one the run shifts): the other models
+// (naive baseline, XGBoost) are left out of this page.
+const isChronos = (m) => /^Chronos/i.test(m || "");
+
+// Tab: how the score became the shift, and every hour in Swedish time (SEK/kWh). Shown here only, not released.
+// Each Chronos-2 model without and with the run's news shift (price + shift × |price|) next to the real price, hour by
+// hour, with the change in error the news made: green where it brought the forecast closer to the real price, red where
+// further away. Once real prices are in, a summary gives each model's MAE without and with news and a verdict.
 function forecast(run) {
-  const hours = run.forecast || [], models = run.models || [run.base_model].filter(Boolean);
+  const hours = run.forecast || [];
+  const models = (run.models || [run.base_model]).filter(isChronos);
   const plain = (f, m) => f.models?.[m] ?? (m === run.base_model ? f.base : null);
   const news = (v) => v + run.shift * Math.abs(v);
   const err = (v, f) => Math.abs(v - f.actual);
+  const good = (d) => (d < 0 ? "better" : d > 0 ? "worse" : "");
+  const delta = (d, digits) => (d > 0 ? "+" : "") + d.toFixed(digits);
   const table = el("table"), head = el("tr");
-  for (const h of ["Hour (SEK/kWh)", ...models.map((m) => m + " + news"), "Real price", "Best with news"]) head.append(el("th", "", h));
+  for (const h of ["Hour (SEK/kWh)", "Real price", ...models.flatMap((m) => [m, m + " + news", "Error change"])]) head.append(el("th", "", h));
   table.append(head);
   for (const f of hours) {
     const row = el("tr"), known = f.actual != null;
     const hour = new Date(f.time_utc).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm", dateStyle: "short", timeStyle: "short" });
-    row.append(el("td", "", hour));
+    row.append(el("td", "", hour), el("td", "", known ? f.actual.toFixed(5) : "–"));
     for (const m of models) {
       const v = plain(f, m);
-      const cls = v == null || !known || err(news(v), f) === err(v, f) ? "" : err(news(v), f) < err(v, f) ? "better" : "worse";
-      row.append(Object.assign(el("td", cls, v == null ? "–" : news(v).toFixed(5)), { title: v == null ? "" : m + " without news: " + v.toFixed(5) }));
+      if (v == null) { row.append(el("td", "", "–"), el("td", "", "–"), el("td", "", "–")); continue; }
+      const d = known ? err(news(v), f) - err(v, f) : null;
+      row.append(el("td", "", v.toFixed(5)), el("td", d == null ? "" : good(d), news(v).toFixed(5)),
+        el("td", d == null ? "" : good(d), d == null ? "–" : delta(d, 5)));
     }
-    const best = known ? models.filter((m) => plain(f, m) != null).reduce((a, b) => (err(news(plain(f, b)), f) < err(news(plain(f, a)), f) ? b : a), null) : null;
-    row.append(el("td", "", known ? f.actual.toFixed(5) : "–"), el("td", "", best || "–"));
     table.append(row);
   }
 
@@ -2576,25 +2583,28 @@ function forecast(run) {
     const mae = (g) => k.reduce((s, f) => s + err(g(plain(f, m)), f), 0) / n;
     return n && { m, n, without: mae((v) => v), with: mae(news), helped: k.filter((f) => err(news(plain(f, m)), f) < err(plain(f, m), f)).length };
   }).filter(Boolean);
-  const best = stats.length && stats.reduce((a, b) => (b.with < a.with ? b : a));
   const summary = el("table"), sh = el("tr");
-  for (const h of ["Model", "MAE", "MAE with news", "Change", "News helped"]) sh.append(el("th", "", h));
+  for (const h of ["Model", "MAE", "MAE with news", "Change", "Change %", "News helped", "Verdict"]) sh.append(el("th", "", h));
   summary.append(sh);
   for (const x of stats) {
-    const row = el("tr"), change = x.with - x.without;
-    row.append(el("td", x === best ? "better" : "", x.m), el("td", "", x.without.toFixed(4)), el("td", x === best ? "better" : "", x.with.toFixed(4)),
-      el("td", change < 0 ? "better" : change > 0 ? "worse" : "", (change > 0 ? "+" : "") + change.toFixed(4)), el("td", "", x.helped + " of " + x.n + " hours"));
+    const row = el("tr"), change = x.with - x.without, cls = good(change);
+    row.append(el("td", "", x.m), el("td", "", x.without.toFixed(4)), el("td", cls, x.with.toFixed(4)), el("td", cls, delta(change, 4)),
+      el("td", cls, x.without ? delta((change / x.without) * 100, 1) + " %" : "–"), el("td", "", x.helped + " of " + x.n + " hours"),
+      el("td", cls, change < 0 ? "Better with news" : change > 0 ? "Worse with news" : "No change"));
     summary.append(row);
   }
-  const verdict = !stats.length ? "The real prices are added here as soon as they are published (around 13:00 the day before)." :
-    "Real price known for " + known.length + " of " + hours.length + " hours (SEK/kWh). Best with news: " + best.m + " (MAE " + best.with.toFixed(4) +
-    "). The news shift helped " + stats.filter((x) => x.with < x.without).length + " of " + stats.length + " models.";
+  const better = stats.filter((x) => x.with < x.without).length, worse = stats.filter((x) => x.with > x.without).length;
+  const verdict = !stats.length ? el("p", "muted", "The real prices are added here as soon as they are published (around 13:00 the day before).") :
+    el("p", better && !worse ? "better" : worse && !better ? "worse" : "", "Real price known for " + known.length + " of " + hours.length + " hours (SEK/kWh). " +
+      (better && !worse ? "The news shift made Chronos-2 better: it lowered the error of " + (stats.length > 1 ? "both models." : "the model.") :
+       worse && !better ? "The news shift made Chronos-2 worse: it raised the error of " + (stats.length > 1 ? "both models." : "the model.") :
+       "Mixed: the news shift helped " + better + " of " + stats.length + " Chronos-2 models."));
   return { label: "Forecast shift (" + percent(run.shift) + ")",
     body: [el("p", "muted", (run.stories ? "Score " : "Average score ") + signed(run.score) + " × " + run.max_shift * 100 + " % = " + percent(run.shift) +
-      ". The shift is applied to every released model: each hour becomes price + shift × |price|. The run itself shifted " +
-      (run.base_model || "the served forecast") + ". Shown here only and not released, so the chat and /mcp never see it. " +
-      "Green: closer to the real price than the same model without news; red: further away. Hover a value to see it without news."),
-      ...(hours.length ? [el("p", stats.length ? "" : "muted", verdict)] : []), ...(stats.length ? [summary] : []),
+      ". Each hour becomes price + shift × |price|, applied to Chronos-2 and Chronos-2 V3 (the run itself shifted " +
+      (run.base_model || "the served forecast") + "). Shown here only and not released, so the chat and /mcp never see it. " +
+      "Error change = |with news − real| − |without news − real|: green (negative) means the news brought the forecast closer to the real price, red further away."),
+      ...(hours.length ? [verdict] : []), ...(stats.length ? [summary] : []),
       ...(run.run_url ? [newTabLink("Workflow run", run.run_url)] : []), ...(hours.length ? [table] : [])] };
 }
 
@@ -2605,7 +2615,7 @@ function graphTab() {
   return { label: "Graph", body: [GRAPH] };
 }
 
-// Graph: the real price, the news sentiment forecast (GET /api/sentiment/forecasts), then every released model
+// Graph: the real price, the news sentiment forecast (GET /api/sentiment/forecasts), then the released Chronos-2 models
 // (GET /api/live, as on Live comparison), the model the sentiment shifts first. Plain models are dashed.
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 const when = (t) => new Date(t).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm", dateStyle: "short", timeStyle: "short" });
@@ -2619,13 +2629,14 @@ async function graph(days) {
   for (const r of live) {
     if (r.model === "News sentiment") continue;  // released by the first runs, before it stayed on this page only
     const h = at(r.time_utc);
-    h.f[r.model] = r.forecast;
     if (r.actual != null) h.actual = r.actual;
+    if (!isChronos(r.model)) continue;  // only Chronos-2 here
+    h.f[r.model] = r.forecast;
   }
   for (const n of news) at(n.time_utc).f["News sentiment"] = n.shifted;
   const list = [...hours.values()].sort((a, b) => a.time.localeCompare(b.time));
   const bases = new Set(news.map((n) => n.base_model));
-  const models = [...new Set(live.map((r) => r.model))].filter((m) => m !== "News sentiment")
+  const models = [...new Set(live.map((r) => r.model))].filter(isChronos)
     .sort((a, b) => bases.has(b) - bases.has(a) || a.localeCompare(b));
   chart?.destroy();
   $("graphNote").hidden = list.length > 0;
