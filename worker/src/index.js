@@ -42,7 +42,8 @@ import ZONES from "../../evidence/config/zones.json";
 import SE_ZONES from "./se-zones.json";
 
 // Scope gate, the same rules as evidence/scope.py: decided in code before the model runs, and it fails closed.
-// A place that isn't confirmed to be in ZONES.zone (SE3) gets a fixed reply instead of prices.
+// A place that isn't confirmed to be in ZONES.zone (SE3) gets a fixed reply instead of prices. A place split between SE3
+// and another zone is answered for SE3, with a note to check the bidding zone on the electricity bill.
 const PLACES = { ...ZONES.municipalities, ...ZONES.extra_places, ...Object.fromEntries(ZONES.countries.map((c) => [c, "country"])) };
 const NOT_PLACES = new Set(["Chronos", "Naive", "Nord", "Pool", "Open", "Meteo", "Monday", "Tuesday", "Wednesday", "Thursday",
   "Friday", "Saturday", "Sunday", "January", "February", "March", "April", "May", "June", "July", "August", "September",
@@ -51,6 +52,7 @@ const ABSTAIN = `I can only answer questions about electricity prices in the ${Z
 const CLARIFY = `Which municipality or city do you live in? I can only answer for the ${ZONES.zone} bidding zone and need to check that you are in it.`;
 const whole = (name, flags) => new RegExp(`(?<![\\p{L}\\d_])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\d_])`, flags);
 
+// {reply}: a fixed reply instead of an answer; {note}: added after the answer; {}: answer as usual.
 function checkScope(question) {
   const known = Object.keys(PLACES).filter((name) => whole(name, "iu").test(question));
   const rest = known.reduce((q, name) => q.replace(whole(name, "giu"), " "), question);
@@ -58,13 +60,17 @@ function checkScope(question) {
     const before = rest.slice(0, m.index).trimEnd();  // the first word of a sentence is capitalized anyway
     return before && !".!?".includes(before.at(-1)) && !NOT_PLACES.has(m[0]);
   });
-  if (known.some((name) => !PLACES[name].includes("/") && PLACES[name] !== ZONES.zone)) return ABSTAIN;
+  if (known.some((name) => !PLACES[name].includes("/") && PLACES[name] !== ZONES.zone)) return { reply: ABSTAIN };
   const split = known.find((name) => PLACES[name].includes("/"));
-  if (split) {
+  if (split && !PLACES[split].split("/").includes(ZONES.zone)) {
     const [a, b] = PLACES[split].split("/");
-    return `${split} is split between the bidding zones ${a} and ${b}. Your electricity bill shows which one you are in; I can only answer for ${ZONES.zone}.`;
+    return { reply: `${split} is split between the bidding zones ${a} and ${b}, neither of them ${ZONES.zone}. I can only answer for ${ZONES.zone}.` };
   }
-  return unknown.length ? CLARIFY : null;  // null: an SE3 place, or no place at all (SE3 is assumed)
+  if (unknown.length) return { reply: CLARIFY };
+  if (!split) return {};  // an SE3 place, or no place at all (SE3 is assumed)
+  const other = PLACES[split].split("/").find((z) => z !== ZONES.zone);
+  return { note: `> **${split} is split between the bidding zones ${ZONES.zone} and ${other}.** These are ${ZONES.zone} prices: if you `
+    + `are not in ${ZONES.zone}, check the bidding zone on your electricity bill, since ${other} prices can differ.` };
 }
 
 // Cloudflare cron (wrangler.toml) -> GitHub workflows to start, with their inputs. Times are UTC.
@@ -223,8 +229,12 @@ async function chat(req, env) {
   const llm = isOpenAI(picked) ? picked : "nemotron";
   const { readable, writable } = new TransformStream();
   const writer = writable.getWriter(), encoder = new TextEncoder();
-  const send = (event) => writer.write(encoder.encode(JSON.stringify(event) + "\n")).catch(() => {});
-  respond(env, messages, send, reasoning, llm).catch((e) => send({ error: e.message })).finally(() => writer.close().catch(() => {}));
+  let failed = false;
+  const send = (event) => { failed ||= Boolean(event.error); return writer.write(encoder.encode(JSON.stringify(event) + "\n")).catch(() => {}); };
+  // A place split between SE3 and another zone: the zone note goes after the answer (not after an error, which it would hide).
+  const note = checkScope(String(messages.at(-1)?.content || "")).note;
+  respond(env, messages, send, reasoning, llm).then(() => note && !failed && send({ text: "\n\n" + note }))
+    .catch((e) => send({ error: e.message })).finally(() => writer.close().catch(() => {}));
   return new Response(readable, { headers: { "content-type": "application/x-ndjson" } });
 }
 
@@ -258,7 +268,7 @@ function rules(env) {
   return {
     zone: ZONES.zone, model: env.NVIDIA_MODEL + " or an OpenAI model", municipalities: all.length, in_zone: all.filter((z) => z === ZONES.zone).length,
     source: ZONES.source, retrieved: ZONES.retrieved, countries: ZONES.countries,
-    examples: examples.map((question) => ({ question, reply: checkScope(question) })),  // real output of the gate
+    examples: examples.map((question) => ({ question, ...checkScope(question) })),  // real output of the gate
     prompt: SYSTEM_PROMPT.replace("{now}", "<current time>").replace(/\s*\n/g, " "),
     tools: TOOLS.map(({ name, description }) => ({ name, description, examples: EXAMPLES[name] || [] })),
     limits: { "Messages sent to the model": HISTORY, "Tool rounds per answer": STEPS, "Tokens per model call": MAX_TOKENS,
@@ -269,8 +279,8 @@ function rules(env) {
 
 async function respond(env, messages, send, reasoning, llm) {
   if (!env[llm === "nemotron" ? "NVIDIA_API_KEY" : "OPENAI_API_KEY"]) return send({ text: (llm === "nemotron" ? "Nemotron" : "OpenAI") + " is not connected yet." });
-  const outOfScope = checkScope(String(messages.at(-1)?.content || ""));
-  if (outOfScope) return send({ text: outOfScope });
+  const scope = checkScope(String(messages.at(-1)?.content || ""));
+  if (scope.reply) return send({ text: scope.reply });
   // Semantic pre-filter: a common question gets its precomputed answer without the model. The page is told either
   // way ({"prefilter"}), so it can show the similarity and threshold under every answer, and why the model answered.
   if (messages.at(-1)?.role === "user") {
@@ -1316,6 +1326,8 @@ ${BASE_CSS}
   .answer table { border-collapse: collapse; font-size: 14px; display: block; overflow-x: auto; }
   .answer th { text-align: left; padding: 6px 14px 6px 0; border-bottom: 2px solid var(--violet); }
   .answer td { padding: 5px 14px 5px 0; border-bottom: 1px solid var(--line); }
+  .answer blockquote { margin: 0 0 10px; padding: 8px 12px; border-left: 3px solid var(--amber); border-radius: 0 8px 8px 0; background: var(--card); }
+  .answer blockquote p { margin: 0; }
   .answer code { font: 13px ui-monospace, Consolas, monospace; background: var(--card); padding: 1px 4px; border-radius: 4px; }
   .answer.error { color: #ef4444; }
   details { margin-bottom: 8px; font-size: 13px; color: var(--muted); }
@@ -1622,7 +1634,7 @@ $("rules").onclick = async () => {
   const gate = el("div");
   for (const x of r.examples) {
     const row = el("div", "rrow");
-    row.append(t("div", "rq", x.question), t("div", x.reply ? "rreply" : "rreply ok", x.reply || "Passed on to the model"));
+    row.append(t("div", "rq", x.question), t("div", x.reply ? "rreply" : "rreply ok", x.reply || (x.note ? "Passed on to the model, with a note after the answer: " + x.note.replace(/[>*]/g, "").trim() : "Passed on to the model")));
     gate.append(row);
   }
   const tools = el("dl", "tools");
@@ -1747,6 +1759,7 @@ ${BASE_CSS}
   .status.fresh { color: #2e9e5b; } .status.old { color: #d9822b; }
   .hl { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; margin: 10px 0 8px; }
   .answer { color: var(--text); margin: 0 0 10px; }
+  .answer p, .answer ul, .answer table { margin: 0 0 8px; } .answer p:last-child { margin-bottom: 0; }
   .qnote { color: #d9822b; font-size: 14px; margin: 0 0 10px; }
   .qas details { margin-top: auto; font-size: 14px; color: var(--muted); }
   .ask { display: flex; gap: 8px; margin: 4px 0 10px; }
@@ -1778,6 +1791,8 @@ ${BASE_CSS}
   #pqs details { font-size: 13px; color: var(--muted); } #pqs ul { margin: 6px 0 0; padding-left: 18px; }
 </style>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
 </head>
 <body>
 <main>
@@ -2019,6 +2034,8 @@ weather().catch((e) => { document.getElementById("wnote").textContent = "Could n
 // including its notes when an answer is out of date. Questions marked skip in pipeline/common_questions.json are listed below them.
 const SKIPPED = ${JSON.stringify(SKIPPED.map(({ id, question, skip }) => ({ id, question, skip })))};
 const span = (w) => w ? esc(w.start.slice(11)) + "–" + esc(w.end.slice(11)) : "";
+// The stored answers are Markdown, as the chat shows them.
+const md = (text) => DOMPurify.sanitize(marked.parse(text || ""));
 // The headline number of each answer, from its data: [value, what it is, colour class].
 const HEADLINE = {
   cheapest_tomorrow: (d) => d.min && [sek(d.min.price), "cheapest hour, " + esc(d.min.time.slice(11)), "down"],
@@ -2064,7 +2081,7 @@ async function commonAnswers() {
       (r.note ? (r.current_hour ? "Earlier hour" : "Check") : "Current") + "</span></div>" +
       '<div class="tool">get_common_answer("' + esc(r.question_id) + '")</div>' +
       (h ? '<div class="hl"><span class="tile-value ' + (h[2] || "") + '">' + h[0] + '</span><span class="tile-sub">' + h[1] + "</span></div>" : "") +
-      '<p class="answer"' + (h ? "" : ' style="margin-top: 10px"') + ">" + esc(r.answer) + "</p>" +
+      '<div class="answer"' + (h ? "" : ' style="margin-top: 10px"') + ">" + md(r.answer) + "</div>" +
       (r.note ? '<p class="qnote">' + esc(r.note) + "</p>" : "") +
       "<details><summary>Data the answer was computed from (JSON)</summary><pre>" + esc(JSON.stringify(r.data, null, 2)) + "</pre></details></div>";
   }).join("");
@@ -2138,7 +2155,7 @@ function renderTrace(t, c) {
   $("pverdict").className = "card verdict " + (hit ? "hit" : "llm");
   $("pverdict").innerHTML = hit
     ? '<div class="big">Precomputed answer, no LLM</div><div class="muted">Matched "' + esc(t.scores.find((s) => s.id === t.intent).question) + '" with similarity ' +
-      best.score.toFixed(3) + " (threshold " + c.threshold + ")" + (t.path === "cache" ? ", an exact match of one of its phrasings" : "") + '.</div><p class="answer">' + esc(t.answer) + "</p>"
+      best.score.toFixed(3) + " (threshold " + c.threshold + ")" + (t.path === "cache" ? ", an exact match of one of its phrasings" : "") + '.</div><div class="answer">' + md(t.answer) + "</div>"
     : '<div class="big">Goes to the LLM</div><div class="muted">Because ' + esc(pReason(t.reason)) + "." +
       (best ? " Best match: " + esc(t.scores.find((s) => s.id === best.id)?.question || best.id) + " (" + best.score.toFixed(3) + ", threshold " + c.threshold + ")." : "") + "</div>";
 
