@@ -134,6 +134,11 @@ def source_note(df, model):
     return f"Hours after the last confirmed price are forecast{who}, model estimates and not market prices."
 
 
+def md_note(df, model):
+    """The source note as its own italic line, for the answers the chat shows as Markdown."""
+    return f"\n\n*{source_note(df, model)}*"
+
+
 def cheapest_window(df, hours):
     """The cheapest block of `hours` consecutive hours in df, or None."""
     best = None
@@ -289,23 +294,23 @@ def charge_tonight_or_tomorrow(df, model, now):
         data["recommendation"] = "either" if abs(diff) < SAME else "tonight" if diff > 0 else "tomorrow"
         both = pd.concat([tonight, later])
         if data["recommendation"] == "either":
-            text = (f"It makes little difference: the best {CHARGE_HOURS} hours tonight ({span(a)}) average {a['mean']} SEK/kWh "
+            text = (f"**It makes little difference**: the best {CHARGE_HOURS} hours tonight ({span(a)}) average {a['mean']} SEK/kWh "
                     f"and tomorrow ({b['start'][:10]} {span(b)}) {b['mean']}.")
         else:
             win, lose = (a, b) if diff > 0 else (b, a)
             when = "tonight" if diff > 0 else "tomorrow"
-            text = (f"Charge {when}: the best {CHARGE_HOURS} hours are {win['start']} to {win['end'][11:]} at {win['mean']} SEK/kWh "
+            text = (f"**Charge {when}**: the best {CHARGE_HOURS} hours are {win['start']} to {win['end'][11:]} at {win['mean']} SEK/kWh "
                     f"on average, {r4(abs(diff))} SEK/kWh less than the best {CHARGE_HOURS} hours "
                     f"{'tomorrow' if diff > 0 else 'tonight'} ({lose['start']} to {lose['end'][11:]}, {lose['mean']}).")
-        return text + " " + source_note(both, model), data
+        return text + md_note(both, model), data
     if a:
         data["recommendation"] = "tonight"
         return (f"Tomorrow's prices after {hhmm(end)} are not known yet, so they can't be compared. Tonight the best "
-                f"{CHARGE_HOURS} hours are {span(a)} at {a['mean']} SEK/kWh on average. " + source_note(tonight, model), data)
+                f"{CHARGE_HOURS} hours are {span(a)} at {a['mean']} SEK/kWh on average." + md_note(tonight, model), data)
     if b and end - start < pd.Timedelta(hours=CHARGE_HOURS):
         data["recommendation"] = "tomorrow"
         return (f"Less than {CHARGE_HOURS} hours of tonight are left (until {hhmm(end)}), so wait: the best {CHARGE_HOURS} hours "
-                f"after that are {b['start']} to {b['end'][11:]} at {b['mean']} SEK/kWh on average. " + source_note(later, model), data)
+                f"after that are {b['start']} to {b['end'][11:]} at {b['mean']} SEK/kWh on average." + md_note(later, model), data)
     return "There are not enough prices for tonight and tomorrow yet to compare them.", data
 
 
@@ -317,22 +322,23 @@ def forecast_outlook(df, model, now):
     days = [{"date": str(day), **source(g, model), **stats(g)} for day, g in d.groupby(d.index.tz_convert(TZ).date)]
     data = {"from": local(d.index[0]), "to": local(d.index[-1] + pd.Timedelta(hours=1)), **source(d, model), **stats(d),
             "days": days, "last_7_days_mean": r4(past["price"].mean()) if len(past) else None}
-    text = f"Prices ahead (to {data['to']}) average {data['mean']} SEK/kWh"
+    text = f"Prices ahead (to {data['to']}) average **{data['mean']} SEK/kWh**"
     if data["last_7_days_mean"] is not None:
         diff = data["mean"] - data["last_7_days_mean"]
         pct = round(diff / abs(data["last_7_days_mean"]) * 100) if data["last_7_days_mean"] else None
         word = "higher" if diff > 0 else "lower"
         text += f", {abs(pct)} % {word} than the last 7 days ({data['last_7_days_mean']})" if pct is not None else ""
-    text += ". " + " ".join(f"{p['date']}: average {p['mean']}, {p['min']['price']}-{p['max']['price']} ({p['kind']})."
-                             for p in days)
     # The weather the models use. A failed weather request fails the run (no partial answers), like any other.
     weather = site_json("/api/weather", hours=72)
     data["weather"] = [w for w in weather.get("daily", []) if w["date"] in {p["date"] for p in days}]
     if data["weather"]:
         data["weather_locations"] = weather.get("locations")
-        text += " Weather: " + " ".join(
-            f"{w['date']} {w['temperature_min']} to {w['temperature_max']} °C, wind {w['wind_speed_mean']} m/s." for w in data["weather"])
-    return text + " " + source_note(d, model), data
+    # One table row per day, with that day's weather if there is a forecast for it.
+    sky = {w["date"]: f"{w['temperature_min']} to {w['temperature_max']} °C, wind {w['wind_speed_mean']} m/s" for w in data["weather"]}
+    rows = ["| Day | Average (SEK/kWh) | Lowest–highest | Prices | Weather |", "|---|---|---|---|---|"]
+    rows += [f"| {p['date']} | {p['mean']} | {p['min']['price']}–{p['max']['price']} | {p['kind']} | {sky.get(p['date'], '–')} |"
+             for p in days]
+    return text + ".\n\n" + "\n".join(rows) + md_note(d, model), data
 
 
 def news(df, model, now):
@@ -352,14 +358,14 @@ def news(df, model, now):
     # Only the stories an LLM put in a category A-D (more or less power or demand in the next 2 days) may move prices.
     relevant = [s for s in stories if s.get("category") in ("A", "B", "C", "D")]
     data["relevant"] = len(relevant)
-    text = f"From the energy news of the last two days (fetched {data['fetched']}, {len(stories)} stories): "
+    text = f"From the energy news of the last two days (fetched {data['fetched']}, {len(stories)} stories):\n\n"
     if relevant:
-        text += "; ".join(f"\"{s['title']}\" ({categories.get(s['category'], s['category'])})" for s in relevant[:5]) + "."
+        text += "\n".join(f"- **{s['title']}**: {categories.get(s['category'], s['category'])}" for s in relevant[:5])
     else:
         top = sorted(stories, key=lambda s: -s.get("headlines", 1))[:3]
-        text += ("none is about more or less power or demand in the next two days. Most covered: "
-                 + "; ".join(f"\"{s['title']}\"" for s in top) + ".")
-    text += " The categories are picked by an LLM; this is not a price forecast."
+        text += ("None is about more or less power or demand in the next two days. Most covered:\n\n"
+                 + "\n".join(f"- {s['title']}" for s in top))
+    text += "\n\n*The categories are picked by an LLM; this is not a price forecast.*"
     return text, data
 
 

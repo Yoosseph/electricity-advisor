@@ -223,32 +223,32 @@ test("route sends skipped questions, llm_anchors and languages without a templat
 
 test("charge_tonight is filled from this hour's stored answer, in English and Swedish", async () => {
   const en = await resolveTemplate(INTENTS.charge_tonight, ctx("When should I charge my car tonight?"));
-  assert.equal(en.text, "Tonight the cheapest 4 hours to charge are 01:00-05:00 (starting 2026-11-20 01:00), averaging 0.3141 SEK/kWh, " +
-    "against 0.5123 on average between 20:00 and 07:00. These are confirmed spot prices.");
+  assert.equal(en.text, "Tonight the cheapest 4 hours to charge are **01:00-05:00** (starting 2026-11-20 01:00), averaging **0.3141 SEK/kWh**, " +
+    "against 0.5123 on average between 20:00 and 07:00.\n\n*These are confirmed spot prices.*");
   const sv = await resolveTemplate(INTENTS.charge_tonight, ctx("När ska jag ladda bilen ikväll?"));
-  assert.match(sv.text, /^Ikväll är de billigaste 4 timmarna att ladda 01:00-05:00 .* Det är bekräftade spotpriser\.$/);
+  assert.match(sv.text, /^Ikväll är de billigaste 4 timmarna att ladda \*\*01:00-05:00\*\* .*\n\n\*Det är bekräftade spotpriser\.\*$/);
 });
 
 test("price_now uses the live price of the current hour", async () => {
   const r = await resolveTemplate(INTENTS.price_now, ctx("What does electricity cost right now?"));
-  assert.equal(r.text, "Right now (20:00-21:00) electricity costs 0.8765 SEK/kWh, the confirmed SE3 spot price excl. VAT and fees.");
+  assert.equal(r.text, "Right now (20:00-21:00) electricity costs **0.8765 SEK/kWh**, the confirmed SE3 spot price excl. VAT and fees.");
   assert.equal((await resolveTemplate(INTENTS.price_now, ctx("Vad kostar elen nu?", { loadLive: async () => null }))).reason, "no_live_price");
 });
 
 test("cheapest_tomorrow says when prices are forecast", async () => {
   const r = await resolveTemplate(INTENTS.cheapest_tomorrow, ctx("When is electricity cheapest tomorrow?"));
-  assert.equal(r.text, "Tomorrow (2026-11-20) electricity is cheapest at 03:00-04:00, 0.2101 SEK/kWh (day average 0.61). " +
-    "The cheapest 3-hour block is 02:00-05:00, averaging 0.25 SEK/kWh. Hours after the last confirmed price are forecast by chronos2, " +
-    "model estimates and not market prices.");
+  assert.equal(r.text, "Tomorrow (2026-11-20) electricity is cheapest at **03:00-04:00**, **0.2101 SEK/kWh** (day average 0.61). " +
+    "The cheapest 3-hour block is **02:00-05:00**, averaging 0.25 SEK/kWh.\n\n*Hours after the last confirmed price are forecast by chronos2, " +
+    "model estimates and not market prices.*");
 });
 
 test("most_expensive follows the time reference of the question", async () => {
   const ahead = await resolveTemplate(INTENTS.most_expensive, ctx("When is electricity most expensive?"));
-  assert.match(ahead.text, /^The most expensive hour ahead is 2026-11-20 08:00 at 1.9 SEK\/kWh, and the priciest 3 hours are 2026-11-20 07:00-10:00/);
+  assert.match(ahead.text, /^The most expensive hour ahead is \*\*2026-11-20 08:00\*\* at \*\*1.9 SEK\/kWh\*\*, and the priciest 3 hours are \*\*2026-11-20 07:00-10:00/);
   const today = await resolveTemplate(INTENTS.most_expensive, ctx("When is electricity most expensive today?"));
-  assert.match(today.text, /^The most expensive hour today \(2026-11-19\) is 20:00-21:00 at 1.2 SEK\/kWh, and the priciest 3 hours are 19:00-22:00/);
+  assert.match(today.text, /^The most expensive hour today \(2026-11-19\) is \*\*20:00-21:00\*\* at \*\*1.2 SEK\/kWh\*\*, and the priciest 3 hours are \*\*19:00-22:00/);
   const sv = await resolveTemplate(INTENTS.most_expensive, ctx("När är elen dyrast imorgon?"));
-  assert.match(sv.text, /^Den dyraste timmen imorgon \(2026-11-20\) är 08:00-09:00, 1.9 kr\/kWh/);
+  assert.match(sv.text, /^Den dyraste timmen imorgon \(2026-11-20\) är \*\*08:00-09:00\*\*, \*\*1.9 kr\/kWh\*\*/);
 });
 
 test("a stored answer from an earlier hour is never served", async () => {

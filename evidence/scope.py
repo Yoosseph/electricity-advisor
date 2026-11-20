@@ -1,5 +1,6 @@
 """Scope gate: decides in code, before any retrieval, whether a question is about SE3. It fails closed:
-a place that isn't confirmed to be in SE3 is never answered with SE3 prices.
+a place that isn't confirmed to be in SE3 is never answered with SE3 prices. A place split between SE3 and another zone
+is answered for SE3, with a note to check the bidding zone on the electricity bill.
 
     python evidence/scope.py "What will the price be in Malmö tomorrow?"
 """
@@ -39,7 +40,8 @@ def find_unknown(question, known):
 
 
 def check_scope(question):
-    """{"status": "ok" | "abstain" | "clarify", "reply": text for the user or None, "places": what was found}."""
+    """{"status": "ok" | "abstain" | "clarify", "reply": text for the user or None, "places": what was found}, and
+    "note": text to add after the answer, for a place split between SE3 and another zone."""
     known = find_known(question)
     unknown = find_unknown(question, known)
     places = {**known, **{w: "unknown" for w in unknown}}
@@ -47,15 +49,19 @@ def check_scope(question):
     split = [n for n, z in known.items() if "/" in z]
     if outside:
         return {"status": "abstain", "reply": ABSTAIN, "places": places}
-    if split:
-        name = split[0]
-        a, b = known[name].split("/")
-        reply = (f"{name} is split between the bidding zones {a} and {b}. Your electricity bill shows which one you are in; "
-                 "I can only answer for SE3.")
-        return {"status": "clarify", "reply": reply, "places": places}
+    zone = ZONES["zone"]
+    if split and zone not in known[split[0]].split("/"):
+        a, b = known[split[0]].split("/")
+        reply = f"{split[0]} is split between the bidding zones {a} and {b}, neither of them {zone}. I can only answer for {zone}."
+        return {"status": "abstain", "reply": reply, "places": places}
     if unknown:
         return {"status": "clarify", "reply": CLARIFY, "places": places}
-    return {"status": "ok", "reply": None, "places": places}  # an SE3 place, or no place at all (SE3 is assumed)
+    if not split:
+        return {"status": "ok", "reply": None, "places": places}  # an SE3 place, or no place at all (SE3 is assumed)
+    other = next(z for z in known[split[0]].split("/") if z != zone)
+    note = (f"> **{split[0]} is split between the bidding zones {zone} and {other}.** These are {zone} prices: if you are not in "
+            f"{zone}, check the bidding zone on your electricity bill, since {other} prices can differ.")
+    return {"status": "ok", "reply": None, "places": places, "note": note}
 
 
 if __name__ == "__main__":

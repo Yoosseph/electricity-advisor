@@ -22,8 +22,8 @@
       "polarity": "cheap",
       "times": ["tomorrow"],
       "templates": {
-        "en": "Tomorrow ({tomorrow_date}) electricity is cheapest at {cheapest_hour}, {cheapest_hour_price} SEK/kWh (day average {tomorrow_mean}). The cheapest 3-hour block is {cheapest_3h}, averaging {cheapest_3h_mean} SEK/kWh.{tomorrow_coverage} {source_note}",
-        "sv": "Imorgon ({tomorrow_date}) är elen billigast {cheapest_hour}, {cheapest_hour_price} kr/kWh (dygnsmedel {tomorrow_mean}). Det billigaste blocket på 3 timmar är {cheapest_3h}, i snitt {cheapest_3h_mean} kr/kWh.{tomorrow_coverage} {source_note}"
+        "en": "Tomorrow ({tomorrow_date}) electricity is cheapest at **{cheapest_hour}**, **{cheapest_hour_price} SEK/kWh** (day average {tomorrow_mean}). The cheapest 3-hour block is **{cheapest_3h}**, averaging {cheapest_3h_mean} SEK/kWh.{tomorrow_coverage}\n\n*{source_note}*",
+        "sv": "Imorgon ({tomorrow_date}) är elen billigast **{cheapest_hour}**, **{cheapest_hour_price} kr/kWh** (dygnsmedel {tomorrow_mean}). Det billigaste blocket på 3 timmar är **{cheapest_3h}**, i snitt {cheapest_3h_mean} kr/kWh.{tomorrow_coverage}\n\n*{source_note}*"
       }
     },
     {
@@ -45,8 +45,8 @@
       "polarity": "neutral",
       "times": ["now"],
       "templates": {
-        "en": "Right now ({now_window}) electricity costs {price_now} SEK/kWh, the confirmed SE3 spot price excl. VAT and fees.",
-        "sv": "Just nu ({now_window}) kostar elen {price_now} kr/kWh, det bekräftade spotpriset i SE3 exkl. moms och avgifter."
+        "en": "Right now ({now_window}) electricity costs **{price_now} SEK/kWh**, the confirmed SE3 spot price excl. VAT and fees.",
+        "sv": "Just nu ({now_window}) kostar elen **{price_now} kr/kWh**, det bekräftade spotpriset i SE3 exkl. moms och avgifter."
       }
     },
     {
@@ -69,8 +69,8 @@
       "times": [""],
       "allow_numbers": ["24"],
       "templates": {
-        "en": "Over the next {next24_hours} hours ({next24_from} to {next24_to}) the price averages {next24_mean} SEK/kWh, lowest {next24_min} at {next24_min_time} and highest {next24_max} at {next24_max_time}.{next24_coverage} {source_note}",
-        "sv": "De kommande {next24_hours} timmarna ({next24_from} till {next24_to}) är priset i snitt {next24_mean} kr/kWh, lägst {next24_min} kl. {next24_min_time} och högst {next24_max} kl. {next24_max_time}.{next24_coverage} {source_note}"
+        "en": "Over the next {next24_hours} hours ({next24_from} to {next24_to}) the price averages **{next24_mean} SEK/kWh**, lowest {next24_min} at {next24_min_time} and highest {next24_max} at {next24_max_time}.{next24_coverage}\n\n*{source_note}*",
+        "sv": "De kommande {next24_hours} timmarna ({next24_from} till {next24_to}) är priset i snitt **{next24_mean} kr/kWh**, lägst {next24_min} kl. {next24_min_time} och högst {next24_max} kl. {next24_max_time}.{next24_coverage}\n\n*{source_note}*"
       }
     },
     {
@@ -92,8 +92,8 @@
       "polarity": "cheap",
       "times": ["", "tonight"],
       "templates": {
-        "en": "Tonight the cheapest {charge_hours} hours to charge are {cheapest_window} (starting {cheapest_window_start}), averaging {cheapest_window_mean} SEK/kWh, against {tonight_mean} on average between {tonight_from} and {tonight_to}. {source_note}",
-        "sv": "Ikväll är de billigaste {charge_hours} timmarna att ladda {cheapest_window} (från {cheapest_window_start}), i snitt {cheapest_window_mean} kr/kWh, jämfört med {tonight_mean} i snitt mellan {tonight_from} och {tonight_to}. {source_note}"
+        "en": "Tonight the cheapest {charge_hours} hours to charge are **{cheapest_window}** (starting {cheapest_window_start}), averaging **{cheapest_window_mean} SEK/kWh**, against {tonight_mean} on average between {tonight_from} and {tonight_to}.\n\n*{source_note}*",
+        "sv": "Ikväll är de billigaste {charge_hours} timmarna att ladda **{cheapest_window}** (från {cheapest_window_start}), i snitt **{cheapest_window_mean} kr/kWh**, jämfört med {tonight_mean} i snitt mellan {tonight_from} och {tonight_to}.\n\n*{source_note}*"
       }
     },
     {
@@ -115,8 +115,8 @@
       "polarity": "expensive",
       "times": ["", "today", "tomorrow", "today+tomorrow"],
       "templates": {
-        "en": "The most expensive hour {expensive_scope} is {expensive_hour} at {expensive_price} SEK/kWh, and the priciest 3 hours are {expensive_3h} (average {expensive_3h_mean} SEK/kWh). {expensive_source_note}",
-        "sv": "Den dyraste timmen {expensive_scope} är {expensive_hour}, {expensive_price} kr/kWh, och de dyraste 3 timmarna är {expensive_3h} (i snitt {expensive_3h_mean} kr/kWh). {expensive_source_note}"
+        "en": "The most expensive hour {expensive_scope} is **{expensive_hour}** at **{expensive_price} SEK/kWh**, and the priciest 3 hours are **{expensive_3h}** (average {expensive_3h_mean} SEK/kWh).\n\n*{expensive_source_note}*",
+        "sv": "Den dyraste timmen {expensive_scope} är **{expensive_hour}**, **{expensive_price} kr/kWh**, och de dyraste 3 timmarna är **{expensive_3h}** (i snitt {expensive_3h_mean} kr/kWh).\n\n*{expensive_source_note}*"
       }
     },
     {
