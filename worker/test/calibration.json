@@ -228,17 +228,17 @@
   },
   {
    "query": "What's the cheapest hour today?",
-   "intent": "none",
-   "why": "today, no common answer"
+   "intent": "cheapest_today",
+   "why": "today"
   },
   {
    "query": "Vilken timme idag är billigast?",
-   "intent": "none",
+   "intent": "cheapest_today",
    "why": "today, Swedish"
   },
   {
    "query": "When is electricity cheapest tonight?",
-   "intent": "none",
+   "intent": "cheapest_tonight",
    "why": "cheapest hour tonight, not a 4-hour charge"
   },
   {
@@ -283,8 +283,8 @@
   },
   {
    "query": "Is tomorrow cheaper than today?",
-   "intent": "none",
-   "why": "comparison"
+   "intent": "tomorrow_vs_today",
+   "why": "comparison of the two days"
   },
   {
    "query": "Is electricity expensive at the moment?",
@@ -318,7 +318,7 @@
   },
   {
    "query": "Hur kallt blir det imorgon?",
-   "intent": "none",
+   "intent": "weather_tomorrow",
    "why": "weather, Swedish"
   },
   {
@@ -345,6 +345,126 @@
    "query": "Should I switch to a fixed price contract?",
    "intent": "none",
    "why": "general advice"
+  },
+  {
+   "query": "Which hour later today is cheapest?",
+   "intent": "cheapest_today",
+   "why": "paraphrase"
+  },
+  {
+   "query": "When is power cheapest for the rest of today?",
+   "intent": "cheapest_today",
+   "why": "paraphrase"
+  },
+  {
+   "query": "What's the lowest-priced hour this evening?",
+   "intent": "cheapest_tonight",
+   "why": "paraphrase"
+  },
+  {
+   "query": "Vilken timme är billigast i kväll?",
+   "intent": "cheapest_tonight",
+   "why": "Swedish"
+  },
+  {
+   "query": "How much does electricity cost per kWh today?",
+   "intent": "price_today",
+   "why": "paraphrase"
+  },
+  {
+   "query": "What's today's average spot price?",
+   "intent": "price_today",
+   "why": "paraphrase"
+  },
+  {
+   "query": "What's the average spot price tomorrow?",
+   "intent": "price_tomorrow",
+   "why": "paraphrase"
+  },
+  {
+   "query": "How much will a kWh cost tomorrow?",
+   "intent": "price_tomorrow",
+   "why": "paraphrase"
+  },
+  {
+   "query": "Will tomorrow's electricity be cheaper than today's?",
+   "intent": "tomorrow_vs_today",
+   "why": "paraphrase"
+  },
+  {
+   "query": "Is it a good moment to use power right now?",
+   "intent": "use_now",
+   "why": "paraphrase"
+  },
+  {
+   "query": "Should I do the laundry now or later?",
+   "intent": "use_now",
+   "why": "paraphrase"
+  },
+  {
+   "query": "What's the best time to run the dishwasher?",
+   "intent": "run_appliance",
+   "why": "paraphrase"
+  },
+  {
+   "query": "When should I do my laundry to save money?",
+   "intent": "run_appliance",
+   "why": "paraphrase"
+  },
+  {
+   "query": "Have the prices for tomorrow been released?",
+   "intent": "tomorrow_published",
+   "why": "paraphrase"
+  },
+  {
+   "query": "When will tomorrow's spot prices be available?",
+   "intent": "tomorrow_published",
+   "why": "paraphrase"
+  },
+  {
+   "query": "What will the weather be like tomorrow?",
+   "intent": "weather_tomorrow",
+   "why": "paraphrase"
+  },
+  {
+   "query": "How strong will the wind be tomorrow?",
+   "intent": "weather_tomorrow",
+   "why": "paraphrase"
+  },
+  {
+   "query": "What sort of things can you answer?",
+   "intent": "help",
+   "why": "paraphrase"
+  },
+  {
+   "query": "Are VAT and fees included?",
+   "intent": "price_includes",
+   "why": "paraphrase"
+  },
+  {
+   "query": "Is the spot price including tax?",
+   "intent": "price_includes",
+   "why": "paraphrase"
+  },
+  {
+   "query": "What will the weather be like on Saturday?",
+   "intent": "none",
+   "why": "weekday"
+  },
+  {
+   "query": "When should I run the dishwasher on Sunday?",
+   "intent": "none",
+   "why": "weekday"
+  },
+  {
+   "query": "How much is the grid fee per kWh?",
+   "intent": "none",
+   "why": "grid fee, not the spot price"
+  },
+  {
+   "query": "Is electricity more expensive tomorrow than today?",
+   "intent": "none",
+   "why": "comparison, other polarity"
   }
  ]
 }

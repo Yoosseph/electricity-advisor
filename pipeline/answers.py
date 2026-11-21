@@ -32,6 +32,7 @@ TZ = sources.TZ
 QUESTIONS = json.loads((Path(__file__).parent / "common_questions.json").read_text(encoding="utf-8"))["questions"]
 
 CHARGE_HOURS = 4    # length of a car charge (questions charge_tonight and charge_tonight_or_tomorrow)
+APPLIANCE_HOURS = 2 # length of a dishwasher or washing machine programme (question run_appliance)
 NIGHT = (18, 7)     # "tonight" is from 18:00 (or now, if later) until 07:00 the next morning, Swedish time; between
                     # 00:00 and 07:00 it is the rest of the night under way (now until 07:00 today)
 SAME = 0.01         # SEK/kWh: a smaller difference between tonight and tomorrow counts as "about the same"
@@ -369,9 +370,161 @@ def news(df, model, now):
     return text, data
 
 
+def day_text(d, label):
+    """'Today (2026-11-21) electricity averages ...' for the hours in d."""
+    s = stats(d)
+    return (f"{label} electricity averages **{s['mean']} SEK/kWh**, lowest {s['min']['price']} at {s['min']['time'][11:]} "
+            f"and highest {s['max']['price']} at {s['max']['time'][11:]}."), s
+
+
+def cheapest_in(d, model, label):
+    """The cheapest hour and 3-hour block in d, as text and data."""
+    ranked = d.sort_values("price", kind="stable")
+    w = cheapest_window(d, 3)
+    data = {"from": local(d.index[0]), "to": local(d.index[-1] + pd.Timedelta(hours=1)), **source(d, model), **stats(d),
+            "cheapest_hours": hours_list(ranked.head(3)), "cheapest_3h": w}
+    t = ranked.index[0]
+    text = (f"{label} electricity is cheapest at **{hhmm(t)}-{hhmm(t + pd.Timedelta(hours=1))}**, "
+            f"**{r4(ranked['price'].iloc[0])} SEK/kWh** (average {data['mean']}).")
+    if w:
+        text += f" The cheapest 3-hour block is {span(w)}, averaging {w['mean']} SEK/kWh."
+    return text + md_note(d, model), data
+
+
+def cheapest_today(df, model, now):
+    d = between(df, now, day_start(swedish_date(now, 1)))
+    if d.empty:
+        return "There are no prices for the rest of today.", {"hours": 0}
+    return cheapest_in(d, model, f"For the rest of today ({hhmm(d.index[0])} to midnight)")
+
+
+def cheapest_tonight(df, model, now):
+    start, end = night(now)
+    d = between(df, start, end)
+    if d.empty:
+        return f"There are no prices for tonight ({local(start)} to {local(end)}) yet.", {"hours": 0}
+    return cheapest_in(d, model, f"Tonight ({hhmm(start)} to {hhmm(end)})")
+
+
+def price_today(df, model, now):
+    day = swedish_date(now)
+    d = between(df, day_start(day), day_start(swedish_date(now, 1)))
+    if d.empty:
+        return f"There are no prices for today ({day}).", {"date": str(day), "hours": 0}
+    text, s = day_text(d, f"Today ({day})")
+    return text + md_note(d, model), {"date": str(day), **source(d, model), **s}
+
+
+def price_tomorrow(df, model, now):
+    day = swedish_date(now, 1)
+    d = between(df, day_start(day), day_start(swedish_date(now, 2)))
+    if d.empty:
+        return (f"There are no prices for tomorrow ({day}) yet: they are published around 13:00 and no released forecast "
+                "covers tomorrow.", {"date": str(day), "hours": 0})
+    text, s = day_text(d, f"Tomorrow ({day})")
+    if len(d) < 23:
+        text += f" Only {len(d)} hours of tomorrow are covered."
+    return text + md_note(d, model), {"date": str(day), **source(d, model), **s}
+
+
+def tomorrow_vs_today(df, model, now):
+    today, tomorrow = swedish_date(now), swedish_date(now, 1)
+    a = between(df, day_start(today), day_start(tomorrow))
+    b = between(df, day_start(tomorrow), day_start(swedish_date(now, 2)))
+    if a.empty or b.empty:
+        return f"Tomorrow's ({tomorrow}) prices are not known yet, so they can't be compared with today's.", {"hours": len(b)}
+    ma, mb = r4(a["price"].mean()), r4(b["price"].mean())
+    diff = r4(mb - ma)  # tomorrow minus today, SEK/kWh
+    data = {"today": {"date": str(today), **source(a, model), **stats(a)},
+            "tomorrow": {"date": str(tomorrow), **source(b, model), **stats(b)}, "difference": diff}
+    if abs(diff) < SAME:
+        text = f"**About the same**: tomorrow ({tomorrow}) averages {mb} SEK/kWh and today {ma}."
+    else:
+        word, more = ("cheaper", "less") if diff < 0 else ("more expensive", "more")
+        pct = f" ({round(abs(diff) / abs(ma) * 100)} %)" if ma else ""
+        text = (f"**Tomorrow is {word}**: tomorrow ({tomorrow}) averages {mb} SEK/kWh, {r4(abs(diff))} SEK/kWh{pct} "
+                f"{more} than today's average of {ma}.")
+    return text + md_note(pd.concat([a, b]), model), data
+
+
+def use_now(df, model, now):
+    rest = between(df, now, day_start(swedish_date(now, 1)))
+    if now not in df.index:
+        return f"There is no price for the current hour ({local(now)}) yet.", {"hour": local(now)}
+    p, s = r4(df.at[now, "price"]), stats(rest)
+    lo = rest["price"].idxmin()
+    rank = int((rest["price"] < p).sum()) + 1
+    data = {"hour": local(now), "price": p, "rest_of_today": s, "rank": rank}
+    if lo == now:
+        text = "**Yes**: this is the cheapest hour left today"
+    elif p <= s["mean"]:
+        text = f"**Fairly good**: the cheapest hour left today is {hhmm(lo)} at {r4(rest.at[lo, 'price'])}"
+    else:
+        text = f"**Better to wait if you can**: the cheapest hour left today is {hhmm(lo)} at {r4(rest.at[lo, 'price'])}"
+    text += f". Right now ({hhmm(now)}-{hhmm(now + pd.Timedelta(hours=1))}) electricity costs {p} SEK/kWh"
+    if len(rest) > 1:
+        text += f", number {rank} of the {len(rest)} hours left today from the cheapest, against an average of {s['mean']}"
+    text += "."
+    return text + md_note(rest, model), data
+
+
+def run_appliance(df, model, now):
+    d = between(df, now, now + pd.Timedelta(hours=24))
+    w = cheapest_window(d, APPLIANCE_HOURS)
+    if not w:
+        return "There are not enough prices for the next 24 hours to find the cheapest time.", {"hours": len(d)}
+    start_now = r4(d["price"].iloc[:APPLIANCE_HOURS].mean())
+    data = {"appliance_hours": APPLIANCE_HOURS, "cheapest_window": w, "start_now_mean": start_now, **source(d, model)}
+    text = (f"The cheapest {APPLIANCE_HOURS} hours in the next 24 hours, e.g. for a dishwasher or washing machine, are "
+            f"**{w['start']} to {w['end'][11:]}**, averaging **{w['mean']} SEK/kWh**, against {start_now} if you start now.")
+    return text + md_note(d, model), data
+
+
+def tomorrow_published(df, model, now):
+    day = swedish_date(now, 1)
+    d = between(df, day_start(day), day_start(swedish_date(now, 2)))
+    confirmed = d[d["kind"] == "confirmed"]
+    data = {"date": str(day), "confirmed_hours": len(confirmed), "forecast_hours": len(d) - len(confirmed)}
+    if len(confirmed):
+        return (f"**Yes**: tomorrow's ({day}) confirmed spot prices are published, {len(confirmed)} hours averaging "
+                f"{r4(confirmed['price'].mean())} SEK/kWh."), data
+    text = f"**Not yet**: tomorrow's ({day}) spot prices are usually published around 13:00 Swedish time."
+    if len(d):
+        text += " Until then a model forecast covers tomorrow."
+    return text, data
+
+
+def weather_tomorrow(df, model, now):
+    day = str(swedish_date(now, 1))
+    w = next((x for x in site_json("/api/weather", date=day).get("daily", []) if x["date"] == day), None)
+    if not w:
+        return f"There is no weather forecast for tomorrow ({day}) yet.", {"date": day}
+    text = (f"Tomorrow ({day}) SMHI forecasts {w['temperature_min']} to {w['temperature_max']} °C, wind {w['wind_speed_mean']} m/s "
+            f"on average (up to {w['wind_speed_max']} m/s) and {w['cloud_cover_mean']} % cloud cover.\n\n"
+            "*For the stations the price models use: temperature Visingsö, wind Växjö, clouds Falsterbo.*")
+    return text, {"date": day, **w}
+
+
+def help_text(df, model, now):
+    return ("I answer questions about electricity prices in the SE3 bidding zone of Sweden: the price right now, today and "
+            "tomorrow, the cheapest and most expensive hours, the best time to charge the car or run the dishwasher, the price "
+            "forecast, past prices, the weather forecast the price models use and energy news. Prices are SE3 spot prices "
+            "in SEK/kWh, excl. VAT and fees."), {}
+
+
+def price_includes(df, model, now):
+    return ("The prices are SE3 spot prices from the Nord Pool day-ahead market (via elprisetjustnu.se), in SEK/kWh "
+            "excl. VAT. Your bill also has VAT (25 %), energy tax, grid fees and your supplier's markup, which depend on "
+            "your contract and grid company."), {}
+
+
 ANSWERS = {"cheapest_tomorrow": cheapest_tomorrow, "price_now": price_now, "forecast_24h": forecast_24h,
            "charge_tonight": charge_tonight, "most_expensive": most_expensive,
-           "charge_tonight_or_tomorrow": charge_tonight_or_tomorrow, "forecast_outlook": forecast_outlook, "news": news}
+           "charge_tonight_or_tomorrow": charge_tonight_or_tomorrow, "forecast_outlook": forecast_outlook, "news": news,
+           "cheapest_today": cheapest_today, "cheapest_tonight": cheapest_tonight, "price_today": price_today,
+           "price_tomorrow": price_tomorrow, "tomorrow_vs_today": tomorrow_vs_today, "use_now": use_now,
+           "run_appliance": run_appliance, "tomorrow_published": tomorrow_published, "weather_tomorrow": weather_tomorrow,
+           "help": help_text, "price_includes": price_includes}
 
 
 def answer_all(now=None):
