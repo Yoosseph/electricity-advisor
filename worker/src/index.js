@@ -1471,7 +1471,7 @@ ${BASE_CSS}
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
-const thread = $("thread"), log = $("log"), welcome = $("welcome"), text = $("text"), send = $("send"), form = $("form");
+const thread = $("thread"), log = $("log"), text = $("text"), send = $("send"), form = $("form");
 const BOLT = document.querySelector(".logo").innerHTML;
 let messages = [], busy = false;
 
@@ -1521,7 +1521,6 @@ function el(tag, cls, html) {
 async function ask(content) {
   if (busy || !content) return;
   busy = true;
-  welcome.hidden = true;
   text.value = "";
   grow();
   messages.push({ role: "user", content });
@@ -1625,7 +1624,6 @@ $("new").onclick = () => {
   messages = [];
   save();
   thread.querySelectorAll(".user, .bot").forEach((e) => e.remove());
-  welcome.hidden = false;
   text.focus();
 };
 $("rules").onclick = async () => {
@@ -1752,7 +1750,6 @@ function restore() {
     if (m.meta) bot.querySelector(".body").append(el("div", "meta", m.meta));
     thread.append(bot);
   }
-  welcome.hidden = messages.length > 0;
   scroll();
 }
 restore();
