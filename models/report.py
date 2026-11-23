@@ -63,26 +63,31 @@ def window_metrics(actual, pred, windows=(1, 2, 3, 4)):
 
 
 
-def interval_metrics(actual, low, high):
-    """How well a forecast interval [low, high] (e.g. the 10% and 90% quantiles) holds the actual prices.
+def interval_metrics(actual, low, high, name="interval"):
+    """How well a forecast interval [low, high] holds the actual prices.
 
-    interval_coverage  share of hours where the actual price is inside the interval (0.8 is right for an 80% interval)
-    interval_width     average width of the interval (SEK/kWh, narrower is better at the same coverage)
+    <name>_coverage  share of hours where the actual price is inside the interval (0.8 is right for an 80% interval)
+    <name>_width     average width of the interval (SEK/kWh, narrower is better at the same coverage)
     """
     inside = (actual >= low) & (actual <= high)
-    return {"interval_coverage": inside.mean(), "interval_width": (high - low).mean()}
+    return {f"{name}_coverage": inside.mean(), f"{name}_width": (high - low).mean()}
 
 BASELINE = "Naive baseline"
 
 
-def upload_forecast(model, forecast):
+def upload_forecast(model, forecast, interval=None):
     """Release a forecast (SEK/kWh series indexed by UTC hour) to the site, where /mcp serves it.
+
+    interval: optional DataFrame with columns low and high on the same hours (the calibrated 80% interval).
 
     Gate: any model other than the baseline is only released if its latest validation MAE on
     /models is at least as good as the baseline's.
     """
     env = os.environ
     rows = [{"time_utc": t.strftime("%Y-%m-%dT%H:%M:%SZ"), "SEK_per_kWh": round(float(v), 5)} for t, v in forecast.items()]
+    if interval is not None:
+        for row, (low, high) in zip(rows, interval[["low", "high"]].itertuples(index=False)):
+            row.update(low=round(float(low), 5), high=round(float(high), 5))
     print(f"{model} forecast: {len(rows)} hours" + (f", {rows[0]['time_utc']} to {rows[-1]['time_utc']}" if rows else ""))
     if not rows or not (env.get("SITE_URL") and env.get("INGEST_TOKEN")):
         return

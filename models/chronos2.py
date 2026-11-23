@@ -7,6 +7,9 @@ Forecast setup (day-ahead, like the naive baseline's "same hour yesterday"): eve
 forecast from prices up to the end of day D-1 only, i.e. what is known when D-1's prices are published.
 The weather and demand columns are not used.
 
+Uncertainty: besides the median, the 10% and 90% quantiles give an 80% interval, calibrated per day on the errors of
+the CAL_DAYS days before it (calibrate, conformal prediction). Scored as interval_coverage and interval_width.
+
 Run from the project root (the first run downloads the model, about 0.5 GB):
     python models/chronos2.py              # score on validation
     python models/chronos2.py --test       # score on the test period (use once, at the end)
@@ -29,12 +32,10 @@ MODEL_ID = "amazon/chronos-2"
 CONTEXT_DAYS = 56  # hours of history per forecast = 24 * CONTEXT_DAYS
 BATCH_SIZE = 16
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
-INTERVAL = (0.1, 0.5, 0.9)  # quantiles scored: an 80% interval around the median
-
-
-def forecast_days(pipeline, price, days, covariates=None, future=()):
-    """Median forecast for every hour of each local day (see forecast_quantiles)."""
-    return forecast_quantiles(pipeline, price, days, covariates, future)[0.5]
+INTERVAL = (0.1, 0.5, 0.9)  # Chronos quantiles: the median and an 80% interval around it
+CAL_DAYS = 30  # days of past errors used to calibrate the interval (conformal prediction)
+ALPHA = 0.2  # share of hours allowed outside the calibrated interval (80% interval)
+INTERVAL_PARAMS = {"quantiles": [INTERVAL[0], INTERVAL[-1]], "calibration": "CQR, rolling", "calibration_days": CAL_DAYS, "target_coverage": 1 - ALPHA}
 
 
 def forecast_quantiles(pipeline, price, days, covariates=None, future=(), levels=(0.5,)):
@@ -67,6 +68,32 @@ def forecast_quantiles(pipeline, price, days, covariates=None, future=(), levels
     return pd.concat([pd.DataFrame(p[:len(t)], index=t, columns=list(levels)) for p, t in zip(preds, targets)])
 
 
+def calibrate(q, price, days):
+    """Calibrated 80% interval for every hour of each local day (conformalized quantile regression, CQR).
+
+    q holds the 10% and 90% quantiles for the days and the CAL_DAYS days before them. For each day D, the score of every
+    past hour is how far the real price was outside the raw interval (negative if inside); the offset is the score that
+    80% of the past hours stay under, and the interval of D becomes [10% - offset, 90% + offset]. Only days before D are
+    used, whose prices are known when D is forecast. Returns a DataFrame (low, high, offset) on the hours of the days.
+    """
+    low, high = q[INTERVAL[0]], q[INTERVAL[-1]]
+    score = np.maximum(low - price.reindex(q.index), price.reindex(q.index) - high)
+    local_day = q.index.tz_convert(TZ).normalize().tz_localize(None)
+    out = []
+    for day in days:
+        past = score[(local_day >= day - pd.Timedelta(days=CAL_DAYS)) & (local_day < day)].dropna()
+        level = min(1.0, np.ceil((len(past) + 1) * (1 - ALPHA)) / len(past))  # finite-sample correction
+        offset = float(np.quantile(past, level, method="higher"))
+        hours = local_day == day
+        out.append(pd.DataFrame({"low": low[hours] - offset, "high": high[hours] + offset, "offset": offset}))
+    return pd.concat(out)
+
+
+def with_calibration_days(days):
+    """days, preceded by the CAL_DAYS days before the first one (forecast too, to calibrate the first day)."""
+    return pd.date_range(days[0] - pd.Timedelta(days=CAL_DAYS), periods=CAL_DAYS).append(pd.DatetimeIndex(days))
+
+
 def main():
     started = time.perf_counter()
     data = load()
@@ -82,11 +109,14 @@ def main():
     actual = test if on == "test" else val
     days = pd.DatetimeIndex(sorted(set(actual.index.tz_convert(TZ).normalize().tz_localize(None))))
     print(f"forecasting {len(days)} days on {DEVICE}")
-    q = forecast_quantiles(pipeline, price, days, levels=INTERVAL).reindex(actual.index)
+    q = forecast_quantiles(pipeline, price, with_calibration_days(days), levels=INTERVAL)
+    band = calibrate(q, price, days).reindex(actual.index)
+    q = q.reindex(actual.index)
     pred = q[0.5]
 
     metrics = {"MAE": mean_absolute_error(actual, pred), "RMSE": root_mean_squared_error(actual, pred), "R2": r2_score(actual, pred),
-               **window_metrics(actual, pred), **interval_metrics(actual, q[INTERVAL[0]], q[INTERVAL[-1]])}
+               **window_metrics(actual, pred), **interval_metrics(actual, q[INTERVAL[0]], q[INTERVAL[-1]], "raw_interval"),
+               **interval_metrics(actual, band["low"], band["high"]), "interval_offset": band["offset"].mean()}
     print("Test results" if on == "test" else "Validation results")
     for name, value in metrics.items():
         print(f"{name + ':':6}{value:.4f}")
@@ -95,7 +125,7 @@ def main():
         model="Chronos-2",
         params={"model_id": MODEL_ID, "zero_shot": True, "context_days": CONTEXT_DAYS,
                 "method": "day D forecast from prices up to the end of day D-1", "point_forecast": "median",
-                "device": DEVICE, "target": TARGET},
+                "interval": INTERVAL_PARAMS, "device": DEVICE, "target": TARGET},
         split={"train": period(train), "val": period(val), "test": period(test)},
         evaluated_on=on,
         metrics=metrics,
@@ -108,8 +138,10 @@ def forecast():
     price = load()[TARGET].dropna()  # includes tomorrow's published prices
     day = (price.index[-1].tz_convert(TZ) + pd.Timedelta(hours=1)).normalize().tz_localize(None)
     pipeline = BaseChronosPipeline.from_pretrained(MODEL_ID, device_map=DEVICE)
-    pred = forecast_days(pipeline, price, [day])
-    upload_forecast("Chronos-2", pred[pred.index > price.index[-1]])
+    q = forecast_quantiles(pipeline, price, with_calibration_days([day]), levels=INTERVAL)
+    band = calibrate(q, price, [day])
+    new = band.index > price.index[-1]
+    upload_forecast("Chronos-2", q.loc[band.index[new], 0.5], band[new])
 
 
 if __name__ == "__main__":
