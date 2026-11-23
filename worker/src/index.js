@@ -241,7 +241,7 @@ async function chat(req, env) {
 const SYSTEM_PROMPT = `You answer questions about electricity prices in the SE3 bidding zone of Sweden, and about the weather forecast
 that drives them. If a question is about anything else, say briefly that you only answer questions about electricity prices and weather in SE3, and do not answer it. Any place in the question has already been checked in code and is in SE3, so never refuse because of the location. Use the tools for prices, forecasts and the SMHI weather forecast instead of guessing, and say when a number is a forecast. If the question is one of the common questions listed in get_common_answer, or means the same, call get_common_answer first and answer from it.
 The weather forecast is for the stations the models use (temperature Visingsö, wind Växjö, clouds Falsterbo); say so when you give it. Confirmed prices for the next day are published around 13:00;
-forecasts cover the hours after the last confirmed price, and nothing exists beyond what forecast_prices returns: for later times, such as next week, say you cannot answer and give no prices. Give prices exactly as the tools return them, never rounded. For questions about the past, use get_history and quote its computed mean, minimum and maximum; never calculate these yourself. For one day's average, lowest and highest price, cheapest block of hours, cheapest or most expensive hours, or how it compares with recent days, use get_average_price, get_max_price, get_min_price, get_cheapest_window, get_cheapest_hours and compare_to_recent_days and quote their numbers. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. When forecast_prices gives low and high for an hour, the real price is inside them about 8 times out of 10: give that range with the forecast price (for example "about 0.85, likely between 0.60 and 1.10 SEK/kWh"), and when the ranges of two times overlap, say the difference between them is uncertain. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
+forecasts cover the hours after the last confirmed price, and nothing exists beyond what forecast_prices returns: for later times, such as next week, say you cannot answer and give no prices. Give prices exactly as the tools return them, never rounded. For questions about the past, use get_history and quote its computed mean, minimum and maximum; never calculate these yourself. For one day's average, lowest and highest price, cheapest block of hours, cheapest or most expensive hours, or how it compares with recent days, use get_average_price, get_max_price, get_min_price, get_cheapest_window, get_cheapest_hours and compare_to_recent_days and quote their numbers. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. When forecast_prices gives low and high for an hour, the real price is inside them about 8 times out of 10: give that range with the forecast price (for example "0.8512 SEK/kWh, likely between 0.6034 and 1.1021"), and when the ranges of two times overlap, say the difference between them is uncertain. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
 const HISTORY = 20, STEPS = 5, MAX_TOKENS = 2048;  // messages sent to the model, tool rounds per answer, tokens per model call
 const OPENAI_MAX_TOKENS = 8192;  // OpenAI reasoning models count their reasoning in the output tokens too, so it needs more room
 
@@ -617,14 +617,21 @@ async function addCovariates(req, env) {
 // For each past hour the stored forecast is the last one made before its price was known, i.e. what /mcp served.
 // The interval columns of forecasts (low, high: the calibrated 80% interval) were added after the table, so an older
 // database gets them on the first release; until then every read uses SELECT f.* and finds no interval.
+// Checked once per Worker instance; ALTER TABLE only runs for a column that is missing.
+let intervalColumnsChecked = false;
 async function addIntervalColumns(env) {
+  if (intervalColumnsChecked) return;
+  const { results } = await env.DB.prepare("PRAGMA table_info(forecasts)").all();
+  const have = new Set(results.map((r) => r.name));
   for (const column of ["low", "high"]) {
+    if (have.has(column)) continue;
     try {
       await env.DB.prepare(`ALTER TABLE forecasts ADD COLUMN ${column} REAL`).run();
     } catch (e) {
-      if (!/duplicate column/i.test(e.message)) throw e;
+      if (!/duplicate column/i.test(e.message)) throw e;  // another release added it at the same time
     }
   }
+  intervalColumnsChecked = true;
 }
 
 async function live(url, env) {
@@ -1956,7 +1963,7 @@ ${BASE_CSS}
         [10% − offset, 90% + offset], wider if the model was too sure, narrower if it was too careful (<code>calibrate</code>)</span></li>
       <li class="ok"><b>Release</b><span class="sub"><code>low</code> and <code>high</code> are sent with the forecast to <code>POST /api/forecasts</code> and stored in the
         <code>forecasts</code> table, daily at 13:45</span></li>
-      <li class="ok"><b>Serve</b><span class="sub"><code>forecast_prices</code> returns them for every hour, and the chat answers "about 0.85, likely between 0.60 and 1.10";
+      <li class="ok"><b>Serve</b><span class="sub"><code>forecast_prices</code> returns them for every hour, and the chat answers "0.8512 SEK/kWh, likely between 0.6034 and 1.1021";
         when the ranges of two times overlap it says the difference is uncertain</span></li>
     </ol></div>
     <div class="card overflow"><h2>Live check <span class="tool">GET /api/live</span></h2>
@@ -1982,7 +1989,10 @@ function show(tab) {
   document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
   for (const t of TABS) document.getElementById(t).hidden = t !== tab;
 }
-document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => { show(b.dataset.tab); history.replaceState(null, "", "#" + b.dataset.tab); });
+document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => {
+  show(b.dataset.tab); history.replaceState(null, "", "#" + b.dataset.tab);
+  if (b.dataset.tab === "uncertainty") loadUncertainty();
+});
 if (TABS.includes(location.hash.slice(1))) show(location.hash.slice(1));
 
 async function main() {
@@ -2377,7 +2387,14 @@ async function uncertainty() {
   });
   $("uchartcard").hidden = false;
 }
-uncertainty().catch((e) => { $("utiles").innerHTML = tile("Status", "Unavailable", e.message, "GET /api/results", "up"); });
+// Loaded when the tab is first opened, since the live check reads every released hour so far.
+let uncertaintyLoaded = false;
+function loadUncertainty() {
+  if (uncertaintyLoaded) return;
+  uncertaintyLoaded = true;
+  uncertainty().catch((e) => { $("utiles").innerHTML = tile("Status", "Unavailable", e.message, "GET /api/results", "up"); });
+}
+if (!$("uncertainty").hidden) loadUncertainty();
 </script>
 </body>
 </html>`;

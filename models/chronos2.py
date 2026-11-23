@@ -79,18 +79,26 @@ def calibrate(q, price, days):
     q holds the 10% and 90% quantiles for the days and the CAL_DAYS days before them. For each day D, the score of every
     past hour is how far the real price was outside the raw interval (negative if inside); the offset is the score that
     80% of the past hours stay under, and the interval of D becomes [10% - offset, 90% + offset]. Only days before D are
-    used, whose prices are known when D is forecast. Returns a DataFrame (low, high, offset) on the hours of the days.
+    used, whose prices are known when D is forecast. A negative offset (the model was too careful) narrows the interval,
+    so it is kept around the median: low is never above it and high never below it. If none of the CAL_DAYS days has a
+    known price, the interval is left as Chronos gives it (offset 0). Returns a DataFrame (low, high, offset) on the hours
+    of the days.
     """
-    low, high = q[INTERVAL[0]], q[INTERVAL[-1]]
+    low, high, median = q[INTERVAL[0]], q[INTERVAL[-1]], q[0.5]
     score = np.maximum(low - price.reindex(q.index), price.reindex(q.index) - high)
     local_day = q.index.tz_convert(TZ).normalize().tz_localize(None)
     out = []
     for day in days:
         past = score[(local_day >= day - pd.Timedelta(days=CAL_DAYS)) & (local_day < day)].dropna()
-        level = min(1.0, np.ceil((len(past) + 1) * (1 - ALPHA)) / len(past))  # finite-sample correction
-        offset = float(np.quantile(past, level, method="higher"))
+        if past.empty:
+            print(f"no known prices in the {CAL_DAYS} days before {day:%Y-%m-%d}: interval not calibrated")
+            offset = 0.0
+        else:
+            level = min(1.0, np.ceil((len(past) + 1) * (1 - ALPHA)) / len(past))  # finite-sample correction
+            offset = float(np.quantile(past, level, method="higher"))
         hours = local_day == day
-        out.append(pd.DataFrame({"low": low[hours] - offset, "high": high[hours] + offset, "offset": offset}))
+        out.append(pd.DataFrame({"low": np.minimum(low[hours] - offset, median[hours]),
+                                 "high": np.maximum(high[hours] + offset, median[hours]), "offset": offset}))
     return pd.concat(out)
 
 

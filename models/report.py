@@ -62,7 +62,6 @@ def window_metrics(actual, pred, windows=(1, 2, 3, 4)):
     return metrics
 
 
-
 def interval_metrics(actual, low, high, name="interval"):
     """How well a forecast interval [low, high] holds the actual prices.
 
@@ -71,6 +70,7 @@ def interval_metrics(actual, low, high, name="interval"):
     """
     inside = (actual >= low) & (actual <= high)
     return {f"{name}_coverage": inside.mean(), f"{name}_width": (high - low).mean()}
+
 
 BASELINE = "Naive baseline"
 
