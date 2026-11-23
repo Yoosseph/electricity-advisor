@@ -1,5 +1,5 @@
 // Chat, dashboard + API for the hourly data of each covered bidding zone in D1 (pipeline/bidding_zones.json, zones.js).
-// Every data route below takes ?zone=SE3|SE4 (default SE3, whose tables are the original ones); the settings pages too.
+// Every data route below takes ?zone=SE1|SE2|SE3|SE4 (default SE3, whose tables are the original ones); the settings pages too.
 //   GET  /                                     chat for customers
 //   GET  /settings                             dashboard
 //   GET  /settings/data?days=N|all             CSV view of the data
@@ -285,7 +285,7 @@ const EXAMPLES = {
 // What the chat model can answer and everything that constrains it, shown by the Docs button in the chat.
 function rules(env) {
   const all = Object.values(ZONES.municipalities);
-  const examples = ["What is the price in Malmö tomorrow?", "What is the price in Luleå tomorrow?", "Cheapest hour in Gävle tomorrow?", "Price in Hjortkvarn tomorrow?",
+  const examples = ["What is the price in Malmö tomorrow?", "What is the price in Luleå tomorrow?", "What is the price in Norway tomorrow?", "Cheapest hour in Gävle tomorrow?", "Price in Hjortkvarn tomorrow?",
     "Price in Stockholm tomorrow?"];
   return {
     zone: COVERED, default_zone: DEFAULT_ZONE, model: env.NVIDIA_MODEL, municipalities: all.length, in_zone: all.filter((z) => ZONE_IDS.includes(z)).length,
@@ -1546,7 +1546,8 @@ $("close").onclick = () => $("rulesBox").close();
 // Demo questions (evidence/questions.json): green should be answered, red refused, amber should get a follow-up question instead of prices.
 const DEMO = [
   ["What will the electricity price be in Malmö tomorrow?", "yes", "Should be answered for SE4: Malmö is in SE4"],
-  ["What will the electricity price be in Luleå tomorrow?", "no", "Should be refused: Luleå is in SE1, not covered yet"],
+  ["What will the electricity price be in Luleå tomorrow?", "yes", "Should be answered for SE1: Luleå is in SE1"],
+  ["What will the electricity price be in Norway tomorrow?", "no", "Should be refused: other countries are not covered"],
   ["What will the electricity price be next week?", "no", "Should be refused: the forecast does not reach that far"],
   ["What was the cheapest SE3 electricity price yesterday?", "yes", "Should be answered: from past prices"],
   ["I will charge my car tomorrow for 4 hours, what is the cheapest window to charge?", "yes", "Should be answered: from tomorrow's prices or the forecast"],

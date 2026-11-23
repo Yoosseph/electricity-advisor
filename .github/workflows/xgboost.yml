@@ -19,7 +19,7 @@ on:
       zone:
         description: "Bidding zone: all, or one zone (pipeline/bidding_zones.json)"
         type: choice
-        options: [all, SE3, SE4]
+        options: [all, SE1, SE2, SE3, SE4]
         default: all
 
 jobs:

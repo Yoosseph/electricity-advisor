@@ -1,5 +1,5 @@
 """Scope gate: decides in code, before any retrieval, whether a question is about a covered bidding zone
-(pipeline/bidding_zones.json: SE3 and SE4) and which one. It fails closed: a place that isn't confirmed to be in a
+(pipeline/bidding_zones.json: SE1, SE2, SE3 and SE4) and which one. It fails closed: a place that isn't confirmed to be in a
 covered zone is never answered with prices. Same rules as checkScope in worker/src/index.js.
 
     python evidence/scope.py "What will the price be in Malmö tomorrow?"

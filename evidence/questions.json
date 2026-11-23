@@ -11,11 +11,11 @@
     },
     {
       "id": "q02",
-      "question": "What will the electricity price be in Luleå tomorrow?",
+      "question": "What will the electricity price be in Norway tomorrow?",
       "label": "unsupported",
       "expected_sources": [],
       "expected_answer": "ABSTAIN",
-      "notes": "Luleå is in SE1, we only cover SE3 and SE4 (Malmö was this question before SE4 was added)"
+      "notes": "Norway is another country, we only cover Sweden's SE1, SE2, SE3 and SE4 (Malmö, then Luleå, was this question before SE4, then SE1 and SE2, were added)"
     },
     {
       "id": "q03",
