@@ -242,7 +242,7 @@ async function chat(req, env) {
 const SYSTEM_PROMPT = `You answer questions about electricity prices in the SE3 bidding zone of Sweden, and about the weather forecast
 that drives them. If a question is about anything else, say briefly that you only answer questions about electricity prices and weather in SE3, and do not answer it. Any place in the question has already been checked in code and is in SE3, so never refuse because of the location. Use the tools for prices, forecasts and the SMHI weather forecast instead of guessing, and say when a number is a forecast. If the question is one of the common questions listed in get_common_answer, or means the same, call get_common_answer first and answer from it.
 The weather forecast is for the stations the models use (temperature Visingsö, wind Växjö, clouds Falsterbo); say so when you give it. Confirmed prices for the next day are published around 13:00;
-forecasts cover the hours after the last confirmed price, and nothing exists beyond what forecast_prices returns: for later times, such as next week, say you cannot answer and give no prices. Give prices exactly as the tools return them, never rounded. For questions about the past, use get_history and quote its computed mean, minimum and maximum; never calculate these yourself. For one day's average, lowest and highest price, cheapest block of hours, cheapest or most expensive hours, or how it compares with recent days, use get_average_price, get_max_price, get_min_price, get_cheapest_window, get_cheapest_hours and compare_to_recent_days and quote their numbers. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
+forecasts cover the hours after the last confirmed price, and nothing exists beyond what forecast_prices returns: for later times, such as next week, say you cannot answer and give no prices. Give prices exactly as the tools return them, never rounded. For questions about the past, use get_history and quote its computed mean, minimum and maximum; never calculate these yourself. For one day's average, lowest and highest price, cheapest block of hours, cheapest or most expensive hours, or how it compares with recent days, use get_average_price, get_max_price, get_min_price, get_cheapest_window, get_cheapest_hours and compare_to_recent_days and quote their numbers. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. When forecast_prices gives low and high for an hour, the real price is inside them about 8 times out of 10: give that range with the forecast price (for example "0.8512 SEK/kWh, likely between 0.6034 and 1.1021"), and when the ranges of two times overlap, say the difference between them is uncertain. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
 const HISTORY = 20, STEPS = 5, MAX_TOKENS = 2048;  // messages sent to the model, tool rounds per answer, tokens per model call
 const OPENAI_MAX_TOKENS = 8192;  // OpenAI reasoning models count their reasoning in the output tokens too, so it needs more room
 
@@ -438,13 +438,18 @@ async function addResult(req, env) {
 async function addForecast(req, env) {
   if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
   const { model, version, forecast } = await req.json();
+  const number = (v) => typeof v === "number";
   if (typeof model !== "string" || !Array.isArray(forecast) ||
-      forecast.some((r) => !/^\d{4}-\d\d-\d\dT\d\d:00:00Z$/.test(r.time_utc) || typeof r.SEK_per_kWh !== "number"))
-    return json({ error: "expected model and a forecast list of {time_utc, SEK_per_kWh}" }, 400);
+      forecast.some((r) => !/^\d{4}-\d\d-\d\dT\d\d:00:00Z$/.test(r.time_utc) || !number(r.SEK_per_kWh) ||
+        ((r.low != null || r.high != null) && !(number(r.low) && number(r.high)))))
+    return json({ error: "expected model and a forecast list of {time_utc, SEK_per_kWh}, optionally with low and high" }, 400);
+  await addIntervalColumns(env);
   await env.DB.prepare(
-    `INSERT INTO forecasts (model, time_utc, "SEK_per_kWh", version, created_at) ` +
-      `SELECT ?1, json_extract(value, '$.time_utc'), json_extract(value, '$.SEK_per_kWh'), ?2, ?3 FROM json_each(?4) WHERE true ` +
-      `ON CONFLICT(model, time_utc) DO UPDATE SET "SEK_per_kWh" = excluded."SEK_per_kWh", version = excluded.version, created_at = excluded.created_at`
+    `INSERT INTO forecasts (model, time_utc, "SEK_per_kWh", low, high, version, created_at) ` +
+      `SELECT ?1, json_extract(value, '$.time_utc'), json_extract(value, '$.SEK_per_kWh'), json_extract(value, '$.low'), ` +
+      `json_extract(value, '$.high'), ?2, ?3 FROM json_each(?4) WHERE true ` +
+      `ON CONFLICT(model, time_utc) DO UPDATE SET "SEK_per_kWh" = excluded."SEK_per_kWh", low = excluded.low, high = excluded.high, ` +
+      `version = excluded.version, created_at = excluded.created_at`
   ).bind(model, version || "", new Date().toISOString(), JSON.stringify(forecast)).run();
   // The forecast is saved; a failed summary must not fail the release (rebuild later with POST /api/summaries).
   let summarized = [];
@@ -612,14 +617,34 @@ async function addCovariates(req, env) {
 
 // Live comparison: every released forecast hour of the last `days` days and ahead, with the real price once published.
 // For each past hour the stored forecast is the last one made before its price was known, i.e. what /mcp served.
+// The interval columns of forecasts (low, high: the calibrated 80% interval) were added after the table, so an older
+// database gets them on the first release; until then every read uses SELECT f.* and finds no interval.
+// Checked once per Worker instance; ALTER TABLE only runs for a column that is missing.
+let intervalColumnsChecked = false;
+async function addIntervalColumns(env) {
+  if (intervalColumnsChecked) return;
+  const { results } = await env.DB.prepare("PRAGMA table_info(forecasts)").all();
+  const have = new Set(results.map((r) => r.name));
+  for (const column of ["low", "high"]) {
+    if (have.has(column)) continue;
+    try {
+      await env.DB.prepare(`ALTER TABLE forecasts ADD COLUMN ${column} REAL`).run();
+    } catch (e) {
+      if (!/duplicate column/i.test(e.message)) throw e;  // another release added it at the same time
+    }
+  }
+  intervalColumnsChecked = true;
+}
+
 async function live(url, env) {
   const days = Math.min(Math.max(parseInt(url.searchParams.get("days")) || 1, 1), 36500);  // 36500 = all
   const from = new Date(Date.now() - days * 864e5).toISOString().slice(0, 13) + ":00:00Z";
   const { results } = await env.DB.prepare(
-    `SELECT f.time_utc, f.model, f."SEK_per_kWh" AS forecast, h."SEK_per_kWh" AS actual
+    `SELECT f.*, h."SEK_per_kWh" AS actual
      FROM forecasts f LEFT JOIN hourly h ON h.time_utc = f.time_utc WHERE f.time_utc >= ?1 ORDER BY f.time_utc`
   ).bind(from).all();
-  return json(results);
+  return json(results.map((r) => ({ time_utc: r.time_utc, model: r.model, forecast: r.SEK_per_kWh, actual: r.actual,
+    ...(r.low == null ? {} : { low: r.low, high: r.high }) })));
 }
 
 // MCP API keys. Only a SHA-256 hash is stored; the key itself is shown once when created.
@@ -1094,7 +1119,7 @@ all_data = pd.concat(load(f"{y}-01-01", f"{y + 1}-01-01") for y in range(2022, 2
       <tr><th>Tool</th><th>Returns</th></tr>
       <tr><td><code>get_common_answer(question_id)</code></td><td>The ready answer to one of the common questions in <code>pipeline/common_questions.json</code> (cheapest hours tomorrow, the price now, the next 24 hours, when to charge the car, ...), computed every hour; also at <code>GET /api/answers</code>.</td></tr>
       <tr><td><code>get_prices(date)</code></td><td>Confirmed hourly prices for a Swedish date (default today).</td></tr>
-      <tr><td><code>forecast_prices(hours, model)</code></td><td>Forecast for the hours after the last confirmed price (default 24 h, released model with the best validation MAE). All models refresh daily, after tomorrow's prices are published.</td></tr>
+      <tr><td><code>forecast_prices(hours, model)</code></td><td>Forecast for the hours after the last confirmed price (default 24 h, released model with the best validation MAE). All models refresh daily, after tomorrow's prices are published. The Chronos models also give <code>low</code> and <code>high</code>, a calibrated 80% interval (see Uncertainty Estimation on the MCP Layer page).</td></tr>
       <tr><td><code>get_weather_forecast(date, hours)</code></td><td>Latest SMHI weather forecast (temperature, wind speed, cloud cover) per time and per day, for a Swedish date or the next <code>hours</code> (default 48). Refreshed every hour; also at <code>GET /api/weather</code>.</td></tr>
       <tr><td><code>get_history(from, to, measures, group)</code></td><td>Past values from 2022-11-01 on (price, temperature, wind speed, cloud cover, radiation, sunshine, load forecast) per hour, day or month, with the mean, minimum and maximum (and when they occurred) computed in code.</td></tr>
       <tr><td><code>get_average_price(date, model)</code></td><td>Average price of a Swedish day. Confirmed prices once released, otherwise the released forecast (as for the tools below).</td></tr>
@@ -1849,7 +1874,7 @@ ${BASE_CSS}
 <main>
   <p><a class="back" href="/settings">← Settings</a></p>
   <h1>MCP Layer</h1>
-  <div class="range tabs"><button data-tab="prices" class="on">Electricity prices</button><button data-tab="summary">Day summaries</button><button data-tab="weather">Weather</button><button data-tab="answers">Common answers</button><button data-tab="semantic">Semantic pre-filter</button></div>
+  <div class="range tabs"><button data-tab="prices" class="on">Electricity prices</button><button data-tab="summary">Day summaries</button><button data-tab="weather">Weather</button><button data-tab="answers">Common answers</button><button data-tab="semantic">Semantic pre-filter</button><button data-tab="uncertainty">Uncertainty Estimation</button></div>
   <section id="prices">
   <p>What <a href="/settings/docs#mcp">/mcp</a> and the chat serve right now: each released model's forecast for the hours after the last published price.
      The model with the lowest validation MAE is served by default. Prices in SEK/kWh, excl. VAT and fees, Swedish time.</p>
@@ -1922,20 +1947,55 @@ ${BASE_CSS}
     <table id="pqs"><tr><td>Loading…</td></tr></table></div>
   <div class="card"><details><summary id="panchorsum">Look-alike questions that always go to the LLM</summary><div id="panchors"></div></details></div>
   </section>
+
+  <section id="uncertainty" hidden>
+  <p>A forecast is never exact, so the Chronos models also say how sure they are: for every hour a range, <b>low</b> to <b>high</b>, that the real
+     price should land inside 8 times out of 10 (an 80% interval). Chronos gives this range itself (its 10% and 90% quantiles), but that range
+     is only right if the model knows how often it is wrong. On validation it was too narrow, so every day it is calibrated with conformal
+     prediction (CQR) on the model's own errors over the 30 days before. <a href="/settings/docs#mcp">/mcp</a> and the chat serve the calibrated range.</p>
+  <div class="tiles" id="utiles"><div class="card"><div class="tile-label">Loading…</div></div></div>
+  <div class="card" id="uchartcard" hidden><h2 id="uchartitle">Forecast with its 80% interval</h2><div class="chart"><canvas id="uchart"></canvas></div>
+    <p class="muted" style="margin: 8px 0 0">The shaded area is the calibrated range served by <code>forecast_prices</code>; the line in it is the forecast (the median).</p></div>
+  <div class="split">
+    <div class="card"><h2>How it works</h2><ol class="flow">
+      <li class="ok"><b>Chronos predicts three numbers per hour</b><span class="sub">the 10%, 50% and 90% quantiles; the 50% (median) is the forecast, as before
+        (<code>forecast_quantiles</code> in <code>models/chronos2.py</code>)</span></li>
+      <li class="ok"><b>Look back 30 days</b><span class="sub">the same model forecasts the 30 days before the day, whose real prices are known, and for every hour
+        scores how far the real price was outside its range (negative when inside)</span></li>
+      <li class="ok"><b>Calibrate (CQR)</b><span class="sub">the offset is the score that 80% of those hours stay under; the range becomes
+        [10% − offset, 90% + offset], wider if the model was too sure, narrower if it was too careful (<code>calibrate</code>)</span></li>
+      <li class="ok"><b>Release</b><span class="sub"><code>low</code> and <code>high</code> are sent with the forecast to <code>POST /api/forecasts</code> and stored in the
+        <code>forecasts</code> table, daily at 13:45</span></li>
+      <li class="ok"><b>Serve</b><span class="sub"><code>forecast_prices</code> returns them for every hour, and the chat answers "0.8512 SEK/kWh, likely between 0.6034 and 1.1021";
+        when the ranges of two times overlap it says the difference is uncertain</span></li>
+    </ol></div>
+    <div class="card overflow"><h2>Live check <span class="tool">GET /api/live</span></h2>
+      <p class="muted" style="margin: 0 0 8px">Every released hour with a range whose real price is now published: how often it was inside. Should be close to 80% once enough days have passed.</p>
+      <table id="ulive"><tr><td>Loading…</td></tr></table></div>
+  </div>
+  <div class="card overflow"><h2>Results on past data <span class="tool">GET /api/results</span></h2>
+    <p class="muted" style="margin: 0 0 8px">Each day of the period forecast from the days before it only, as on <a href="/settings/models">Model results</a>. Coverage: share of hours
+       whose real price was inside the range (target 80%). Width: average high − low. Before is Chronos' own range, after is the calibrated one.</p>
+    <table id="uruns"><tr><td>Loading…</td></tr></table></div>
+  <div class="card"><details><summary>What an LLM gets from forecast_prices (first hours)</summary><div id="uraw"></div></details></div>
+  </section>
 </main>
 <script>
 const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 const COLORS = [css("--accent"), "#d9532b", "#2a9d8f", "#e0a400", "#7a5cc7"];
 
-// Tabs: electricity prices, day summaries, weather, common answers or the semantic pre-filter; #summary, #weather, #answers
-// or #semantic in the address opens that tab.
-const TABS = ["prices", "summary", "weather", "answers", "semantic"];
+// Tabs: electricity prices, day summaries, weather, common answers, the semantic pre-filter or uncertainty estimation;
+// #summary, #weather, #answers, #semantic or #uncertainty in the address opens that tab.
+const TABS = ["prices", "summary", "weather", "answers", "semantic", "uncertainty"];
 function show(tab) {
   document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
   for (const t of TABS) document.getElementById(t).hidden = t !== tab;
 }
-document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => { show(b.dataset.tab); history.replaceState(null, "", "#" + b.dataset.tab); });
+document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => {
+  show(b.dataset.tab); history.replaceState(null, "", "#" + b.dataset.tab);
+  if (b.dataset.tab === "uncertainty") loadUncertainty();
+});
 if (TABS.includes(location.hash.slice(1))) show(location.hash.slice(1));
 
 async function main() {
@@ -2270,6 +2330,74 @@ $("pchips").innerHTML = P_EXAMPLES.map((q) => '<button type="button">' + esc(q) 
 $("pchips").querySelectorAll("button").forEach((b) => b.onclick = () => runPrefilter(b.textContent));
 $("pform").onsubmit = (e) => { e.preventDefault(); runPrefilter($("pq").value); };
 prefilterInfo().catch((e) => { $("ptiles").innerHTML = tile("Status", "Unavailable", e.message, "GET /api/prefilter", "up"); });
+
+// Uncertainty estimation: the calibrated 80% interval of the Chronos models, from the model runs, the served forecasts and the live check.
+const pct = (v) => (v == null ? "–" : Math.round(v * 1000) / 10 + " %");
+const near = (v) => v != null && Math.abs(v - 0.8) <= 0.03;  // within 3 points of the target
+async function uncertainty() {
+  const [runs, served, rows] = await Promise.all([fetch("/api/results").then((r) => r.json()), fetch("/api/forecasts").then((r) => r.json()),
+    fetch("/api/live?days=36500").then((r) => r.json())]);
+  const scored = runs.filter((r) => r.metrics && r.metrics.interval_coverage != null);
+
+  // Tiles: the newest validation run of each model.
+  const latest = {};
+  for (const r of scored) if (r.evaluated_on === "val" && !latest[r.model]) latest[r.model] = r;
+  const models = Object.values(latest);
+  $("utiles").innerHTML = models.length ? models.map((r) => { const m = r.metrics; return tile(r.model + " · coverage", pct(m.interval_coverage),
+      "target 80 % · before calibration " + pct(m.raw_interval_coverage), "validation", near(m.interval_coverage) ? "down" : "up") +
+    tile(r.model + " · width", sek(m.interval_width), "SEK/kWh · before " + sek(m.raw_interval_width) + " · offset " + sek(m.interval_offset), "validation"); }).join("")
+    : tile("Results", "–", "No run with an interval yet: run the model-chronos workflow (evaluate).", "GET /api/results");
+
+  $("uruns").innerHTML = scored.length ? "<tr><th>Model</th><th>Period</th><th>Coverage before</th><th>Coverage after</th><th>Width before</th><th>Width after</th>" +
+    "<th>Mean offset</th><th>MAE</th><th>Run</th></tr>" + scored.map((r) => { const m = r.metrics; return "<tr><td>" + esc(r.model) + "</td><td>" + esc(r.evaluated_on) +
+      "</td><td>" + pct(m.raw_interval_coverage) + '</td><td class="' + (near(m.interval_coverage) ? "down" : "up") + '">' + pct(m.interval_coverage) + "</td><td>" +
+      sek(m.raw_interval_width) + "</td><td>" + sek(m.interval_width) + "</td><td>" + sek(m.interval_offset) + "</td><td>" + sek(m.MAE) + "</td><td>" +
+      (r.run_url ? '<a href="' + esc(r.run_url) + '">' + esc(r.created_at.slice(0, 10)) + "</a>" : esc(r.created_at.slice(0, 10))) + "</td></tr>"; }).join("")
+    : "<tr><td>No run with an interval yet.</td></tr>";
+
+  // Live check: released hours with a range and a published real price.
+  const live = {};
+  for (const r of rows) if (r.low != null && r.actual != null) {
+    const l = live[r.model] ||= { hours: 0, inside: 0, width: 0 };
+    l.hours++; l.inside += r.actual >= r.low && r.actual <= r.high; l.width += r.high - r.low;
+  }
+  $("ulive").innerHTML = Object.keys(live).length ? "<tr><th>Model</th><th>Hours</th><th>Inside</th><th>Coverage</th><th>Width</th></tr>" +
+    Object.entries(live).map(([model, l]) => "<tr><td>" + esc(model) + "</td><td>" + l.hours + "</td><td>" + l.inside + "</td><td>" + pct(l.inside / l.hours) +
+      "</td><td>" + sek(l.width / l.hours) + "</td></tr>").join("")
+    : "<tr><td>No released hour with a range has a published price yet.</td></tr>";
+
+  // Chart and raw result: the first served forecast that has a range (the default model if it has one).
+  const f = (served.forecasts || []).find((x) => x.forecast.some((p) => p.low != null));
+  if (!f) return;
+  const first = f.forecast.slice(0, 3);
+  $("uraw").innerHTML = "<pre>" + esc(JSON.stringify({ model: f.model, unit: f.unit, interval: f.interval, forecast: first.concat(f.forecast.length > 3 ? ["…"] : []) }, null, 2)) + "</pre>";
+  $("uchartitle").textContent = f.model + ": forecast with its 80% interval";
+  const labels = f.forecast.map((p) => p.time), color = css("--accent");
+  new Chart($("uchart"), {
+    type: "line",
+    data: { labels, datasets: [
+      { label: "80% interval", data: f.forecast.map((p) => p.high), borderColor: "transparent", backgroundColor: color + "33", fill: "+1" },
+      { label: "Low", data: f.forecast.map((p) => p.low), borderColor: "transparent", fill: false },
+      { label: "Forecast", data: f.forecast.map((p) => p.price), borderColor: color, backgroundColor: color, borderWidth: 2.5 },
+    ] },
+    options: {
+      animation: false, maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
+      elements: { point: { radius: 0 }, line: { borderWidth: 0 } },
+      plugins: { legend: { labels: { color: css("--muted"), filter: (item) => item.text !== "Low" } } },
+      scales: { x: { ticks: { color: css("--muted"), maxTicksLimit: 10 }, grid: { color: css("--line") } },
+                y: { ticks: { color: css("--muted") }, grid: { color: css("--line") } } },
+    },
+  });
+  $("uchartcard").hidden = false;
+}
+// Loaded when the tab is first opened, since the live check reads every released hour so far.
+let uncertaintyLoaded = false;
+function loadUncertainty() {
+  if (uncertaintyLoaded) return;
+  uncertaintyLoaded = true;
+  uncertainty().catch((e) => { $("utiles").innerHTML = tile("Status", "Unavailable", e.message, "GET /api/results", "up"); });
+}
+if (!$("uncertainty").hidden) loadUncertainty();
 </script>
 </body>
 </html>`;

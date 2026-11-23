@@ -20,11 +20,14 @@ CREATE TABLE IF NOT EXISTS model_runs (
   run        TEXT NOT NULL
 );
 
--- Newest released forecast per model and hour (sent by models/report.py, served by /mcp).
+-- Newest released forecast per model and hour (sent by models/report.py, served by /mcp). low and high: the calibrated
+-- 80% interval (Chronos models only, NULL otherwise); the worker adds them to an older table on the next release.
 CREATE TABLE IF NOT EXISTS forecasts (
   model         TEXT NOT NULL,
   time_utc      TEXT NOT NULL,
   "SEK_per_kWh" REAL NOT NULL,
+  low           REAL,
+  high          REAL,
   version       TEXT NOT NULL,
   created_at    TEXT NOT NULL,
   PRIMARY KEY (model, time_utc)

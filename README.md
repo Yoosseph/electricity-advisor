@@ -79,6 +79,21 @@ The instant answer is the question's template in `common_questions.json` for the
 
 The example vectors are built by `python -m pipeline.embed_intents` (Cloudflare REST API, needs `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` with the Workers AI permission). The `deploy` workflow runs it before every deploy, so a change to `common_questions.json` is embedded and deployed; it skips the API calls when the committed file is up to date. The file holds a hash of the examples, and the Worker ignores vectors that don't match its `common_questions.json`. Tests: `cd worker && node --test test/*.test.mjs` (Workers AI and D1 mocked). Calibration with real embeddings: `cd worker && node scripts/calibrate.mjs` on the 69 labelled questions in `worker/test/calibration.json`; it prints the scores per question and recommends the threshold and margin with no wrong instant answers that answers the most questions at once.
 
+### Uncertainty estimation
+
+The Chronos models (`Chronos-2` and `Chronos-2 V3`) give every forecast hour a range, `low` to `high`, that the real price should land inside 8 times out of 10 (an 80% interval). Chronos-2 is trained with a quantile loss, so its 10% and 90% quantiles already are such a range (quantile regression); `forecast_quantiles` in `models/chronos2.py` asks for them next to the median, which stays the point forecast, so MAE and the released prices are unchanged. Quantile regression gives no guarantee that the range is right, and on validation it was too narrow (Chronos-2 V3: the real price was inside only 71% of the hours). So `calibrate` corrects it with conformalized quantile regression (CQR): for each day D, the model also forecasts the `CAL_DAYS` (30) days before D, whose prices are known when D is forecast; every hour's score is how far the real price was outside the raw range (negative when inside); the offset is the score that 80% of those hours stay under (with the finite-sample correction), and D's range becomes [10% − offset, 90% + offset]. The window rolls with the day, so the correction follows changes in how volatile prices are.
+
+On validation (2025-10-03 to 2026-02-15, [run](https://github.com/Yoosseph/electricity-advisor/actions/runs/45211369653)), calibration brings both models to the target at the cost of a slightly wider range:
+
+| Model | Coverage before | Coverage after | Width before (SEK/kWh) | Width after (SEK/kWh) | Mean offset |
+|---|---|---|---|---|---|
+| Chronos-2 | 76.2% | 79.5% | 0.575 | 0.625 | 0.025 |
+| Chronos-2 V3 | 71.0% | 79.6% | 0.452 | 0.512 | 0.030 |
+
+Chronos-2 V3 keeps the narrower range of the two after calibration as well as the lower MAE.
+
+Each evaluation run reports `raw_interval_coverage` and `raw_interval_width` (Chronos' own range), `interval_coverage` and `interval_width` (calibrated) and `interval_offset` (mean offset). Each daily release (`--forecast`) sends `low` and `high` with the forecast to `POST /api/forecasts`; they are stored in the `low` and `high` columns of `forecasts` (added to an existing table on the first such release, NULL for the other models). `forecast_prices` returns them for every hour, with a line saying what they mean, and the chat's system prompt tells the model to give the range with a forecast price ("0.8512 SEK/kWh, likely between 0.6034 and 1.1021", with prices exactly as returned) and to say a difference is uncertain when the ranges of two times overlap. `GET /api/live` includes them for the live check. The **Uncertainty Estimation** tab of the MCP Layer page (`/settings/forecasts#uncertainty`) shows the coverage and width before and after calibration for every run, the served forecast with its range, how often the released ranges held the real price so far, and the raw `forecast_prices` result.
+
 ## Setup
 
 ```bash
