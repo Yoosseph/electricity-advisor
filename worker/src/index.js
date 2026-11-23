@@ -195,7 +195,8 @@ async function hourly(url, env) {
 
 // Chat on /chat: the LLM picked in the chat (Nemotron or an OpenAI model) answers with the same tools as /mcp. The answer is streamed as lines of JSON while it is made:
 // {"think"} reasoning, {"tool", "args"} a tool call, {"text"} part of the answer, {"error"}.
-// A question that means the same as a common question gets its answer at once, without the model (prefilter.js).
+// With Fast answers on, a question that means the same as a common question gets its answer at once, without the model
+// (prefilter.js); with Fast answers off, the model always answers, with reasoning on.
 // The forecasts /mcp serves right now, from the same tool: the default model first, then the other released ones.
 async function forecasts(env) {
   try {
@@ -272,7 +273,8 @@ function rules(env) {
     prompt: SYSTEM_PROMPT.replace("{now}", "<current time>").replace(/\s*\n/g, " "),
     tools: TOOLS.map(({ name, description }) => ({ name, description, examples: EXAMPLES[name] || [] })),
     limits: { "Messages sent to the model": HISTORY, "Tool rounds per answer": STEPS, "Tokens per model call": MAX_TOKENS,
-      "Reasoning": "On, unless the user picks Fast answers (OpenAI: low reasoning effort)", "OpenAI output tokens per call": OPENAI_MAX_TOKENS,
+      "Reasoning": "On, unless the user picks Fast answers (OpenAI: low reasoning effort)",
+      "Semantic similarity": "Only with Fast answers: a common question then gets its precomputed answer without the model", "OpenAI output tokens per call": OPENAI_MAX_TOKENS,
       "Common-question pre-filter": describePrefilter(env, COMMON, INTENT_VECTORS) },
   };
 }
@@ -281,9 +283,9 @@ async function respond(env, messages, send, reasoning, llm) {
   if (!env[llm === "nemotron" ? "NVIDIA_API_KEY" : "OPENAI_API_KEY"]) return send({ text: (llm === "nemotron" ? "Nemotron" : "OpenAI") + " is not connected yet." });
   const scope = checkScope(String(messages.at(-1)?.content || ""));
   if (scope.reply) return send({ text: scope.reply });
-  // Semantic pre-filter: a common question gets its precomputed answer without the model. The page is told either
-  // way ({"prefilter"}), so it can show the similarity and threshold under every answer, and why the model answered.
-  if (messages.at(-1)?.role === "user") {
+  // Semantic pre-filter, only with Fast answers (reasoning off): a common question gets its precomputed answer without
+  // the model. The page is told either way ({"prefilter"}), so it can show the similarity and threshold under the answer.
+  if (!reasoning && messages.at(-1)?.role === "user") {
     const { text, ...decision } = await answerFromCommonQuestions(env, String(messages.at(-1).content || ""), COMMON, INTENT_VECTORS);
     send({ prefilter: decision });
     if (text) return send({ text });
@@ -1465,7 +1467,7 @@ ${BASE_CSS}
       <span id="llmName"></span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 15 6-6 6 6"/></svg></button>
       <div id="llmMenu" class="menu" role="listbox" hidden>{LLM_OPTIONS}</div></div>
     <label class="switch"><input type="checkbox" id="fast"><span></span>Fast answers</label>
-    <span id="hint">Reasoning on: slower, more careful with calculations</span></div>
+    <span id="hint">Semantic similarity off · Reasoning on: slower, more careful with calculations</span></div>
 </div></footer>
 <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
@@ -1669,7 +1671,8 @@ $("demoBtn").onclick = () => demo($("demoPanel").hidden);
 document.addEventListener("click", (e) => { if (!e.target.closest(".demo")) demo(false); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") demo(false); });
 $("fast").onchange = () => {
-  $("hint").textContent = $("fast").checked ? "Reasoning off: quicker, less careful with calculations" : "Reasoning on: slower, more careful with calculations";
+  $("hint").textContent = $("fast").checked ? "Semantic similarity on · Reasoning off: quicker, less careful with calculations"
+    : "Semantic similarity off · Reasoning on: slower, more careful with calculations";
 };
 // Prices in an answer are colored by where they lie between its lowest and highest price (green cheaper, amber, red
 // pricier) and times are set apart, so a list of prices is easy to scan. Only the page changes, not the answer's text.
