@@ -38,6 +38,11 @@ ALPHA = 0.2  # share of hours allowed outside the calibrated interval (80% inter
 INTERVAL_PARAMS = {"quantiles": [INTERVAL[0], INTERVAL[-1]], "calibration": "CQR, rolling", "calibration_days": CAL_DAYS, "target_coverage": 1 - ALPHA}
 
 
+def forecast_days(pipeline, price, days, covariates=None, future=()):
+    """Median forecast for every hour of each local day (see forecast_quantiles)."""
+    return forecast_quantiles(pipeline, price, days, covariates, future)[0.5]
+
+
 def forecast_quantiles(pipeline, price, days, covariates=None, future=(), levels=(0.5,)):
     """Forecast of the given quantiles (one column each) for every hour of each local day, from the prices before that day only.
 
