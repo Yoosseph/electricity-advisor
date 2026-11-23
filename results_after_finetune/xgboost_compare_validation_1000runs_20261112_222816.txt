@@ -1,0 +1,9 @@
+XGBoost forecaster: tuned vs hand-picked settings, 1000 seeds each, scored on validation (2025-10-03T22:00+02:00 to 2026-02-15T16:00+01:00, 3236 hours)
+Finished 2026-11-12 22:28 after 520 s
+
+                               MAE                  RMSE                    R2                 trees
+hand-picked      0.2727 +/- 0.0015      0.3918 +/- 0.0017      0.4870 +/- 0.0045    159.3320 +/- 27.7942
+tuned            0.2675 +/- 0.0019      0.3808 +/- 0.0023      0.5153 +/- 0.0059     96.2960 +/- 20.0378
+
+Tuned mean RMSE -2.8% vs hand-picked; tuned has the lower RMSE on 1000 of 1000 seeds
+Best single run: hand-picked 0.3867, tuned 0.3733
