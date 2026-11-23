@@ -79,6 +79,17 @@ The instant answer is the question's template in `common_questions.json` for the
 
 The example vectors are built by `python -m pipeline.embed_intents` (Cloudflare REST API, needs `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` with the Workers AI permission). The `deploy` workflow runs it before every deploy, so a change to `common_questions.json` is embedded and deployed; it skips the API calls when the committed file is up to date. The file holds a hash of the examples, and the Worker ignores vectors that don't match its `common_questions.json`. Tests: `cd worker && node --test test/*.test.mjs` (Workers AI and D1 mocked). Calibration with real embeddings: `cd worker && node scripts/calibrate.mjs` on the 69 labelled questions in `worker/test/calibration.json`; it prints the scores per question and recommends the threshold and margin with no wrong instant answers that answers the most questions at once.
 
+## Release pipeline (CI/CD)
+
+One commit becomes one checked, verified release, or no release at all.
+
+- **CI** (`.github/workflows/ci.yml`, every pull request, about a minute, no secrets): Worker unit tests (`cd worker && npm test`: pre-filter, `/health` and `/version`, setup checks), the static config check (`node scripts/check-config.mjs`: every binding and var the code reads is declared, crons match `SCHEDULE`, bundled JSON is valid), a Worker bundle build (`wrangler deploy --dry-run`), and on the Python side `compileall` plus the scope gate tests (`python -m unittest discover -s tests`).
+- **CD** (`.github/workflows/deploy.yml`, push to `main` or Run workflow): reruns all CI checks, then a preflight that the Worker has the secrets listed in `worker/deploy-requirements.json` (names only), records the Worker version serving now, deploys with the commit as `GIT_SHA`, and verifies the live site (`worker/scripts/verify.mjs`: `/health` is ok, `/version` reports this commit, a smoke question through the pre-filter, the chat page). If verification fails, it runs `wrangler rollback` to the recorded version and the run fails. Any failed check before that stops the run with exit 1 and production is untouched.
+- **Blocked release demo**: Actions > deploy > Run workflow with *block_release* ticked. The release gate test fails on purpose, the `checks` job exits 1 and the `deploy` job never starts.
+- **Which version is live**: `GET /version` gives the commit, the Cloudflare Worker version id, the bundled config hashes, the newest price hour, the released model versions and the common answers' hour. `GET /health` is 200 when the Worker and D1 answer, 503 otherwise. Every deploy's summary page shows the same.
+- **Way back**: automatic on a failed verification; by hand with `cd worker && npx wrangler rollback [version-id]`, or in the Cloudflare dashboard (Workers & Pages > electricity-advisor > Deployments). `npx wrangler deployments list` lists the versions. A rollback restores code and config, not D1 data.
+- **Load**: Actions > load-test > Run workflow (`worker/scripts/load.mjs`) reports p50/p95/p99 latency, throughput and error rate per path and fails above the p95 or error limits. It never calls the LLM. Real traffic numbers are in the Cloudflare dashboard (Workers & Pages > electricity-advisor > Metrics and Observability).
+
 ## Setup
 
 ```bash

@@ -31,10 +31,13 @@
 //   GET  /api/prefilter?q=                      the chat's semantic pre-filter: settings, and every step it takes for question q (MCP Layer page)
 //   GET  /api/answers?id=                       the stored answers to the common questions (same as the get_common_answer MCP tool, MCP Layer page)
 //   POST /api/answers                           replace all stored answers at once (same token, sent by pipeline/answers.py)
+//   GET  /health                                200 when the Worker and D1 answer, else 503 (CD pipeline, ops.js)
+//   GET  /version                               commit, Worker version, config, data and model revisions (ops.js)
 //   POST /mcp                                   MCP server for LLMs, needs "Authorization: Bearer <API key>" (see mcp.js)
 
 import { ANSWERED, SKIPPED, TOOLS, callTool, handleMcp, sha256 } from "./mcp.js";
-import { answerFromCommonQuestions, describe as describePrefilter, explain as explainPrefilter } from "./prefilter.js";
+import { answerFromCommonQuestions, describe as describePrefilter, explain as explainPrefilter, textsHash } from "./prefilter.js";
+import { health, version } from "./ops.js";
 import COMMON from "../../pipeline/common_questions.json";
 import INTENT_VECTORS from "./intent-vectors.json";  // built by pipeline/embed_intents.py
 import { MAX_WINDOW, daysOf, rebuildSummaries, summarizeConfirmed, summarizeForecast } from "./summaries.js";
@@ -106,9 +109,18 @@ const PAGES = {
 const MOVED = { "/chat": "/", "/data": "/settings/data", "/docs": "/settings/docs", "/models": "/settings/models",
   "/forecasts": "/settings/forecasts", "/live": "/settings/live" };
 
+// Revisions fixed at build time, reported by /version.
+const BUNDLE = {
+  common_questions: { version: COMMON.version, hash: textsHash(COMMON) },
+  intent_vectors: { hash: INTENT_VECTORS.hash ?? null, model: INTENT_VECTORS.model ?? null },
+  zones: { zone: ZONES.zone, retrieved: ZONES.retrieved ?? null },
+};
+
 // Every page and API route. Called (and awaited) by fetch below, which turns any error into a JSON 500.
 async function route(req, env) {
   const url = new URL(req.url);
+  if (url.pathname === "/health") { const h = await health(env); return json(h.body, h.status); }
+  if (url.pathname === "/version") return json(await version(env, BUNDLE));
   if (url.pathname in MOVED) return Response.redirect(url.origin + MOVED[url.pathname] + url.search, 301);
   if (url.pathname in PAGES) return new Response(PAGES[url.pathname](url).replace("</head>", FAVICON + "</head>"), { headers: { "content-type": "text/html; charset=utf-8" } });
   if (url.pathname === "/api/chat" && req.method === "POST") return chat(req, env);
