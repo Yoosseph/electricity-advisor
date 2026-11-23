@@ -22,17 +22,23 @@ from chronos import BaseChronosPipeline
 from sklearn.metrics import mean_absolute_error, root_mean_squared_error, r2_score
 
 from baseline import TEST_END, TEST_START, TZ, VAL_END, VAL_START, load
-from report import period, report, upload_forecast, window_metrics
+from report import interval_metrics, period, report, upload_forecast, window_metrics
 
 TARGET = "SEK_per_kWh"
 MODEL_ID = "amazon/chronos-2"
 CONTEXT_DAYS = 56  # hours of history per forecast = 24 * CONTEXT_DAYS
 BATCH_SIZE = 16
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+INTERVAL = (0.1, 0.5, 0.9)  # quantiles scored: an 80% interval around the median
 
 
 def forecast_days(pipeline, price, days, covariates=None, future=()):
-    """Median forecast for every hour of each local day, from the prices before that day only.
+    """Median forecast for every hour of each local day (see forecast_quantiles)."""
+    return forecast_quantiles(pipeline, price, days, covariates, future)[0.5]
+
+
+def forecast_quantiles(pipeline, price, days, covariates=None, future=(), levels=(0.5,)):
+    """Forecast of the given quantiles (one column each) for every hour of each local day, from the prices before that day only.
 
     covariates: optional DataFrame on the price's UTC index. Every column is given for the context hours;
     the columns named in `future` are also given for the forecast day (known in advance).
@@ -56,9 +62,9 @@ def forecast_days(pipeline, price, days, covariates=None, future=()):
     preds = []
     for i in range(0, len(contexts), BATCH_SIZE):
         quantiles, _ = pipeline.predict_quantiles(contexts[i:i + BATCH_SIZE], prediction_length=horizon,
-                                                  quantile_levels=[0.5])
-        preds += [q[0, :, 0].cpu().numpy() for q in quantiles]
-    return pd.concat([pd.Series(p[:len(t)], index=t) for p, t in zip(preds, targets)])
+                                                  quantile_levels=list(levels))
+        preds += [q[0].cpu().numpy() for q in quantiles]  # hours x levels
+    return pd.concat([pd.DataFrame(p[:len(t)], index=t, columns=list(levels)) for p, t in zip(preds, targets)])
 
 
 def main():
@@ -76,10 +82,11 @@ def main():
     actual = test if on == "test" else val
     days = pd.DatetimeIndex(sorted(set(actual.index.tz_convert(TZ).normalize().tz_localize(None))))
     print(f"forecasting {len(days)} days on {DEVICE}")
-    pred = forecast_days(pipeline, price, days).reindex(actual.index)
+    q = forecast_quantiles(pipeline, price, days, levels=INTERVAL).reindex(actual.index)
+    pred = q[0.5]
 
     metrics = {"MAE": mean_absolute_error(actual, pred), "RMSE": root_mean_squared_error(actual, pred), "R2": r2_score(actual, pred),
-               **window_metrics(actual, pred)}
+               **window_metrics(actual, pred), **interval_metrics(actual, q[INTERVAL[0]], q[INTERVAL[-1]])}
     print("Test results" if on == "test" else "Validation results")
     for name, value in metrics.items():
         print(f"{name + ':':6}{value:.4f}")

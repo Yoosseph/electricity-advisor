@@ -62,6 +62,16 @@ def window_metrics(actual, pred, windows=(1, 2, 3, 4)):
     return metrics
 
 
+
+def interval_metrics(actual, low, high):
+    """How well a forecast interval [low, high] (e.g. the 10% and 90% quantiles) holds the actual prices.
+
+    interval_coverage  share of hours where the actual price is inside the interval (0.8 is right for an 80% interval)
+    interval_width     average width of the interval (SEK/kWh, narrower is better at the same coverage)
+    """
+    inside = (actual >= low) & (actual <= high)
+    return {"interval_coverage": inside.mean(), "interval_width": (high - low).mean()}
+
 BASELINE = "Naive baseline"
 
 
