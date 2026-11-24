@@ -69,9 +69,8 @@ const TOOL_LIST = [
   },
   {
     name: "forecast_prices",
-
     description: "Forecast electricity spot prices of one bidding zone for the hours after the last confirmed price. " +
-      "These are model estimates, not market prices.", "For the Chronos models each hour also has low and high: a calibrated " +
+      "These are model estimates, not market prices. For the Chronos models each hour also has low and high: a calibrated " +
       "80% interval, the real price is inside it about 8 times out of 10.",
     inputSchema: {
       type: "object",
@@ -227,7 +226,8 @@ export async function callTool(env, name, args = {}) {
 }
 
 // The stored answer to a common question (table common_answers, written by POST /api/answers).
-async function commonAnswer(env, { question_id }) {
+async function commonAnswer(env, { question_id, zone = DEFAULT_ZONE }) {
+  if (zone !== DEFAULT_ZONE) throw new Error(`The common answers are for ${DEFAULT_ZONE} only. Use the other tools for ${zone}.`);
   const q = ANSWERED.find((x) => x.id === question_id);
   if (!q) throw new Error("Unknown question_id. Use one of: " + ANSWERED.map((x) => x.id).join(", "));
   let row = null;
@@ -286,7 +286,7 @@ async function forecastPrices(env, { hours = 24, model, zone }) {
   if (!pick) throw new Error("No released forecast for model " + model + ". Released: " + released.map((r) => r.model).join(", "));
 
   const { results } = await env.DB.prepare(
-    `SELECT time_utc, "SEK_per_kWh" FROM ${table("forecasts", zone)} WHERE model = ?1 AND time_utc > ?2 ORDER BY time_utc LIMIT ?3`
+    `SELECT * FROM ${table("forecasts", zone)} WHERE model = ?1 AND time_utc > ?2 ORDER BY time_utc LIMIT ?3`  // * : low, high may not exist yet
   ).bind(pick.model, last, hours).all();
   const interval = results.some((r) => r.low != null);
   return {

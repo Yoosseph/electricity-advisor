@@ -25,16 +25,11 @@ from chronos.chronos2.preprocess import from_list_of_dicts
 from sklearn.metrics import mean_absolute_error, root_mean_squared_error, r2_score
 
 from baseline import TEST_END, TEST_START, TZ, VAL_END, VAL_START, load, load_covariates
-<<<<<<< HEAD
-from chronos2 import CONTEXT_DAYS, DEVICE, MODEL_ID, TARGET, forecast_days
-from report import DEFAULT_ZONE, ZONE, period, report, upload_forecast, window_metrics
+from chronos2 import CONTEXT_DAYS, DEVICE, INTERVAL, INTERVAL_PARAMS, MODEL_ID, TARGET, calibrate, forecast_quantiles, with_calibration_days
+from report import DEFAULT_ZONE, ZONE, interval_metrics, period, report, upload_forecast, window_metrics
 
 if ZONE != DEFAULT_ZONE:
     raise SystemExit(f"{__file__}: Chronos-2 V3 is fine-tuned on {DEFAULT_ZONE} only, not {ZONE}")
-=======
-from chronos2 import CONTEXT_DAYS, DEVICE, INTERVAL, INTERVAL_PARAMS, MODEL_ID, TARGET, calibrate, forecast_quantiles, with_calibration_days
-from report import interval_metrics, period, report, upload_forecast, window_metrics
->>>>>>> 57ec616ad0935ca6ba0b7d82043b110c988bb208
 
 MODEL = "Chronos-2 V3"  # v1 is "Chronos-2" (chronos2.py, zero-shot), which keeps running for comparison
 ADAPTER = Path(__file__).parent / "weights" / "chronos2-weather"  # LoRA adapter on top of MODEL_ID

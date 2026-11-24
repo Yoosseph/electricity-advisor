@@ -104,13 +104,8 @@ def interval_metrics(actual, low, high, name="interval"):
 BASELINE = "Naive baseline"
 
 
-<<<<<<< HEAD
-def upload_forecast(model, forecast):
-    """Release a forecast (SEK/kWh series indexed by UTC hour) of ZONE to the site, where /mcp serves it.
-=======
 def upload_forecast(model, forecast, interval=None):
-    """Release a forecast (SEK/kWh series indexed by UTC hour) to the site, where /mcp serves it.
->>>>>>> 57ec616ad0935ca6ba0b7d82043b110c988bb208
+    """Release a forecast (SEK/kWh series indexed by UTC hour) of ZONE to the site, where /mcp serves it.
 
     interval: optional DataFrame with columns low and high on the same hours (the calibrated 80% interval).
 
@@ -119,14 +114,10 @@ def upload_forecast(model, forecast, interval=None):
     """
     env = os.environ
     rows = [{"time_utc": t.strftime("%Y-%m-%dT%H:%M:%SZ"), "SEK_per_kWh": round(float(v), 5)} for t, v in forecast.items()]
-<<<<<<< HEAD
-    print(f"{model} {ZONE} forecast: {len(rows)} hours" + (f", {rows[0]['time_utc']} to {rows[-1]['time_utc']}" if rows else ""))
-=======
     if interval is not None:
         for row, (low, high) in zip(rows, interval[["low", "high"]].itertuples(index=False)):
             row.update(low=round(float(low), 5), high=round(float(high), 5))
-    print(f"{model} forecast: {len(rows)} hours" + (f", {rows[0]['time_utc']} to {rows[-1]['time_utc']}" if rows else ""))
->>>>>>> 57ec616ad0935ca6ba0b7d82043b110c988bb208
+    print(f"{model} {ZONE} forecast: {len(rows)} hours" + (f", {rows[0]['time_utc']} to {rows[-1]['time_utc']}" if rows else ""))
     if not rows or not (env.get("SITE_URL") and env.get("INGEST_TOKEN")):
         return
     site = env["SITE_URL"].rstrip("/")

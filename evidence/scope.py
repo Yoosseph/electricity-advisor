@@ -1,12 +1,8 @@
-<<<<<<< HEAD
 """Scope gate: decides in code, before any retrieval, whether a question is about a covered bidding zone
 (pipeline/bidding_zones.json: SE1, SE2, SE3 and SE4) and which one. It fails closed: a place that isn't confirmed to be in a
-covered zone is never answered with prices. Same rules as checkScope in worker/src/index.js.
-=======
-"""Scope gate: decides in code, before any retrieval, whether a question is about SE3. It fails closed:
-a place that isn't confirmed to be in SE3 is never answered with SE3 prices. A place split between SE3 and another zone
-is answered for SE3, with a note to check the bidding zone on the electricity bill.
->>>>>>> 57ec616ad0935ca6ba0b7d82043b110c988bb208
+covered zone is never answered with prices. A place split between two covered zones gets a question back; a place split
+between a covered zone and another one is answered for the covered zone, with a note to check the bidding zone on the
+electricity bill. Same rules as checkScope in worker/src/index.js.
 
     python evidence/scope.py "What will the price be in Malmö tomorrow?"
 """
@@ -51,48 +47,36 @@ def find_unknown(question, known):
 
 
 def check_scope(question):
-<<<<<<< HEAD
     """{"status": "ok" | "abstain" | "clarify", "reply": text for the user or None, "places": what was found,
-    "zones": the covered zones the question is about (empty: none named, so SE3 or the zone of an earlier question)}."""
-=======
-    """{"status": "ok" | "abstain" | "clarify", "reply": text for the user or None, "places": what was found}, and
-    "note": text to add after the answer, for a place split between SE3 and another zone."""
->>>>>>> 57ec616ad0935ca6ba0b7d82043b110c988bb208
+    "zones": the covered zones the question is about (empty: none named, so SE3 or the zone of an earlier question)},
+    and "note": text to add after the answer, for a place split between a covered zone and another one."""
     known = find_known(question)
     unknown = find_unknown(question, known)
     places = {**known, **{w: "unknown" for w in unknown}}
     named = ["SE" + m.group(1) for m in ZONE_NAMES.finditer(question)]
     single = [z for z in known.values() if "/" not in z]
     split = [n for n, z in known.items() if "/" in z]
-<<<<<<< HEAD
     if any(z not in COVERED for z in single + named):
         return {"status": "abstain", "reply": ABSTAIN, "places": places, "zones": []}
+    note = None
     if split and not named:
         name = split[0]
         a, b = known[name].split("/")
-        which = "Tell me which, and I'll answer for it." if a in COVERED and b in COVERED else f"I can only answer for {COVERED_TEXT}."
-        reply = f"{name} is split between the bidding zones {a} and {b}. Your electricity bill shows which one you are in. {which}"
-        return {"status": "clarify", "reply": reply, "places": places, "zones": []}
+        covered = [z for z in (a, b) if z in COVERED]
+        if len(covered) == 2:
+            reply = f"{name} is split between the bidding zones {a} and {b}. Your electricity bill shows which one you are in. Tell me which, and I'll answer for it."
+            return {"status": "clarify", "reply": reply, "places": places, "zones": []}
+        if not covered:
+            reply = f"{name} is split between the bidding zones {a} and {b}, neither of them covered. I can only answer for {COVERED_TEXT}."
+            return {"status": "abstain", "reply": reply, "places": places, "zones": []}
+        zone, other = covered[0], (b if a == covered[0] else a)
+        single.append(zone)
+        note = (f"> **{name} is split between the bidding zones {zone} and {other}.** These are {zone} prices: if you are not in "
+                f"{zone}, check the bidding zone on your electricity bill, since {other} prices can differ.")
     if unknown:
         return {"status": "clarify", "reply": CLARIFY, "places": places, "zones": []}
-    return {"status": "ok", "reply": None, "places": places, "zones": sorted(set(single + named))}
-=======
-    if outside:
-        return {"status": "abstain", "reply": ABSTAIN, "places": places}
-    zone = ZONES["zone"]
-    if split and zone not in known[split[0]].split("/"):
-        a, b = known[split[0]].split("/")
-        reply = f"{split[0]} is split between the bidding zones {a} and {b}, neither of them {zone}. I can only answer for {zone}."
-        return {"status": "abstain", "reply": reply, "places": places}
-    if unknown:
-        return {"status": "clarify", "reply": CLARIFY, "places": places}
-    if not split:
-        return {"status": "ok", "reply": None, "places": places}  # an SE3 place, or no place at all (SE3 is assumed)
-    other = next(z for z in known[split[0]].split("/") if z != zone)
-    note = (f"> **{split[0]} is split between the bidding zones {zone} and {other}.** These are {zone} prices: if you are not in "
-            f"{zone}, check the bidding zone on your electricity bill, since {other} prices can differ.")
-    return {"status": "ok", "reply": None, "places": places, "note": note}
->>>>>>> 57ec616ad0935ca6ba0b7d82043b110c988bb208
+    result = {"status": "ok", "reply": None, "places": places, "zones": sorted(set(single + named))}
+    return {**result, "note": note} if note else result
 
 
 if __name__ == "__main__":
