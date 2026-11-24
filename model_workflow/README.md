@@ -7,7 +7,7 @@ same code on the same hours, so the numbers compare directly.
 
 ```
 data (site API) -> manifest.json contract -> validate -> process -> split by day
-    -> forecast (every model) -> evaluate (MAE, RMSE, R²) -> present (MLflow + plots, /models)
+    -> forecast (every model) -> evaluate (MAE, RMSE, R²) -> present (MLflow + plots)
                      test set Feb-Jun 2026: locked, used once per model for the final report
 ```
 
@@ -77,7 +77,7 @@ the rest of the workflow keeps working.
 | Split by day | `workflow/split.py` | `data/splits/split_SE3_v2.json`: train 2022-11-01..2025-10-03, val 2025-10-04..2026-02-15, test 2026-02-16..2026-06-28 (the team's periods), with an assignment hash |
 | Forecast | `workflow/models/` | every chosen model forecasts every evaluated day at h = 1, 2, 7 days beyond the published prices |
 | Evaluate | `workflow/evaluate.py`, `metrics.py` | MAE, RMSE (SEK/kWh) and R² per model and horizon, each horizon on the hours every model has a forecast for |
-| Present | `workflow/plots.py`, MLflow, `workflow/site.py` | forecast plot of the last evaluated week per horizon, metrics-by-horizon plot, results table; optionally posted to `/models` |
+| Present | `workflow/plots.py`, MLflow, `workflow/site.py` | forecast plot of the last evaluated week per horizon, metrics-by-horizon plot, results table; posted to `/models` only with `--post` and `INGEST_TOKEN` |
 
 `data/input/`, `data/processed/`, `data/splits/`, `reports/`, `mlflow.db` and `mlruns/` are
 re-created by the workflow and git-ignored.
@@ -95,21 +95,25 @@ every model and setting in one table.
 
 The latest results are also written to `reports/<split>_SE3/` (results table, plots, run id).
 
-## In the pipeline (GitHub Actions and /models)
+## In GitHub Actions
 
 `.github/workflows/model-workflow.yml` (Actions -> model-workflow -> Run workflow) runs the
-workflow for the chosen models, posts the h=1 result of each model to the site's `/models`
-page as `<model> (workflow)`, and attaches the MLflow store, plots and results to the run.
-The scripts in `models/` and their forecast releases (`/mcp`) are not changed by this.
+workflow for the chosen models and attaches the MLflow store, plots and results to the run.
+It runs only when started by hand (nothing schedules it) and only reads the hourly data from
+the site: it has no `INGEST_TOKEN` and does not pass `--post`, so nothing is uploaded to the
+site or Cloudflare. The scripts in `models/` and their forecast releases (`/mcp`) are not
+changed by this.
 
-Locally, `python -m workflow.run --post` does the same posting when `SITE_URL` and
-`INGEST_TOKEN` are set (otherwise the runs are only printed).
+Locally, `python -m workflow.run --post` posts the h=1 result of each model to the site's
+`/models` page as `<model> (workflow)`, but only when `SITE_URL` and `INGEST_TOKEN` are both
+set (otherwise the runs are only printed).
 
 ## The locked test set
 
 `python -m workflow.run --split test --final-test` runs once per model for the final report.
 Without `--final-test` it refuses, and a model that already has a test run (in this MLflow
-store, or on the site when posting) is refused too. The validation run never sees test days,
-not even as context.
+store, or on the site when posting) is refused too. In GitHub Actions the MLflow store starts
+empty every run and nothing is posted, so there only `--final-test` guards the test set: use
+`split = test` once per model. The validation run never sees test days, not even as context.
 
 Known limitations: `docs/limitations.md`.

@@ -40,7 +40,7 @@ elprisetjustnu.se, ENTSO-E, SMHI
 
 Every model uses the same train/validation/test split (defined in `models/baseline.py`). Running a workflow with task `evaluate` scores the model on validation (or on `test`, once, at the end) and posts its parameters, split, runtime and MAE/RMSE/R² to `/settings/models`.
 
-`model-workflow` (manual, `model_workflow/`) scores the naive baseline, XGBoost forecaster and Chronos-2 with the same code at 1, 2 and 7 days ahead and posts their 1-day results to `/settings/models` as `<model> (workflow)`. It never releases a forecast, so `/mcp` and the release gate are not affected.
+`model-workflow` (manual, `model_workflow/`) scores the naive baseline, XGBoost forecaster and Chronos-2 with the same code at 1, 2 and 7 days ahead, tracked in MLflow (attached to the Action run). It only reads data from the site, uploads nothing and releases no forecast, so `/settings/models`, `/mcp` and the release gate are not affected.
 
 A model other than the baseline is only released if its latest validation MAE is at least as good as the baseline's (`models/report.py`). `/settings/live` compares every released forecast with the real price once it is published.
 

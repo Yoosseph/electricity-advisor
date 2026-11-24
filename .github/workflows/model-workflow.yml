@@ -1,9 +1,11 @@
 name: model-workflow
 
-# Run workflow (manual): runs the model workflow in model_workflow/ for the chosen models.
-# Data contract check -> validate -> process -> split -> forecast -> evaluate, every model on
-# the same data, split and hours. h=1 results go to /models as "<model> (workflow)" and the
-# MLflow store, plots and results table are attached to the run as an artifact.
+# Run workflow (manual only, nothing schedules it): runs the model workflow in model_workflow/
+# for the chosen models. Data contract check -> validate -> process -> split -> forecast ->
+# evaluate, every model on the same data, split and hours. It only reads the hourly data from
+# the site (GET /api/hourly) and uploads nothing to the site or Cloudflare: there is no
+# INGEST_TOKEN and no --post. The MLflow store, plots and results table are attached to the
+# run as an artifact.
 on:
   workflow_dispatch:
     inputs:
@@ -20,8 +22,7 @@ jobs:
   workflow:
     runs-on: ubuntu-latest
     env:
-      SITE_URL: ${{ secrets.SITE_URL }}
-      INGEST_TOKEN: ${{ secrets.INGEST_TOKEN }}
+      SITE_URL: ${{ secrets.SITE_URL }}  # where the data is read from
     defaults:
       run:
         working-directory: model_workflow
@@ -40,7 +41,7 @@ jobs:
       - run: pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
       - run: pip install -r requirements.txt
       - name: Run the workflow
-        run: python -m workflow.run --models "$MODELS" --post ${{ inputs.split == 'test' && '--split test --final-test' || '' }}
+        run: python -m workflow.run --models "$MODELS" ${{ inputs.split == 'test' && '--split test --final-test' || '' }}
         env:
           MODELS: ${{ inputs.models }}
       - uses: actions/upload-artifact@v4
