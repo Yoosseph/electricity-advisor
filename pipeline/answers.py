@@ -13,7 +13,8 @@ forecast released, no news run) is not a failure: the answer then says so.
 
 Each answer is relative to the hour the script runs in ("now", "tonight", "tomorrow" in Swedish time). Prices come
 from the same endpoints as the MCP tools: confirmed prices from /api/hourly, and after the last confirmed hour the
-forecast /api/forecasts serves first (the released model with the lowest validation MAE).
+forecast /api/forecasts serves first (the released model with the lowest validation MAE). Its second day (days_ahead 2)
+is less accurate, and every answer that uses it says so (source_note).
 
 Needs SITE_URL, and INGEST_TOKEN when uploading.
 """
@@ -50,7 +51,8 @@ def site_json(path, **params):
 
 
 def load(now):
-    """Every price we know from 8 days ago on, one row per UTC hour: price, kind ("confirmed" or "forecast").
+    """Every price we know from 8 days ago on, one row per UTC hour: price, kind ("confirmed" or "forecast"), and for
+    forecast hours days_ahead (1: the day after the last confirmed price, 2: the day after that).
     Also returns the forecast's model info (None if no forecast is released)."""
     rows = site_json("/api/hourly", **{"from": str((now - pd.Timedelta(days=9)).tz_convert("UTC").date())})
     confirmed = pd.Series({pd.Timestamp(r["time_utc"]): r["SEK_per_kWh"] for r in rows if r["SEK_per_kWh"] is not None},
@@ -64,13 +66,17 @@ def load(now):
         times = pd.to_datetime(pd.Series([p["time"] for p in served["forecast"]]))
         # Swedish time without offset; on the October DST night 02:00 occurs twice, "infer" uses the order.
         utc = times.dt.tz_localize(TZ, ambiguous="infer").dt.tz_convert("UTC")
-        forecast = pd.Series([p["price"] for p in served["forecast"]], index=pd.DatetimeIndex(utc), dtype=float)
+        forecast = pd.DataFrame({"price": [p["price"] for p in served["forecast"]], "kind": "forecast",
+                                 "days_ahead": [p.get("days_ahead", 1) for p in served["forecast"]]}, index=pd.DatetimeIndex(utc))
         last = confirmed.index.max() if len(confirmed) else None
         forecast = forecast[forecast.index > last] if last is not None else forecast
-        df = pd.concat([df, pd.DataFrame({"price": forecast, "kind": "forecast"})]).sort_index()
+        df = pd.concat([df, forecast]).sort_index()
         model = {"model": served["model"], "model_version": served.get("model_version"),
-                 "validation_MAE": served.get("validation_MAE"), "created": served.get("created")}
+                 "validation_MAE": served.get("validation_MAE"), "created": served.get("created"),
+                 "days": served.get("days", [])}
     df.index = pd.DatetimeIndex(df.index).tz_convert("UTC")
+    if "days_ahead" not in df:
+        df["days_ahead"] = float("nan")
     return df[~df.index.duplicated()], model
 
 
@@ -117,12 +123,33 @@ def kinds(df):
     return " and ".join(k)
 
 
+def later_days(df):
+    """The Swedish dates in df forecast more than one day ahead (less accurate)."""
+    later = df[df["days_ahead"] > 1]
+    return sorted({str(d) for d in later.index.tz_convert(TZ).date})
+
+
 def source(df, model):
     """How the prices in df were made, for the data and for a short note in the answer."""
     out = {"kind": kinds(df)}
     if "forecast" in set(df["kind"]) and model:
         out["forecast_model"] = model
+    if later_days(df):
+        out["less_accurate_days"] = later_days(df)
     return out
+
+
+def accuracy_note(df, model):
+    """That the hours of df forecast two days ahead are less accurate, with the validation MAE of both days if known."""
+    later = later_days(df)
+    if not later:
+        return ""
+    mae = {d.get("days_ahead"): d.get("validation_MAE") for d in (model or {}).get("days", [])}
+    text = (f" {later[0]} is forecast two days ahead, so it is less accurate than the day before" if len(later) == 1 else
+            f" {' and '.join(later)} are forecast more than a day ahead, so they are less accurate than the day before")
+    if mae.get(1) is not None and mae.get(2) is not None:
+        text += f" (average error on validation {mae[2]} SEK/kWh, against {mae[1]})"
+    return text + "."
 
 
 def source_note(df, model):
@@ -131,8 +158,8 @@ def source_note(df, model):
         return "These are confirmed spot prices."
     who = f" by {model['model']}" if model else ""
     if k == {"forecast"}:
-        return f"These are forecast prices{who}, model estimates and not market prices."
-    return f"Hours after the last confirmed price are forecast{who}, model estimates and not market prices."
+        return f"These are forecast prices{who}, model estimates and not market prices." + accuracy_note(df, model)
+    return f"Hours after the last confirmed price are forecast{who}, model estimates and not market prices." + accuracy_note(df, model)
 
 
 def md_note(df, model):
