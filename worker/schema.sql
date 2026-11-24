@@ -20,11 +20,14 @@ CREATE TABLE IF NOT EXISTS model_runs (
   run        TEXT NOT NULL
 );
 
--- Newest released forecast per model and hour (sent by models/report.py, served by /mcp).
+-- Newest released forecast per model and hour (sent by models/report.py, served by /mcp). low and high: the calibrated
+-- 80% interval (Chronos models only, NULL otherwise); the worker adds them to an older table on the next release.
 CREATE TABLE IF NOT EXISTS forecasts (
   model         TEXT NOT NULL,
   time_utc      TEXT NOT NULL,
   "SEK_per_kWh" REAL NOT NULL,
+  low           REAL,
+  high          REAL,
   version       TEXT NOT NULL,
   created_at    TEXT NOT NULL,
   PRIMARY KEY (model, time_utc)
@@ -35,4 +38,70 @@ CREATE TABLE IF NOT EXISTS api_keys (
   name       TEXT PRIMARY KEY,
   key_hash   TEXT NOT NULL UNIQUE,
   created_at TEXT NOT NULL
+);
+
+-- Latest SMHI weather forecast (sent by pipeline/build.py every hour, served by /api/weather, /forecasts and /mcp).
+-- Kept apart from hourly, whose weather columns are observations. Hours from the newest forecast's first hour on are
+-- replaced by each upload; past hours keep the last forecast made for them, for 30 days. The worker also creates
+-- this table on the first upload, so an existing database needs no migration.
+CREATE TABLE IF NOT EXISTS weather_forecast (
+  time_utc         TEXT PRIMARY KEY,
+  "Time"           TEXT NOT NULL,
+  "Temperature"    REAL,
+  "Wind Speed"     REAL,
+  "Cloud Coverage" REAL,
+  reference_time   TEXT NOT NULL,
+  updated_at       TEXT NOT NULL
+);
+
+-- Weather covariates of Chronos-2 V3 (sent by pipeline/build.py every hour, served by /api/covariates and read
+-- by models/chronos2_tuned.py). Each hour as forecast 72 h before (Open-Meteo), so stored values never change; kept
+-- forever for training. The worker also creates this table on the first upload, so an existing database needs no migration.
+CREATE TABLE IF NOT EXISTS weather_covariates (
+  time_utc                 TEXT PRIMARY KEY,
+  "temperature_2m_sthlm"   REAL,
+  "temperature_2m_gbg"     REAL,
+  "temperature_2m_orebro"  REAL,
+  "wind_speed_100m_sthlm"  REAL,
+  "wind_speed_100m_gbg"    REAL,
+  "wind_speed_100m_orebro" REAL,
+  updated_at               TEXT NOT NULL
+);
+
+-- Price summaries per Swedish day, computed once when prices are released (worker/src/summaries.js) and served by the
+-- get_average_price, get_max_price, get_min_price, get_cheapest_window, get_cheapest_hours and compare_to_recent_days
+-- MCP tools. kind is "confirmed"
+-- (model "") or "forecast" (one row per model). summary holds the JSON: hours, mean, min, max, every hour ranked by
+-- price, the cheapest windows of 1-8 hours and the comparison with the 7 and 30 days before. The worker also creates
+-- this table on first use, so an existing database needs no migration.
+CREATE TABLE IF NOT EXISTS price_summaries (
+  kind       TEXT NOT NULL,
+  model      TEXT NOT NULL,
+  date       TEXT NOT NULL,
+  summary    TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (kind, model, date)
+);
+
+-- One row per news sentiment run, all kept (sent by models/news_sentiment.py, shown on /settings/sentiment; not used by the chat
+-- or /mcp). run holds the JSON: query, headlines with their scores, prompt, reply,
+-- score, shift, base_model. The worker also creates this table on the first upload, so an existing database needs no migration.
+CREATE TABLE IF NOT EXISTS sentiment_runs (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  created_at TEXT NOT NULL,
+  run        TEXT NOT NULL
+);
+
+-- Answers to the common questions in pipeline/common_questions.json (sent by pipeline/answers.py every hour, served by the
+-- get_common_answer MCP tool and GET /api/answers). One row per question; every upload replaces all of them in one
+-- transaction, so a failed run keeps the previous answers. answer is the text, data the JSON it was computed from, hour the
+-- UTC hour "now" referred to. The worker also creates this table on the first upload, so an existing database needs no migration.
+CREATE TABLE IF NOT EXISTS common_answers (
+  id          TEXT PRIMARY KEY,
+  question    TEXT NOT NULL,
+  answer      TEXT NOT NULL,
+  data        TEXT,
+  hour        TEXT NOT NULL,
+  computed_at TEXT NOT NULL,
+  updated_at  TEXT NOT NULL
 );

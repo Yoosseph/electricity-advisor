@@ -5,15 +5,18 @@ Run from the project root:
     python models/baseline.py --test       # evaluate on the test period instead (use once, at the end)
     python models/baseline.py --forecast   # release a forecast for the hours after the last known price (/mcp)
 """
+import os
 import sys
 import time
 
 import pandas as pd
 from sklearn.metrics import mean_absolute_error, root_mean_squared_error, r2_score
 
-from report import period, report, upload_forecast
+from report import period, report, upload_forecast, window_metrics
 
-URL = "https://electricity-advisor.electricityadvisor.workers.dev/api/hourly"
+# The site the pipeline uploads to. SITE_URL (set in the workflows) wins, so moving the site only needs that secret changed.
+SITE_URL = os.environ.get("SITE_URL") or "https://electricity-advisor.electroadvisor.workers.dev"
+URL = SITE_URL.rstrip("/") + "/api/hourly"
 HEADERS = {"User-Agent": "electricity-advisor-course-project/0.1"}  # the API rejects Python's default
 
 # Time-based split in Swedish local time, both ends included
@@ -34,6 +37,12 @@ def load():
     )
 
 
+def load_covariates():
+    """Weather covariates (GET /api/covariates, see weather_covariates in pipeline/sources.py) on an hourly UTC index."""
+    df = pd.read_json(SITE_URL.rstrip("/") + "/api/covariates?from=2022-10-30", storage_options=HEADERS)
+    return df.set_index(pd.to_datetime(df.pop("time_utc"), utc=True))
+
+
 def main():
     started = time.perf_counter()
     data = load()
@@ -48,7 +57,8 @@ def main():
     actual = test if on == "test" else val
     pred = price.shift(freq="24h").reindex(actual.index)
 
-    metrics = {"MAE": mean_absolute_error(actual, pred), "RMSE": root_mean_squared_error(actual, pred), "R2": r2_score(actual, pred)}
+    metrics = {"MAE": mean_absolute_error(actual, pred), "RMSE": root_mean_squared_error(actual, pred), "R2": r2_score(actual, pred),
+               **window_metrics(actual, pred)}
     print('Test results' if on == "test" else 'Validation results')
     for name, value in metrics.items():
         print(f"{name + ':':6}{value:.4f}")

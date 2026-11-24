@@ -1,49 +1,147 @@
-// Dashboard + API for the hourly SE3 data in D1.
-//   GET  /                                     dashboard
-//   GET  /data?days=N|all                      CSV view of the data
-//   GET  /docs                                 how to use the API
-//   GET  /models                               model results page
+// Chat, dashboard + API for the hourly SE3 data in D1.
+//   GET  /                                     chat for customers
+//   GET  /settings                             dashboard
+//   GET  /settings/data?days=N|all             CSV view of the data
+//   GET  /settings/docs                        how to use the API
+//   GET  /settings/models                      model results page
+//   GET  /settings/forecasts                   the forecasts /mcp serves right now
+//   GET  /settings/live                        live comparison: released forecasts vs real prices
+//   The old addresses (/chat, /data, /docs, /models, /forecasts, /live) redirect to these.
 //   GET  /api/hourly?from=&to=&format=csv|json&resolution=day
 //                                               rows with from <= time_utc < to (default: last 7 days onward)
 //   GET  /api/latest                            first hour stored, last hour with data and missing hours (7 days) per column
-//   POST /api/ingest                            upsert rows, needs "Authorization: Bearer <INGEST_TOKEN>"
+//   POST /api/ingest                            upsert rows, needs "Authorization: Bearer <INGEST_TOKEN>"; also stores the
+//                                               price summaries of the days whose prices are complete (summaries.js)
+//   GET  /api/summaries?date=&model=            one day's price summaries, from the six summary MCP tools (MCP Layer page)
+//   POST /api/summaries?from=&to=               recompute the stored price summaries of these Swedish days (same token, at most 92 days)
 //   GET  /api/results, POST /api/results        model runs (POST needs the same token)
-//   POST /api/forecasts                         release a model's forecast (same token)
-//   GET  /api/accuracy?days=                     released forecasts vs confirmed prices, per model
+//   GET  /api/forecasts                         the released forecasts for the hours after the last published price
+//   POST /api/forecasts                         release a model's forecast (same token), and store its price summaries
+//   GET  /api/weather?hours=|date=              latest SMHI weather forecast (same data as the get_weather_forecast MCP tool)
+//   POST /api/weather                           store the latest SMHI forecast (same token, sent by pipeline/build.py)
+//   GET  /api/covariates?from=&to=              weather covariates of Chronos-2 V3 (Open-Meteo, 72 h old forecasts)
+//   POST /api/covariates                        upsert covariate rows (same token, sent by pipeline/build.py)
+//   GET  /api/live?days=                        every released forecast hour since then, with the real price once published
 //   GET|POST|DELETE /api/keys?name=             list, create or revoke MCP API keys (same token)
+//   GET  /api/sentiment?date=, POST /api/sentiment  a news sentiment run: the latest, or a Swedish day's (POST from
+//                                               models/news_sentiment.py, same token); also lists the days that have one
+//   GET  /api/sentiment/forecasts?days=         every hour of the shifted forecasts since then (graph on /settings/sentiment)
+//   POST /api/sentiment/run                     start the model-news workflow now (same token, "Run now" on /settings/sentiment)
+//   GET  /api/rules                             what the chat model can answer and its rules (Docs button in the chat)
+//   GET  /api/prefilter?q=                      the chat's semantic pre-filter: settings, and every step it takes for question q (MCP Layer page)
+//   GET  /api/answers?id=                       the stored answers to the common questions (same as the get_common_answer MCP tool, MCP Layer page)
+//   POST /api/answers                           replace all stored answers at once (same token, sent by pipeline/answers.py)
 //   POST /mcp                                   MCP server for LLMs, needs "Authorization: Bearer <API key>" (see mcp.js)
 
-import { handleMcp, sha256 } from "./mcp.js";
+import { ANSWERED, SKIPPED, TOOLS, callTool, handleMcp, sha256 } from "./mcp.js";
+import { answerFromCommonQuestions, describe as describePrefilter, explain as explainPrefilter } from "./prefilter.js";
+import COMMON from "../../pipeline/common_questions.json";
+import INTENT_VECTORS from "./intent-vectors.json";  // built by pipeline/embed_intents.py
+import { MAX_WINDOW, daysOf, rebuildSummaries, summarizeConfirmed, summarizeForecast } from "./summaries.js";
+import ZONES from "../../evidence/config/zones.json";
+import SE_ZONES from "./se-zones.json";
+
+// Scope gate, the same rules as evidence/scope.py: decided in code before the model runs, and it fails closed.
+// A place that isn't confirmed to be in ZONES.zone (SE3) gets a fixed reply instead of prices. A place split between SE3
+// and another zone is answered for SE3, with a note to check the bidding zone on the electricity bill.
+const PLACES = { ...ZONES.municipalities, ...ZONES.extra_places, ...Object.fromEntries(ZONES.countries.map((c) => [c, "country"])) };
+const NOT_PLACES = new Set(["Chronos", "Naive", "Nord", "Pool", "Open", "Meteo", "Monday", "Tuesday", "Wednesday", "Thursday",
+  "Friday", "Saturday", "Sunday", "January", "February", "March", "April", "May", "June", "July", "August", "September",
+  "October", "November", "December"]);
+const ABSTAIN = `I can only answer questions about electricity prices in the ${ZONES.zone} bidding zone of Sweden, so I can't answer this one.`;
+const CLARIFY = `Which municipality or city do you live in? I can only answer for the ${ZONES.zone} bidding zone and need to check that you are in it.`;
+const whole = (name, flags) => new RegExp(`(?<![\\p{L}\\d_])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\d_])`, flags);
+
+// {reply}: a fixed reply instead of an answer; {note}: added after the answer; {}: answer as usual.
+function checkScope(question) {
+  const known = Object.keys(PLACES).filter((name) => whole(name, "iu").test(question));
+  const rest = known.reduce((q, name) => q.replace(whole(name, "giu"), " "), question);
+  const unknown = [...rest.matchAll(/(?<![\p{L}\d_])[A-ZÅÄÖ][a-zåäöé]+(?![\p{L}\d_])/gu)].filter((m) => {
+    const before = rest.slice(0, m.index).trimEnd();  // the first word of a sentence is capitalized anyway
+    return before && !".!?".includes(before.at(-1)) && !NOT_PLACES.has(m[0]);
+  });
+  if (known.some((name) => !PLACES[name].includes("/") && PLACES[name] !== ZONES.zone)) return { reply: ABSTAIN };
+  const split = known.find((name) => PLACES[name].includes("/"));
+  if (split && !PLACES[split].split("/").includes(ZONES.zone)) {
+    const [a, b] = PLACES[split].split("/");
+    return { reply: `${split} is split between the bidding zones ${a} and ${b}, neither of them ${ZONES.zone}. I can only answer for ${ZONES.zone}.` };
+  }
+  if (unknown.length) return { reply: CLARIFY };
+  if (!split) return {};  // an SE3 place, or no place at all (SE3 is assumed)
+  const other = PLACES[split].split("/").find((z) => z !== ZONES.zone);
+  return { note: `> **${split} is split between the bidding zones ${ZONES.zone} and ${other}.** These are ${ZONES.zone} prices: if you `
+    + `are not in ${ZONES.zone}, check the bidding zone on your electricity bill, since ${other} prices can differ.` };
+}
 
 // Cloudflare cron (wrangler.toml) -> GitHub workflows to start, with their inputs. Times are UTC.
 const SCHEDULE = {
-  "17 * * * *": [["ingest.yml", {}]],                          // new data every hour
-  "30 */3 * * *": [["baseline.yml", { task: "forecast" }]],    // baseline forecast every 3 hours
-  "45 12 * * *": [["xgboost.yml", { task: "forecast" }], ["chronos.yml", { task: "forecast" }]],  // daily, after tomorrow's prices
+  // The common answers for the new hour right away, so the chat's instant answers (prefilter.js), which only use
+  // answers of the current hour, are back within a few minutes instead of after the ingest at :17.
+  "0 * * * *": [["answers.yml", {}]],
+  "17 * * * *": [["ingest.yml", {}]],  // new data every hour
+  "45 13 * * *": [["baseline.yml", { task: "forecast" }], ["xgboost.yml", { task: "forecast" }],
+                  ["chronos.yml", { task: "forecast" }]],  // daily, after tomorrow's prices
+  "30 14 * * *": [["news.yml", {}]],  // daily news sentiment, after the forecasts (/settings/sentiment only)
 };
 
 const COLS = ["SEK_per_kWh", "Temperature", "Wind Speed", "Cloud Coverage", "Demand_MW", "Radiation", "Sunshine"];
 const ALL = ["time_utc", "Time", ...COLS];
 const q = (c) => `"${c}"`;
 
+// Electrosave logo, used as the favicon of every page.
+const FAVICON = '<link rel="icon" href="data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">' +
+  '<rect width="32" height="32" rx="9" fill="#7dd3fc"/><circle cx="16" cy="16" r="10" fill="none" stroke="#0b0b0c" stroke-opacity=".2" stroke-width="2"/>' +
+  '<path d="M17.5 6 10 18h5.5l-1.5 8 8-12h-5.6z" fill="#0b0b0c"/></svg>') + '">';
+
+const PAGES = {
+  "/": () => CHAT_PAGE.replace("{LLM_OPTIONS}", llmOptions()),
+  "/settings": () => PAGE,
+  "/settings/data": () => DATA_PAGE,
+  "/settings/docs": (url) => DOCS_PAGE.replaceAll("{SITE}", url.origin),
+  "/settings/models": () => MODELS_PAGE,
+  "/settings/forecasts": () => FORECASTS_PAGE,
+  "/settings/live": () => LIVE_PAGE,
+  "/settings/sentiment": () => SENTIMENT_PAGE,
+};
+const MOVED = { "/chat": "/", "/data": "/settings/data", "/docs": "/settings/docs", "/models": "/settings/models",
+  "/forecasts": "/settings/forecasts", "/live": "/settings/live" };
+
+// Every page and API route. Called (and awaited) by fetch below, which turns any error into a JSON 500.
+async function route(req, env) {
+  const url = new URL(req.url);
+  if (url.pathname in MOVED) return Response.redirect(url.origin + MOVED[url.pathname] + url.search, 301);
+  if (url.pathname in PAGES) return new Response(PAGES[url.pathname](url).replace("</head>", FAVICON + "</head>"), { headers: { "content-type": "text/html; charset=utf-8" } });
+  if (url.pathname === "/api/chat" && req.method === "POST") return chat(req, env);
+  if (url.pathname === "/api/rules") return json(rules(env));
+  if (url.pathname === "/api/sentiment/run" && req.method === "POST") return runSentiment(req, env);
+  if (url.pathname === "/api/sentiment/forecasts") return sentimentForecasts(url, env);
+  if (url.pathname === "/api/sentiment") return req.method === "POST" ? addSentiment(req, env) : sentiment(url, env);
+  if (url.pathname === "/mcp") return handleMcp(req, env);
+  if (url.pathname === "/api/forecasts") return req.method === "POST" ? addForecast(req, env) : forecasts(env);
+  if (url.pathname === "/api/weather") return req.method === "POST" ? addWeather(req, env) : weather(url, env);
+  if (url.pathname === "/api/covariates") return req.method === "POST" ? addCovariates(req, env) : covariates(url, env);
+  if (url.pathname === "/api/live") return live(url, env);
+  if (url.pathname === "/api/keys") return keys(req, url, env);
+  if (url.pathname === "/api/results") return req.method === "POST" ? addResult(req, env) : results(env);
+  if (url.pathname === "/api/hourly") return hourly(url, env);
+  if (url.pathname === "/api/latest") return latest(env);
+  if (url.pathname === "/api/ingest" && req.method === "POST") return ingest(req, env);
+  if (url.pathname === "/api/summaries") return req.method === "POST" ? summaries(url, req, env) : daySummary(url, env);
+  if (url.pathname === "/api/prefilter") {
+    const q = url.searchParams.get("q");
+    return json(await explainPrefilter(env, q == null ? null : q.slice(0, 500), COMMON, INTENT_VECTORS));
+  }
+  if (url.pathname === "/api/answers") return req.method === "POST" ? addAnswers(req, env) : answers(url, env);
+  return new Response("Not found", { status: 404 });
+}
+
 export default {
+  // Errors in any route become a JSON 500 with the message (awaited, so async errors are caught too) and go to the logs.
   async fetch(req, env) {
-    const url = new URL(req.url);
     try {
-      if (url.pathname === "/") return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
-      if (url.pathname === "/docs") return new Response(DOCS_PAGE.replaceAll("{SITE}", url.origin), { headers: { "content-type": "text/html; charset=utf-8" } });
-      if (url.pathname === "/data") return new Response(DATA_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
-      if (url.pathname === "/models") return new Response(MODELS_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
-      if (url.pathname === "/mcp") return handleMcp(req, env);
-      if (url.pathname === "/api/forecasts" && req.method === "POST") return addForecast(req, env);
-      if (url.pathname === "/api/accuracy") return accuracy(url, env);
-      if (url.pathname === "/api/keys") return keys(req, url, env);
-      if (url.pathname === "/api/results") return req.method === "POST" ? addResult(req, env) : results(env);
-      if (url.pathname === "/api/hourly") return hourly(url, env);
-      if (url.pathname === "/api/latest") return latest(env);
-      if (url.pathname === "/api/ingest" && req.method === "POST") return ingest(req, env);
-      return new Response("Not found", { status: 404 });
+      return await route(req, env);
     } catch (e) {
+      console.error(req.method, new URL(req.url).pathname, e);
       return json({ error: String(e) }, 500);
     }
   },
@@ -53,15 +151,19 @@ export default {
   },
 };
 
+// Starts each workflow on main and returns the errors, if any.
 async function startWorkflows(list, env) {
+  const errors = [];
   for (const [file, inputs] of list) {
     const r = await fetch(`https://api.github.com/repos/${env.GITHUB_REPO}/actions/workflows/${file}/dispatches`, {
       method: "POST",
       headers: { authorization: `Bearer ${env.GITHUB_TOKEN}`, accept: "application/vnd.github+json", "user-agent": "electricity-advisor" },
       body: JSON.stringify({ ref: "main", inputs }),
     });
-    if (!r.ok) console.error(`could not start ${file}: ${r.status} ${await r.text()}`);
+    if (!r.ok) errors.push(`could not start ${file}: ${r.status} ${await r.text()}`);
   }
+  errors.forEach((e) => console.error(e));
+  return errors;
 }
 
 function json(data, status = 200) {
@@ -91,6 +193,216 @@ async function hourly(url, env) {
   });
 }
 
+// Chat on /chat: the LLM picked in the chat (Nemotron or an OpenAI model) answers with the same tools as /mcp. The answer is streamed as lines of JSON while it is made:
+// {"think"} reasoning, {"tool", "args"} a tool call, {"text"} part of the answer, {"error"}.
+// With Fast answers on, a question that means the same as a common question gets its answer at once, without the model
+// (prefilter.js); with Fast answers off, the model always answers, with reasoning on.
+// The forecasts /mcp serves right now, from the same tool: the default model first, then the other released ones.
+async function forecasts(env) {
+  try {
+    const served = await callTool(env, "forecast_prices", { hours: 72 });
+    const others = await Promise.all(served.other_models.map((model) => callTool(env, "forecast_prices", { hours: 72, model })));
+    return json({ last_confirmed_hour: served.last_confirmed_hour, forecasts: [served, ...others] });
+  } catch (e) {
+    return json({ forecasts: [], note: e.message });
+  }
+}
+
+// The chat's LLMs, picked in the chat: Nemotron (NVIDIA's Chat Completions API) or one of the OpenAI models in OpenAI's
+// free daily usage (with data sharing on), grouped by their daily token limit. OpenAI's newer models only call tools
+// through the Responses API, so they have their own loop (respondOpenAI).
+const OPENAI_MODELS = {
+  "OpenAI · 250k free tokens/day": ["gpt-5.4", "gpt-5.2", "gpt-5.1", "gpt-5", "gpt-4.1", "gpt-4o", "o1", "o3"],
+  "OpenAI mini · 2.5M free tokens/day": ["gpt-5.4-mini", "gpt-5.4-nano", "gpt-5-mini", "gpt-5-nano", "gpt-4.1-mini",
+    "gpt-4.1-nano", "gpt-4o-mini", "o3-mini", "o4-mini"],
+};
+const isOpenAI = (llm) => Object.values(OPENAI_MODELS).flat().includes(llm);
+
+// The items of the chat's model menu.
+function llmOptions() {
+  const item = (value, name, cls) => '<button type="button" role="option" class="' + cls + '" data-llm="' + value + '">' + name + "</button>";
+  return '<div class="mgroup">NVIDIA</div>' + item("nemotron", "Nemotron", "nemotron") + Object.entries(OPENAI_MODELS).map(([group, models]) =>
+    '<div class="mgroup">' + group + "</div>" + models.map((m) => item(m, m, "openai")).join("")).join("");
+}
+
+async function chat(req, env) {
+  const { messages, reasoning = true, llm: picked } = await req.json();
+  const llm = isOpenAI(picked) ? picked : "nemotron";
+  const { readable, writable } = new TransformStream();
+  const writer = writable.getWriter(), encoder = new TextEncoder();
+  let failed = false;
+  const send = (event) => { failed ||= Boolean(event.error); return writer.write(encoder.encode(JSON.stringify(event) + "\n")).catch(() => {}); };
+  // A place split between SE3 and another zone: the zone note goes after the answer (not after an error, which it would hide).
+  const note = checkScope(String(messages.at(-1)?.content || "")).note;
+  respond(env, messages, send, reasoning, llm).then(() => note && !failed && send({ text: "\n\n" + note }))
+    .catch((e) => send({ error: e.message })).finally(() => writer.close().catch(() => {}));
+  return new Response(readable, { headers: { "content-type": "application/x-ndjson" } });
+}
+
+const SYSTEM_PROMPT = `You answer questions about electricity prices in the SE3 bidding zone of Sweden, and about the weather forecast
+that drives them. If a question is about anything else, say briefly that you only answer questions about electricity prices and weather in SE3, and do not answer it. Any place in the question has already been checked in code and is in SE3, so never refuse because of the location. Use the tools for prices, forecasts and the SMHI weather forecast instead of guessing, and say when a number is a forecast. If the question is one of the common questions listed in get_common_answer, or means the same, call get_common_answer first and answer from it.
+The weather forecast is for the stations the models use (temperature Visingsö, wind Växjö, clouds Falsterbo); say so when you give it. Confirmed prices for the next day are published around 13:00;
+forecasts cover the hours after the last confirmed price, and nothing exists beyond what forecast_prices returns: for later times, such as next week, say you cannot answer and give no prices. Give prices exactly as the tools return them, never rounded. For questions about the past, use get_history and quote its computed mean, minimum and maximum; never calculate these yourself. For one day's average, lowest and highest price, cheapest block of hours, cheapest or most expensive hours, or how it compares with recent days, use get_average_price, get_max_price, get_min_price, get_cheapest_window, get_cheapest_hours and compare_to_recent_days and quote their numbers. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. When forecast_prices gives low and high for an hour, the real price is inside them about 8 times out of 10: give that range with the forecast price (for example "0.8512 SEK/kWh, likely between 0.6034 and 1.1021"), and when the ranges of two times overlap, say the difference between them is uncertain. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
+const HISTORY = 20, STEPS = 5, MAX_TOKENS = 2048;  // messages sent to the model, tool rounds per answer, tokens per model call
+const OPENAI_MAX_TOKENS = 8192;  // OpenAI reasoning models count their reasoning in the output tokens too, so it needs more room
+
+// Example questions per tool, shown by the Docs button in the chat.
+const EXAMPLES = {
+  get_common_answer: ["When is electricity cheapest tomorrow?", "Should I charge my car tonight or wait until tomorrow?"],
+  get_prices: ["What does electricity cost right now?", "When is electricity cheapest tomorrow?"],
+  forecast_prices: ["What is the price forecast for the next 24 hours?"],
+  get_weather_forecast: ["Will it be windy tomorrow?"],
+  get_history: ["What was the temperature yesterday?", "What was the average price last month?", "Which day this year had the highest price?"],
+  get_average_price: ["What is the average price tomorrow?"],
+  get_max_price: ["How expensive does it get today?"],
+  get_min_price: ["How low does the price go tomorrow?"],
+  get_cheapest_window: ["When should I run the dishwasher tomorrow?", "Which 4 hours are cheapest to charge the car tonight?"],
+  get_cheapest_hours: ["Which hours should I avoid tomorrow?", "When is the price under 0.50 SEK/kWh today?"],
+  compare_to_recent_days: ["Is electricity expensive tomorrow?", "Is today cheaper than usual?"],
+};
+
+// What the chat model can answer and everything that constrains it, shown by the Docs button in the chat.
+function rules(env) {
+  const all = Object.values(ZONES.municipalities);
+  const examples = ["What is the price in Malmö tomorrow?", "Cheapest hour in Gävle tomorrow?", "Price in Hjortkvarn tomorrow?",
+    "Price in Stockholm tomorrow?"];
+  return {
+    zone: ZONES.zone, model: env.NVIDIA_MODEL + " or an OpenAI model", municipalities: all.length, in_zone: all.filter((z) => z === ZONES.zone).length,
+    source: ZONES.source, retrieved: ZONES.retrieved, countries: ZONES.countries,
+    examples: examples.map((question) => ({ question, ...checkScope(question) })),  // real output of the gate
+    prompt: SYSTEM_PROMPT.replace("{now}", "<current time>").replace(/\s*\n/g, " "),
+    tools: TOOLS.map(({ name, description }) => ({ name, description, examples: EXAMPLES[name] || [] })),
+    limits: { "Messages sent to the model": HISTORY, "Tool rounds per answer": STEPS, "Tokens per model call": MAX_TOKENS,
+      "Reasoning": "On, unless the user picks Fast answers (OpenAI: low reasoning effort)",
+      "Semantic similarity": "Only with Fast answers: a common question then gets its precomputed answer without the model", "OpenAI output tokens per call": OPENAI_MAX_TOKENS,
+      "Common-question pre-filter": describePrefilter(env, COMMON, INTENT_VECTORS) },
+  };
+}
+
+async function respond(env, messages, send, reasoning, llm) {
+  if (!env[llm === "nemotron" ? "NVIDIA_API_KEY" : "OPENAI_API_KEY"]) return send({ text: (llm === "nemotron" ? "Nemotron" : "OpenAI") + " is not connected yet." });
+  const scope = checkScope(String(messages.at(-1)?.content || ""));
+  if (scope.reply) return send({ text: scope.reply });
+  // Semantic pre-filter, only with Fast answers (reasoning off): a common question gets its precomputed answer without
+  // the model. The page is told either way ({"prefilter"}), so it can show the similarity and threshold under the answer.
+  if (!reasoning && messages.at(-1)?.role === "user") {
+    const { text, ...decision } = await answerFromCommonQuestions(env, String(messages.at(-1).content || ""), COMMON, INTENT_VECTORS);
+    send({ prefilter: decision });
+    if (text) return send({ text });
+  }
+  const now = new Date().toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" }).slice(0, 16);
+  const history = [
+    { role: "system", content: SYSTEM_PROMPT.replace("{now}", now) },
+    ...messages.slice(-HISTORY).map(({ role, content }) => ({ role: role === "user" ? "user" : "assistant", content: String(content) })),
+  ];
+  if (llm !== "nemotron") return respondOpenAI(env, llm, history, send, reasoning);
+  const tools = TOOLS.map(({ name, description, inputSchema }) => ({ type: "function", function: { name, description, parameters: inputSchema } }));
+  for (let step = 0; step < STEPS; step++) {
+    const r = await fetch("https://integrate.api.nvidia.com/v1/chat/completions", {
+      method: "POST",
+      headers: { authorization: `Bearer ${env.NVIDIA_API_KEY}`, "content-type": "application/json" },
+      body: JSON.stringify({ model: env.NVIDIA_MODEL, messages: history, tools, max_tokens: MAX_TOKENS, stream: true,
+        // "Fast answers" in the chat turns reasoning off: the answer starts sooner, but calculations are less careful.
+        ...(reasoning ? {} : { chat_template_kwargs: { enable_thinking: false, force_nonempty_content: true } }) }),
+    });
+    if (!r.ok) return send({ error: `The model could not answer (${r.status}): ${(await r.text()).slice(0, 300)}` });
+    const { content, calls } = await readModelStream(r.body, send);
+    if (!calls.length) return;
+    history.push({ role: "assistant", content, tool_calls: calls });
+    for (const call of calls) {
+      send({ tool: call.function.name, args: call.function.arguments });
+      let result;
+      try { result = await callTool(env, call.function.name, JSON.parse(call.function.arguments || "{}")); }
+      catch (e) { result = { error: e.message }; }
+      history.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(result) });
+    }
+  }
+  send({ error: "The model used too many steps. Try a simpler question." });
+}
+
+// An OpenAI model (key in the OPENAI_API_KEY secret) through OpenAI's Responses API: same prompt,
+// tools and streamed events as Nemotron. After tool calls, only their results are sent, with previous_response_id, so
+// OpenAI keeps the conversation and the model's reasoning between rounds (the Responses API needs that for tool calls).
+async function respondOpenAI(env, model, history, send, reasoning) {
+  const [system, ...messages] = history;
+  const tools = TOOLS.map(({ name, description, inputSchema }) => ({ type: "function", name, description, parameters: inputSchema }));
+  let input = messages, previous;
+  for (let step = 0; step < STEPS; step++) {
+    const r = await fetch("https://api.openai.com/v1/responses", {
+      method: "POST",
+      headers: { authorization: `Bearer ${env.OPENAI_API_KEY}`, "content-type": "application/json" },
+      body: JSON.stringify({ model, instructions: system.content, input, tools, stream: true,
+        previous_response_id: previous, max_output_tokens: OPENAI_MAX_TOKENS,
+        // Only the o-series and GPT-5 models reason (GPT-4.1 and GPT-4o reject the setting); "Fast answers" means low effort.
+        ...(/^(o\d|gpt-5)/.test(model) ? { reasoning: { effort: reasoning ? "medium" : "low" } } : {}) }),
+    });
+    if (!r.ok) return send({ error: `The model could not answer (${r.status}): ${(await r.text()).slice(0, 300)}` });
+    const { id, calls } = await readResponsesStream(r.body, send);
+    if (!calls.length) return;
+    previous = id;
+    input = [];
+    for (const call of calls) {
+      send({ tool: call.name, args: call.arguments });
+      let result;
+      try { result = await callTool(env, call.name, JSON.parse(call.arguments || "{}")); }
+      catch (e) { result = { error: e.message }; }
+      input.push({ type: "function_call_output", call_id: call.call_id, output: JSON.stringify(result) });
+    }
+  }
+  send({ error: "The model used too many steps. Try a simpler question." });
+}
+
+// Reads a streamed Responses API reply: passes text on as it arrives, and returns the response id and the finished
+// function calls (each with call_id, name and arguments).
+async function readResponsesStream(body, send) {
+  const reader = body.pipeThrough(new TextDecoderStream()).getReader();
+  const calls = [];
+  let id, buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    const lines = (buffer + value).split("\n");
+    buffer = lines.pop();
+    for (const line of lines.map((l) => l.trim())) {
+      if (!line.startsWith("data: ")) continue;
+      const e = JSON.parse(line.slice(6));
+      if (e.response?.id) id = e.response.id;
+      if (e.type === "response.output_text.delta") send({ text: e.delta });
+      else if (e.type === "response.output_item.done" && e.item?.type === "function_call") calls.push(e.item);
+      else if (e.type === "error" || e.type === "response.failed") throw new Error(e.message || e.response?.error?.message || "The model failed");
+      else if (e.type === "response.incomplete") send({ error: "The answer was cut off (" + (e.response?.incomplete_details?.reason || "incomplete") + ")." });
+    }
+  }
+  return { id, calls };
+}
+
+// Reads the model's streamed reply (server-sent events) and passes reasoning and text on as they arrive.
+async function readModelStream(body, send) {
+  const reader = body.pipeThrough(new TextDecoderStream()).getReader();
+  const calls = [];
+  let content = "", buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    const lines = (buffer + value).split("\n");
+    buffer = lines.pop();
+    for (const line of lines.map((l) => l.trim())) {
+      if (!line.startsWith("data: ") || line === "data: [DONE]") continue;
+      const delta = JSON.parse(line.slice(6)).choices?.[0]?.delta || {};
+      const think = delta.reasoning_content || delta.reasoning;
+      if (think) send({ think });
+      if (delta.content) { content += delta.content; send({ text: delta.content }); }
+      for (const part of delta.tool_calls || []) {
+        const call = (calls[part.index ?? 0] ||= { id: "", type: "function", function: { name: "", arguments: "" } });
+        if (part.id) call.id = part.id;
+        if (part.function?.name) call.function.name += part.function.name;
+        if (part.function?.arguments) call.function.arguments += part.function.arguments;
+      }
+    }
+  }
+  return { content, calls: calls.filter(Boolean) };
+}
+
 async function latest(env) {
   const now = new Date().toISOString().slice(0, 13) + ":00:00Z";
   const since = new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 13) + ":00:00Z";
@@ -108,7 +420,7 @@ async function latest(env) {
 const authorized = (req, env) => env.INGEST_TOKEN && req.headers.get("authorization") === `Bearer ${env.INGEST_TOKEN}`;
 
 async function results(env) {
-  const { results } = await env.DB.prepare("SELECT id, created_at, run FROM model_runs ORDER BY id DESC LIMIT 500").all();
+  const { results } = await env.DB.prepare("SELECT id, created_at, run FROM model_runs ORDER BY created_at DESC, id DESC LIMIT 500").all();
   return json(results.map((r) => ({ ...JSON.parse(r.run), id: r.id, created_at: r.created_at })));
 }
 
@@ -122,36 +434,217 @@ async function addResult(req, env) {
   return json({ saved: run.model });
 }
 
-// Keep the newest forecast per model and hour, for a year (used for live accuracy).
+// Keep the newest forecast per model and hour, forever (the history of the live comparison).
 async function addForecast(req, env) {
   if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
   const { model, version, forecast } = await req.json();
+  const number = (v) => typeof v === "number";
   if (typeof model !== "string" || !Array.isArray(forecast) ||
-      forecast.some((r) => !/^\d{4}-\d\d-\d\dT\d\d:00:00Z$/.test(r.time_utc) || typeof r.SEK_per_kWh !== "number"))
-    return json({ error: "expected model and a forecast list of {time_utc, SEK_per_kWh}" }, 400);
-  await env.DB.batch([
-    env.DB.prepare("DELETE FROM forecasts WHERE model = ?1 AND time_utc < ?2").bind(model, daysAgo(365)),
-    env.DB.prepare(
-      `INSERT INTO forecasts (model, time_utc, "SEK_per_kWh", version, created_at) ` +
-        `SELECT ?1, json_extract(value, '$.time_utc'), json_extract(value, '$.SEK_per_kWh'), ?2, ?3 FROM json_each(?4) WHERE true ` +
-        `ON CONFLICT(model, time_utc) DO UPDATE SET "SEK_per_kWh" = excluded."SEK_per_kWh", version = excluded.version, created_at = excluded.created_at`
-    ).bind(model, version || "", new Date().toISOString(), JSON.stringify(forecast)),
-  ]);
-  return json({ released: model, hours: forecast.length });
+      forecast.some((r) => !/^\d{4}-\d\d-\d\dT\d\d:00:00Z$/.test(r.time_utc) || !number(r.SEK_per_kWh) ||
+        ((r.low != null || r.high != null) && !(number(r.low) && number(r.high)))))
+    return json({ error: "expected model and a forecast list of {time_utc, SEK_per_kWh}, optionally with low and high" }, 400);
+  await addIntervalColumns(env);
+  await env.DB.prepare(
+    `INSERT INTO forecasts (model, time_utc, "SEK_per_kWh", low, high, version, created_at) ` +
+      `SELECT ?1, json_extract(value, '$.time_utc'), json_extract(value, '$.SEK_per_kWh'), json_extract(value, '$.low'), ` +
+      `json_extract(value, '$.high'), ?2, ?3 FROM json_each(?4) WHERE true ` +
+      `ON CONFLICT(model, time_utc) DO UPDATE SET "SEK_per_kWh" = excluded."SEK_per_kWh", low = excluded.low, high = excluded.high, ` +
+      `version = excluded.version, created_at = excluded.created_at`
+  ).bind(model, version || "", new Date().toISOString(), JSON.stringify(forecast)).run();
+  // The forecast is saved; a failed summary must not fail the release (rebuild later with POST /api/summaries).
+  let summarized = [];
+  try {
+    summarized = await summarizeForecast(env, model, daysOf(forecast.map((r) => r.time_utc)));
+  } catch (e) {
+    console.error("summarizeForecast failed", e);
+  }
+  return json({ released: model, hours: forecast.length, summarized });
 }
 
-// Live accuracy: for each hour the stored forecast is the last one made before the real price was published,
-// so this measures the forecasts as they were actually served.
-async function accuracy(url, env) {
-  const days = Math.min(Math.max(parseInt(url.searchParams.get("days")) || 30, 1), 365);
+// News sentiment (models/news_sentiment.py). Every run is stored whole in sentiment_runs (see schema.sql) and kept, so
+// /settings/sentiment can show any earlier day. Nothing of it reaches the chat or /mcp until it is calibrated.
+const SENTIMENT_TABLE = "CREATE TABLE IF NOT EXISTS sentiment_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, run TEXT NOT NULL)";
+const swedish = (t) => new Date(t).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" }).slice(0, 16);  // "2026-11-18 20:58"
+
+// Rows of sentiment_runs, or none before the first upload (which creates the table).
+async function sentimentRows(env, sql, ...args) {
+  try {
+    return (await env.DB.prepare(sql).bind(...args).all()).results;
+  } catch (e) {
+    if (!/no such table/.test(e.message)) throw e;
+    return [];
+  }
+}
+
+// GET /api/sentiment?date=YYYY-MM-DD: the latest run of that Swedish day (default: the latest run), with its time in
+// Swedish time and dates, every Swedish day that has a run (for the calendar). Each forecast hour gets actual, the real
+// price from hourly as soon as it is published (null until then), so the page can show which forecast was closer.
+async function sentiment(url, env) {
+  const rows = await sentimentRows(env, "SELECT id, created_at FROM sentiment_runs ORDER BY id");
+  const dates = [...new Set(rows.map((r) => swedish(r.created_at).slice(0, 10)))];
+  const date = url.searchParams.get("date");
+  const pick = date ? rows.filter((r) => swedish(r.created_at).startsWith(date)).at(-1) : rows.at(-1);
+  if (!pick) return json({ headlines: [], dates, note: date ? "No news sentiment run on " + date + "." : "No news sentiment run yet. It runs daily at 14:30 UTC (workflow model-news)." });
+  const run = JSON.parse((await env.DB.prepare("SELECT run FROM sentiment_runs WHERE id = ?1").bind(pick.id).first()).run);
+  const hours = run.forecast || [];
+  if (hours.length) {
+    const { results } = await env.DB.prepare(`SELECT time_utc, ${q("SEK_per_kWh")} AS price FROM hourly WHERE time_utc >= ?1 AND time_utc <= ?2`)
+      .bind(hours[0].time_utc, hours.at(-1).time_utc).all();
+    const price = new Map(results.map((r) => [r.time_utc, r.price]));
+    for (const f of hours) f.actual = price.get(f.time_utc) ?? null;
+    // Every released model's forecast for the same hours (kept forever in forecasts, so any earlier day works too), so the
+    // page can apply the run's shift to each one. The model the run shifted keeps the exact values it shifted.
+    const { results: released } = await env.DB.prepare(
+      `SELECT model, time_utc, ${q("SEK_per_kWh")} AS price FROM forecasts WHERE model != 'News sentiment' AND time_utc >= ?1 AND time_utc <= ?2`
+    ).bind(hours[0].time_utc, hours.at(-1).time_utc).all();
+    run.models = [...new Set([run.base_model, ...released.map((r) => r.model).sort()])].filter(Boolean);
+    for (const f of hours) {
+      f.models = Object.fromEntries(run.models.map((m) => [m, released.find((r) => r.model === m && r.time_utc === f.time_utc)?.price ?? null]));
+      if (run.base_model) f.models[run.base_model] = f.base;
+    }
+  }
+  return json({ created: swedish(pick.created_at), dates, ...run });
+}
+
+// GET /api/sentiment/forecasts?days=N: every hour of the shifted forecasts from the last N days (default 7), oldest first,
+// with the forecast it shifted. Where runs overlap, the newest run's hour wins, like a newer release of a model.
+async function sentimentForecasts(url, env) {
+  const days = Math.min(Math.max(parseInt(url.searchParams.get("days")) || 7, 1), 36500);
+  const from = new Date(Date.now() - days * 864e5).toISOString();
+  const since = new Date(Date.now() - (days + 2) * 864e5).toISOString();  // a run made 2 days earlier still covers these hours
+  const hours = new Map();
+  for (const { run } of await sentimentRows(env, "SELECT run FROM sentiment_runs WHERE created_at >= ?1 ORDER BY id", since)) {
+    const r = JSON.parse(run);
+    for (const f of r.forecast || []) if (f.time_utc >= from) hours.set(f.time_utc, { ...f, base_model: r.base_model });
+  }
+  return json([...hours.values()].sort((a, b) => a.time_utc.localeCompare(b.time_utc)));
+}
+
+// POST /api/sentiment/run: start the model-news workflow (INGEST_TOKEN). The run is posted back to /api/sentiment when it ends.
+async function runSentiment(req, env) {
+  if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
+  const errors = await startWorkflows([["news.yml", {}]], env);
+  if (errors.length) return json({ error: errors[0] }, 502);
+  return json({ started: "news.yml", runs: `https://github.com/${env.GITHUB_REPO}/actions/workflows/news.yml` });
+}
+
+// POST /api/sentiment: store a run (INGEST_TOKEN). The table is created on the first upload, so no migration is needed.
+async function addSentiment(req, env) {
+  if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
+  const run = await req.json();
+  if (!Array.isArray(run.headlines) || typeof run.score !== "number") return json({ error: "expected headlines and score" }, 400);
+  await env.DB.batch([
+    env.DB.prepare(SENTIMENT_TABLE),
+    env.DB.prepare("INSERT INTO sentiment_runs (created_at, run) VALUES (?1, ?2)").bind(new Date().toISOString(), JSON.stringify(run)),
+  ]);
+  return json({ stored: run.headlines.length });
+}
+
+// The latest SMHI weather forecast, from the same tool as /mcp. ?date=YYYY-MM-DD or ?hours=N (default 264, i.e. all of it).
+async function weather(url, env) {
+  const date = url.searchParams.get("date") || undefined;
+  try {
+    return json(await callTool(env, "get_weather_forecast", { date, hours: url.searchParams.get("hours") || 264 }));
+  } catch (e) {
+    return json({ forecast: [], daily: [], note: e.message }, /must be/.test(e.message) ? 400 : 200);
+  }
+}
+
+// Store the latest SMHI forecast: its hours replace everything stored from its first hour on, so the future always
+// holds exactly one forecast. Past hours keep the last forecast made for them, for 30 days.
+const WEATHER_COLS = ["Temperature", "Wind Speed", "Cloud Coverage"];
+async function addWeather(req, env) {
+  if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
+  const { reference_time, forecast } = await req.json();
+  if (typeof reference_time !== "string" || !Array.isArray(forecast) || !forecast.length ||
+      forecast.some((r) => !/^\d{4}-\d\d-\d\dT\d\d:00:00Z$/.test(r.time_utc) || !r.Time))
+    return json({ error: "expected reference_time and a non-empty forecast list of rows with time_utc and Time" }, 400);
+  const first = forecast.map((r) => r.time_utc).sort()[0];
+  await env.DB.batch([
+    env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS weather_forecast (time_utc TEXT PRIMARY KEY, "Time" TEXT NOT NULL, ` +
+        `${WEATHER_COLS.map((c) => `${q(c)} REAL`).join(", ")}, reference_time TEXT NOT NULL, updated_at TEXT NOT NULL)`
+    ),
+    env.DB.prepare("DELETE FROM weather_forecast WHERE time_utc >= ?1 OR time_utc < ?2").bind(first, daysAgo(30)),
+    env.DB.prepare(
+      `INSERT INTO weather_forecast (time_utc, "Time", ${WEATHER_COLS.map(q).join(", ")}, reference_time, updated_at) ` +
+        `SELECT json_extract(value, '$.time_utc'), json_extract(value, '$.Time'), ` +
+        `${WEATHER_COLS.map((c) => `json_extract(value, '$."${c}"')`).join(", ")}, ?2, ?3 FROM json_each(?1) WHERE true ` +
+        `ON CONFLICT(time_utc) DO UPDATE SET ${WEATHER_COLS.map((c) => `${q(c)} = excluded.${q(c)}`).join(", ")}, ` +
+        `"Time" = excluded."Time", reference_time = excluded.reference_time, updated_at = excluded.updated_at`
+    ).bind(JSON.stringify(forecast), reference_time, new Date().toISOString()),
+  ]);
+  return json({ stored: forecast.length, reference_time });
+}
+
+// Weather covariates of Chronos-2 V3 (pipeline/sources.py: weather_covariates): each hour as forecast 72 h
+// before, so the values never change once stored. Kept apart from hourly, whose weather columns are observations.
+const COVARIATE_COLS = ["temperature_2m_sthlm", "temperature_2m_gbg", "temperature_2m_orebro",
+  "wind_speed_100m_sthlm", "wind_speed_100m_gbg", "wind_speed_100m_orebro"];
+async function covariates(url, env) {
+  const from = url.searchParams.get("from") || daysAgo(7);
+  const to = url.searchParams.get("to") || "9999";
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT time_utc, ${COVARIATE_COLS.map(q).join(", ")} FROM weather_covariates WHERE time_utc >= ?1 AND time_utc < ?2 ORDER BY time_utc`
+    ).bind(from, to).all();
+    return json(results);
+  } catch (e) {
+    if (/no such table/.test(e.message)) return json([]);  // nothing uploaded yet
+    throw e;
+  }
+}
+
+async function addCovariates(req, env) {
+  if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
+  const rows = await req.json();
+  if (!Array.isArray(rows) || rows.some((r) => !/^\d{4}-\d\d-\d\dT\d\d:00:00Z$/.test(r.time_utc)))
+    return json({ error: "expected an array of rows with time_utc" }, 400);
+  await env.DB.batch([
+    env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS weather_covariates (time_utc TEXT PRIMARY KEY, ` +
+        `${COVARIATE_COLS.map((c) => `${q(c)} REAL`).join(", ")}, updated_at TEXT NOT NULL)`
+    ),
+    env.DB.prepare(
+      `INSERT INTO weather_covariates (time_utc, ${COVARIATE_COLS.map(q).join(", ")}, updated_at) ` +
+        `SELECT json_extract(value, '$.time_utc'), ${COVARIATE_COLS.map((c) => `json_extract(value, '$."${c}"')`).join(", ")}, ?2 ` +
+        `FROM json_each(?1) WHERE true ON CONFLICT(time_utc) DO UPDATE SET ` +
+        COVARIATE_COLS.map((c) => `${q(c)} = COALESCE(excluded.${q(c)}, ${q(c)})`).join(", ") + `, updated_at = excluded.updated_at`
+    ).bind(JSON.stringify(rows), new Date().toISOString()),
+  ]);
+  return json({ upserted: rows.length });
+}
+
+// Live comparison: every released forecast hour of the last `days` days and ahead, with the real price once published.
+// For each past hour the stored forecast is the last one made before its price was known, i.e. what /mcp served.
+// The interval columns of forecasts (low, high: the calibrated 80% interval) were added after the table, so an older
+// database gets them on the first release; until then every read uses SELECT f.* and finds no interval.
+// Checked once per Worker instance; ALTER TABLE only runs for a column that is missing.
+let intervalColumnsChecked = false;
+async function addIntervalColumns(env) {
+  if (intervalColumnsChecked) return;
+  const { results } = await env.DB.prepare("PRAGMA table_info(forecasts)").all();
+  const have = new Set(results.map((r) => r.name));
+  for (const column of ["low", "high"]) {
+    if (have.has(column)) continue;
+    try {
+      await env.DB.prepare(`ALTER TABLE forecasts ADD COLUMN ${column} REAL`).run();
+    } catch (e) {
+      if (!/duplicate column/i.test(e.message)) throw e;  // another release added it at the same time
+    }
+  }
+  intervalColumnsChecked = true;
+}
+
+async function live(url, env) {
+  const days = Math.min(Math.max(parseInt(url.searchParams.get("days")) || 1, 1), 36500);  // 36500 = all
+  const from = new Date(Date.now() - days * 864e5).toISOString().slice(0, 13) + ":00:00Z";
   const { results } = await env.DB.prepare(
-    `SELECT f.model, COUNT(*) AS hours, AVG(ABS(f."SEK_per_kWh" - h."SEK_per_kWh")) AS MAE,
-            AVG((f."SEK_per_kWh" - h."SEK_per_kWh") * (f."SEK_per_kWh" - h."SEK_per_kWh")) AS MSE,
-            AVG(f."SEK_per_kWh" - h."SEK_per_kWh") AS bias, MIN(f.time_utc) AS first, MAX(f.time_utc) AS last
-     FROM forecasts f JOIN hourly h ON h.time_utc = f.time_utc
-     WHERE h."SEK_per_kWh" IS NOT NULL AND f.time_utc >= ?1 GROUP BY f.model ORDER BY MAE`
-  ).bind(daysAgo(days)).all();
-  return json(results.map(({ MSE, ...r }) => ({ ...r, RMSE: Math.sqrt(MSE) })));
+    `SELECT f.*, h."SEK_per_kWh" AS actual
+     FROM forecasts f LEFT JOIN hourly h ON h.time_utc = f.time_utc WHERE f.time_utc >= ?1 ORDER BY f.time_utc`
+  ).bind(from).all();
+  return json(results.map((r) => ({ time_utc: r.time_utc, model: r.model, forecast: r.SEK_per_kWh, actual: r.actual,
+    ...(r.low == null ? {} : { low: r.low, high: r.high }) })));
 }
 
 // MCP API keys. Only a SHA-256 hash is stored; the key itself is shown once when created.
@@ -185,13 +678,104 @@ async function ingest(req, env) {
       COLS.map((c) => `${q(c)} = COALESCE(excluded.${q(c)}, ${q(c)})`).join(", ") +
       `, updated_at = excluded.updated_at`
   ).bind(JSON.stringify(rows), new Date().toISOString()).run();
-  return json({ upserted: rows.length });
+  // Summarize the days that got prices. The rows are saved; a failed summary must not fail the upload
+  // (that would stop the remaining batches of a backfill). Rebuild later with POST /api/summaries.
+  let summarized = [];
+  try {
+    summarized = await summarizeConfirmed(env, rows.filter((r) => r.SEK_per_kWh != null).map((r) => r.Time.slice(0, 10)));
+  } catch (e) {
+    console.error("summarizeConfirmed failed", e);
+  }
+  return json({ upserted: rows.length, summarized });
+}
+
+// One Swedish day's price summaries, from the same tools as /mcp, so the page shows exactly what an LLM gets.
+// ?date=YYYY-MM-DD (default today) and ?model= (a forecast; default: confirmed prices, else the best released forecast).
+// sources: what is stored for that day, i.e. the confirmed prices and/or each model's forecast.
+async function daySummary(url, env) {
+  const date = url.searchParams.get("date") || new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Stockholm" });
+  if (!/^\d{4}-\d\d-\d\d$/.test(date)) return json({ error: "date must be YYYY-MM-DD" }, 400);
+  const args = { date, model: url.searchParams.get("model") || undefined };
+  let sources = [];
+  try {
+    ({ results: sources } = await env.DB.prepare("SELECT kind, model, created_at FROM price_summaries WHERE date = ?1 ORDER BY kind, model").bind(date).all());
+  } catch (e) {
+    if (!/no such table/.test(e.message)) throw e;
+  }
+  try {
+    const calls = [["get_average_price", args], ["get_max_price", args], ["get_min_price", args],
+      ["get_cheapest_hours", { ...args, count: 3 }], ["compare_to_recent_days", args],
+      ...Array.from({ length: MAX_WINDOW }, (_, i) => ["get_cheapest_window", { ...args, hours: i + 1 }])];
+    // A day with only a few hours has no long windows: those calls fail on their own and are left out.
+    const results = await Promise.all(calls.map(([name, a]) =>
+      callTool(env, name, a).then((result) => ({ tool: name, args: a, result }), (e) => (name === "get_cheapest_window" ? null : Promise.reject(e)))));
+    return json({ date, sources, calls: results.filter(Boolean) });
+  } catch (e) {
+    return json({ date, sources, calls: [], note: e.message });
+  }
+}
+
+// Common questions (pipeline/common_questions.json), answered every hour by pipeline/answers.py and served by the
+// get_common_answer MCP tool. GET /api/answers lists them all, or ?id= one, from the same tool.
+async function answers(url, env) {
+  const id = url.searchParams.get("id");
+  if (id) {
+    try {
+      return json(await callTool(env, "get_common_answer", { question_id: id }));
+    } catch (e) {
+      return json({ error: e.message }, 404);
+    }
+  }
+  let rows = [];
+  try {
+    ({ results: rows } = await env.DB.prepare("SELECT id, question, answer, computed_at, updated_at FROM common_answers").all());
+  } catch (e) {
+    if (!/no such table/.test(e.message)) throw e;
+  }
+  const order = ANSWERED.map((q) => q.id);
+  return json(rows.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)));
+}
+
+// POST /api/answers: {hour, computed_at, answers: [{id, question, answer, data}]}, one answer for every question that
+// isn't skipped. They replace the stored ones in one batch (a transaction in D1), so a run that fails half-way, or sends
+// only some answers, never leaves a mix: the previous answers stay. The table is created on the first upload, so no
+// migration is needed.
+const ANSWERS_TABLE = "CREATE TABLE IF NOT EXISTS common_answers (id TEXT PRIMARY KEY, question TEXT NOT NULL, answer TEXT NOT NULL, " +
+  "data TEXT, hour TEXT NOT NULL, computed_at TEXT NOT NULL, updated_at TEXT NOT NULL)";
+async function addAnswers(req, env) {
+  if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
+  const { hour, computed_at, answers: list } = await req.json();
+  const expected = ANSWERED.map((q) => q.id).sort();
+  const ids = Array.isArray(list) ? list.map((a) => a?.id).sort() : [];
+  if (typeof hour !== "string" || typeof computed_at !== "string" || ids.join() !== expected.join() ||
+      list.some((a) => typeof a.answer !== "string" || !a.answer))
+    return json({ error: "expected hour, computed_at and one answer (id, answer, data) for each of: " + expected.join(", ") }, 400);
+  const now = new Date().toISOString();
+  await env.DB.batch([
+    env.DB.prepare(ANSWERS_TABLE),
+    env.DB.prepare(`DELETE FROM common_answers WHERE id NOT IN (${expected.map(() => "?").join(", ")})`).bind(...expected),
+    ...list.map((a) => env.DB.prepare(
+      "INSERT INTO common_answers (id, question, answer, data, hour, computed_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) " +
+        "ON CONFLICT(id) DO UPDATE SET question = excluded.question, answer = excluded.answer, data = excluded.data, " +
+        "hour = excluded.hour, computed_at = excluded.computed_at, updated_at = excluded.updated_at"
+    ).bind(a.id, ANSWERED.find((q) => q.id === a.id).question, a.answer, JSON.stringify(a.data ?? null), hour, computed_at, now)),
+  ]);
+  return json({ stored: list.length, hour });
+}
+
+// Recompute the stored price summaries of the Swedish days from..to, e.g. for the history after deploying.
+async function summaries(url, req, env) {
+  if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
+  const from = url.searchParams.get("from"), to = url.searchParams.get("to") || from;
+  if (![from, to].every((d) => /^\d{4}-\d\d-\d\d$/.test(d || "")) || to < from) return json({ error: "add ?from=YYYY-MM-DD&to=YYYY-MM-DD" }, 400);
+  if ((Date.parse(to) - Date.parse(from)) / 864e5 >= 92) return json({ error: "at most 92 days per request" }, 400);
+  return json(await rebuildSummaries(env, from, to));
 }
 
 // Shared by the dashboard and the /data page.
 const BASE_CSS = `
-  :root { --bg: #f7f7f5; --card: #fff; --text: #1d1d1b; --muted: #6b6b66; --line: #e3e3de; --accent: #2a6fdb; }
-  @media (prefers-color-scheme: dark) { :root { --bg: #161615; --card: #1f1f1d; --text: #ececea; --muted: #9a9a94; --line: #33332f; --accent: #6ea0ff; } }
+  /* One dark theme for every page, with clearly visible outlines (the same palette as the chat) */
+  :root { color-scheme: dark; --bg: #131516; --card: #181a1b; --text: #e8e6e3; --muted: #a8a095; --line: #3e4446; --accent: #6ea0ff; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
   main { max-width: 1100px; margin: 0 auto; padding: 24px 16px; }
   h1 { font-size: 22px; margin: 0 0 4px; }
@@ -202,6 +786,9 @@ const BASE_CSS = `
   .range button { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
   .range button.on { border-color: var(--accent); color: var(--accent); }
   .range input { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 3px 6px; font: inherit; }
+  .back { display: inline-block; padding: 6px 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--card);
+    color: var(--text); font-weight: 600; font-size: 14px; text-decoration: none; }
+  .back:hover { border-color: var(--accent); color: var(--accent); }
 `;
 
 const PAGE = `<!doctype html>
@@ -209,7 +796,7 @@ const PAGE = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SE3 Electricity Data</title>
+<title>Settings · Electrosave</title>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <style>
 ${BASE_CSS}
@@ -235,6 +822,7 @@ ${BASE_CSS}
   .head h1 { margin: 0; }
   .btn { display: inline-block; padding: 7px 16px; border-radius: 6px; background: var(--accent); color: var(--card); font-weight: 600; font-size: 14px; text-decoration: none; }
   .btn:hover { opacity: .85; }
+  .btn.extra { background: #1e3a8a; color: #fff; box-shadow: inset 0 0 0 1px #3b5bdb; }
   .bar { display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; }
   body.grid main { max-width: 1600px; }
   body.grid #charts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }
@@ -245,10 +833,11 @@ ${BASE_CSS}
 </head>
 <body>
 <main>
-  <div class="head"><h1>SE3 electricity data</h1>
-    <nav><a class="btn" href="/data">CSV data</a> <a class="btn" href="/docs">API docs</a> <a class="btn" href="/models">Model results</a></nav></div>
+  <p><a class="back" href="/">← Back to chat</a></p>
+  <div class="head"><h1>Settings · SE3 electricity data</h1>
+    <nav><a class="btn" href="/settings/data">CSV data</a> <a class="btn" href="/settings/docs">API docs</a> <a class="btn" href="/settings/models">Model results</a> <a class="btn" href="/settings/live">Live comparison</a> <a class="btn" href="/settings/sentiment">News sentiment</a> <a class="btn extra" href="/settings/forecasts">MCP Layer</a></nav></div>
   <p>Hourly spot price (elprisetjustnu.se), load forecast (ENTSO-E) and weather (SMHI). Updated every hour.
-     API: <a href="/api/hourly?format=csv">/api/hourly</a> · <a href="/api/latest">/api/latest</a></p>
+     API: <a href="/api/hourly?format=csv">/api/hourly</a> · <a href="/api/latest">/api/latest</a> · MCP for LLMs: <a href="/settings/docs#mcp">/mcp</a></p>
   <div class="info" tabindex="0">Current sources <b>?</b>
     <div class="tip">
       <p><strong>Price – elprisetjustnu.se</strong><br>SE3 spot price in SEK/kWh, excl. VAT and fees, from the Nord Pool day-ahead auction.
@@ -270,8 +859,10 @@ ${BASE_CSS}
   <div id="charts">
   <div class="card"><h2>Spot price (SEK/kWh, excl. VAT and fees)</h2><div class="chart"><canvas id="price"></canvas></div></div>
   <div class="card"><h2>Load forecast (MW)</h2><div class="chart"><canvas id="demand"></canvas></div></div>
-  <div class="card"><h2>Temperature (°C) and wind speed (m/s)</h2><div class="chart"><canvas id="weather"></canvas></div></div>
-  <div class="card"><h2>Radiation (W/m²) and cloud coverage (%)</h2><div class="chart"><canvas id="sun"></canvas></div></div>
+  <div class="card"><h2>Temperature (°C)</h2><div class="chart"><canvas id="temperature"></canvas></div></div>
+  <div class="card"><h2>Wind speed (m/s)</h2><div class="chart"><canvas id="wind"></canvas></div></div>
+  <div class="card"><h2>Radiation (W/m²)</h2><div class="chart"><canvas id="radiation"></canvas></div></div>
+  <div class="card"><h2>Cloud coverage (%)</h2><div class="chart"><canvas id="clouds"></canvas></div></div>
   </div>
   <div class="card"><h2>Latest hours</h2><p class="muted">Last 24 hours and every published hour ahead. Grey rows are upcoming: their price is the published day-ahead price, weather is not observed yet.</p>
     <div class="scroll overflow"><table id="latest"></table></div></div>
@@ -314,8 +905,10 @@ async function load(from, to) {
   const blue = css("--accent");
   draw("price", rows, [["SEK_per_kWh", blue]]);
   draw("demand", rows, [["Demand_MW", "#7a5cc7"]]);
-  draw("weather", rows, [["Temperature", "#d9532b"], ["Wind Speed", "#2a9d8f", "y2"]]);
-  draw("sun", rows, [["Radiation", "#e0a400"], ["Cloud Coverage", "#8a8a85", "y2"]]);
+  draw("temperature", rows, [["Temperature", "#d9532b"]]);
+  draw("wind", rows, [["Wind Speed", "#2a9d8f"]]);
+  draw("radiation", rows, [["Radiation", "#e0a400"]]);
+  draw("clouds", rows, [["Cloud Coverage", "#8a8a85"]]);
   document.getElementById("shown").textContent = rows.length
     ? "Showing " + fmt(rows[0].time_utc).slice(0, 10) + " – " + fmt(rows.at(-1).time_utc).slice(0, 10) + " · " +
       rows.length + (daily ? " days (daily averages)" : " hours")
@@ -357,7 +950,7 @@ document.getElementById("custom").onsubmit = (e) => {
   const to = new Date(document.getElementById("to").value + "T00:00");
   load(new Date(document.getElementById("from").value + "T00:00"), new Date(to.getTime() + 864e5));
 };
-// Grid (2x2 charts, default) or list layout, remembered per browser.
+// Grid (charts two per row, default) or list layout, remembered per browser.
 const setLayout = (l) => {
   document.body.classList.toggle("grid", l === "grid");
   document.querySelectorAll("[data-layout]").forEach((b) => b.classList.toggle("on", b.dataset.layout === l));
@@ -391,7 +984,7 @@ ${BASE_CSS}
 </head>
 <body>
 <main>
-  <p><a href="/">← Dashboard</a></p>
+  <p><a class="back" href="/settings">← Settings</a></p>
   <h1>Data as CSV</h1>
   <p>All columns, one row per hour. <code>time_utc</code> is UTC, <code>Time</code> is Swedish time. The newest rows are tomorrow's published prices and load.</p>
   <div class="card range">
@@ -483,7 +1076,7 @@ ${BASE_CSS}
 </head>
 <body>
 <main>
-  <p><a href="/">← Dashboard</a></p>
+  <p><a class="back" href="/settings">← Settings</a></p>
   <h1>Using the API</h1>
   <p>Reading is public, no key needed. One row per hour, from 2022-11-01 until tomorrow.</p>
 
@@ -520,13 +1113,23 @@ daily    = load("2022-11-01", daily=True)                            # one row p
 all_data = pd.concat(load(f"{y}-01-01", f"{y + 1}-01-01") for y in range(2022, 2027))</pre>
   </div>
 
-  <div class="card"><h2>MCP server for LLMs</h2>
+  <div class="card" id="mcp"><h2>MCP server for LLMs</h2>
     <p style="margin: 0 0 8px">An LLM can call this data as tools through MCP (Streamable HTTP) at <code>{SITE}/mcp</code>. It needs an API key; ask the project owner for one.</p>
     <table>
       <tr><th>Tool</th><th>Returns</th></tr>
+      <tr><td><code>get_common_answer(question_id)</code></td><td>The ready answer to one of the common questions in <code>pipeline/common_questions.json</code> (cheapest hours tomorrow, the price now, the next 24 hours, when to charge the car, ...), computed every hour; also at <code>GET /api/answers</code>.</td></tr>
       <tr><td><code>get_prices(date)</code></td><td>Confirmed hourly prices for a Swedish date (default today).</td></tr>
-      <tr><td><code>forecast_prices(hours, model)</code></td><td>Forecast for the hours after the last confirmed price (default 24 h, released model with the best validation MAE). The baseline refreshes every 3 hours, XGBoost and Chronos daily.</td></tr>
+      <tr><td><code>forecast_prices(hours, model)</code></td><td>Forecast for the hours after the last confirmed price (default 24 h, released model with the best validation MAE). All models refresh daily, after tomorrow's prices are published. The Chronos models also give <code>low</code> and <code>high</code>, a calibrated 80% interval (see Uncertainty Estimation on the MCP Layer page).</td></tr>
+      <tr><td><code>get_weather_forecast(date, hours)</code></td><td>Latest SMHI weather forecast (temperature, wind speed, cloud cover) per time and per day, for a Swedish date or the next <code>hours</code> (default 48). Refreshed every hour; also at <code>GET /api/weather</code>.</td></tr>
+      <tr><td><code>get_history(from, to, measures, group)</code></td><td>Past values from 2022-11-01 on (price, temperature, wind speed, cloud cover, radiation, sunshine, load forecast) per hour, day or month, with the mean, minimum and maximum (and when they occurred) computed in code.</td></tr>
+      <tr><td><code>get_average_price(date, model)</code></td><td>Average price of a Swedish day. Confirmed prices once released, otherwise the released forecast (as for the tools below).</td></tr>
+      <tr><td><code>get_max_price(date, model)</code></td><td>Highest price of a day and the hour it occurs.</td></tr>
+      <tr><td><code>get_min_price(date, model)</code></td><td>Lowest price of a day and the hour it occurs.</td></tr>
+      <tr><td><code>get_cheapest_window(date, hours, model)</code></td><td>The cheapest block of 1-8 consecutive hours in a day (default 2), its average price and how far below the day's average it is.</td></tr>
+      <tr><td><code>get_cheapest_hours(date, count, below, model)</code></td><td>The cheapest and most expensive single hours of a day (default 3 each), and optionally every hour below a price.</td></tr>
+      <tr><td><code>compare_to_recent_days(date, model)</code></td><td>A day's average price against the confirmed prices of the 7 and 30 days before it, in SEK/kWh and percent.</td></tr>
     </table>
+    <p style="margin: 8px 0">The last six are computed once when prices are released: confirmed prices when a day's prices are complete (tomorrow's around 13:00), forecasts when a model releases one (around 13:45).</p>
 <pre># Claude Code
 claude mcp add --transport http electricity-advisor {SITE}/mcp --header "Authorization: Bearer &lt;API key&gt;"</pre>
   </div>
@@ -546,7 +1149,10 @@ claude mcp add --transport http electricity-advisor {SITE}/mcp --header "Authori
   <div class="card"><h2>Things to know</h2>
     <ul>
       <li>The newest rows are tomorrow: price and load are filled in, weather is empty. Cut at the present before training, e.g. <code>df[df.index &lt; pd.Timestamp.now("UTC")]</code>.</li>
-      <li>Weather columns are observations. Use them only as past inputs, or the model sees the future. <code>Demand_MW</code> is a forecast and fine as a known future input.</li>
+      <li>Weather columns are observations. Use them only as past inputs, or the model sees the future. <code>Demand_MW</code> is a forecast and fine as a known future input.
+        The SMHI forecast of Temperature, Wind Speed and Cloud Coverage (same stations and units) is at <code>GET /api/weather</code>, for about 10 days ahead.
+        Weather forecasts as they were 72 h before each hour (temperature and 100 m wind in Stockholm, Göteborg and Örebro, from 2022) are at
+        <code>GET /api/covariates?from=&amp;to=</code>; they are safe as known future inputs up to two days ahead.</li>
       <li>Weather lags 1–2 hours behind the clock. New data arrives every hour at about :17.</li>
       <li>Dates in <code>from</code> and <code>to</code> are UTC, so a day starts 1–2 hours before Swedish midnight.</li>
     </ul>
@@ -580,16 +1186,11 @@ ${BASE_CSS}
 </head>
 <body>
 <main>
-  <p><a href="/">← Dashboard</a></p>
+  <p><a class="back" href="/settings">← Settings</a></p>
   <h1>Model results</h1>
   <p>Every run of a model workflow in GitHub Actions adds a row here. To rerun one, open the repo's Actions tab, pick the model's
      workflow and click Run workflow. Metrics are computed on the period in "Evaluated on". Lower MAE and RMSE and higher R² are better.</p>
   <div class="card overflow"><h2>Latest run per model</h2><table id="latest"></table></div>
-  <div class="card overflow range"><div class="bar"><h2 style="margin: 0">Live accuracy</h2>
-      <div><button data-days="7">7 days</button> <button data-days="30" class="on">30 days</button> <button data-days="365">1 year</button></div></div>
-    <p class="muted" style="margin: 0 0 8px">Released forecasts compared with the real prices once they are published. For each hour this is the
-       last forecast made before its price was known, i.e. exactly what /mcp served.</p>
-    <table id="live"><tr><td>Loading…</td></tr></table></div>
   <div class="card range">
     <div class="bar"><div id="models"></div><span class="muted">Click a run to open it. Tick two or more to compare.</span></div>
     <div class="overflow"><table id="runs"><tr><td>Loading…</td></tr></table></div>
@@ -682,26 +1283,1581 @@ $("runs").onclick = (e) => {
 };
 $("clear").onclick = () => { picked.clear(); render(); };
 
-async function loadLive(days) {
-  document.querySelectorAll("[data-days]").forEach((b) => b.classList.toggle("on", +b.dataset.days === days));
-  const rows = await (await fetch("/api/accuracy?days=" + days)).json();
-  const best = bestOf(rows.map((r) => ({ metrics: r })));
-  const cell = (r, m) => '<td class="' + (r[m] === best[m] ? "best" : "") + '">' + num(r[m]) + "</td>";
-  $("live").innerHTML = rows.length
-    ? "<tr><th>Model</th><th>Hours</th><th>MAE</th><th>RMSE</th><th>Bias</th><th>Period</th></tr>" + rows.map((r) =>
-        "<tr><td>" + esc(r.model) + "</td><td>" + r.hours + "</td>" + cell(r, "MAE") + cell(r, "RMSE") +
-        "<td>" + (r.bias >= 0 ? "+" : "") + num(r.bias) + "</td><td>" + when(r.first) + " → " + when(r.last) + "</td></tr>").join("")
-    : "<tr><td>No forecast hours with a known price yet. They appear once released forecasts have been followed by real prices.</td></tr>";
-}
-document.querySelectorAll("[data-days]").forEach((b) => b.onclick = () => loadLive(+b.dataset.days));
-loadLive(30);
-
 (async () => {
   runs = await (await fetch("/api/results")).json();
   if (!runs.length) { $("runs").innerHTML = "<tr><td>No runs yet. Run a model workflow in GitHub Actions.</td></tr>"; return; }
   renderLatest();
   render();
 })();
+</script>
+</body>
+</html>`;
+
+const CHAT_PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Electrosave · Electricity prices in SE3</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+${BASE_CSS}
+  :root { --brand: #6366f1; --amber: #f59e0b; --green: #10b981; --violet: #8b5cf6; --cyan: #06b6d4;
+    --sky: #7dd3fc; color-scheme: dark; --bg: #131516; --card: #181a1b; --line: #3e4446; --text: #e8e6e3; --muted: #a8a095; }
+  body { display: flex; flex-direction: column; height: 100dvh; font-family: Inter, system-ui, sans-serif;
+    background: radial-gradient(ellipse 70% 45% at 50% -15%, rgba(99, 102, 241, .16), transparent 70%) var(--bg); }
+  .wrap { width: 100%; max-width: 760px; margin: 0 auto; padding: 0 16px; box-sizing: border-box; }
+  header { border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--card) 70%, transparent); backdrop-filter: blur(10px); }
+  header .wrap { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 60px; }
+  header nav { display: flex; align-items: center; gap: 8px; }
+  header button, .brand { white-space: nowrap; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: -.01em; }
+  .icon { display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid var(--line); border-radius: 10px; color: var(--muted);
+    background: var(--card); transition: color .15s, border-color .15s, transform .3s; }
+  .icon:hover { color: var(--violet); border-color: var(--violet); transform: rotate(45deg); }
+  .logo { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 10px; color: var(--bg);
+    background: var(--sky); box-shadow: 0 4px 16px rgba(125, 211, 252, .25); }
+  .ghost { display: inline-flex; align-items: center; gap: 6px; height: 36px; border: 1px solid var(--line); background: var(--card); color: var(--text);
+    border-radius: 10px; padding: 0 12px; font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; transition: border-color .15s, color .15s; }
+  .ghost:hover { border-color: var(--violet); color: var(--violet); }
+  dialog { width: calc(100% - 32px); max-width: 680px; max-height: 80dvh; padding: 20px; border: 1px solid var(--line); border-radius: 14px;
+    background: var(--card); color: var(--text); }
+  dialog::backdrop { background: rgba(0, 0, 0, .5); }
+  .dhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  #rulesList { display: grid; gap: 14px; margin-top: 14px; font-size: 14px; }
+  .rchips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .rchip { padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--violet);
+    background: color-mix(in srgb, var(--violet) 14%, transparent); }
+  .rcard { padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; }
+  .rcard h3 { margin: 0 0 4px; font-size: 15px; }
+  .rnote { margin: 0 0 10px; font-size: 13px; color: var(--muted); }
+  .rrow { display: grid; grid-template-columns: 1fr 1.5fr; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+  .rq { font-style: italic; } .rreply { color: var(--amber); } .rreply.ok { color: var(--green); }
+  dialog blockquote { margin: 0; padding: 10px 12px; border-left: 3px solid var(--violet); border-radius: 0 8px 8px 0; background: var(--bg); }
+  dialog dl { display: grid; grid-template-columns: max-content 1fr; gap: 8px 14px; margin: 0; }
+  dialog dt { font-weight: 600; } dialog dd { margin: 0; color: var(--muted); }
+  dialog dl.tools dt { font: 13px ui-monospace, Consolas, monospace; color: var(--violet); }
+  @media (max-width: 560px) { .rrow, dialog dl { grid-template-columns: 1fr; } dialog dd { margin-bottom: 6px; } }
+  #log { flex: 1; overflow-y: auto; }
+  #thread { display: flex; flex-direction: column; gap: 22px; padding-top: 24px; padding-bottom: 24px; }
+  .user, .bot { animation: rise .25s ease-out; }
+  .user { align-self: flex-end; max-width: 80%; padding: 10px 16px; border-radius: 18px 18px 4px 18px; background: var(--brand); color: #fff;
+    white-space: pre-wrap; box-shadow: 0 4px 14px rgba(99,102,241,.25); }
+  .bot { display: flex; gap: 12px; align-items: flex-start; }
+  .bot .body { flex: 1; min-width: 0; padding-top: 4px; }
+  .answer p, .answer ul, .answer ol, .answer table, .answer pre { margin: 0 0 10px; color: var(--text); }
+  .answer > :last-child { margin-bottom: 0; }
+  .answer strong { color: var(--text); font-weight: 650; }
+  .price { padding: 0 5px; border-radius: 5px; background: var(--card); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .price.low { color: var(--green); background: color-mix(in srgb, var(--green) 13%, transparent); }
+  .price.mid { color: var(--amber); background: color-mix(in srgb, var(--amber) 13%, transparent); }
+  .price.high { color: #f87171; background: color-mix(in srgb, #f87171 13%, transparent); }
+  .answer .time { color: var(--sky); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .answer li { margin-bottom: 2px; }
+  .answer table { border-collapse: collapse; font-size: 14px; display: block; overflow-x: auto; }
+  .answer th { text-align: left; padding: 6px 14px 6px 0; border-bottom: 2px solid var(--violet); }
+  .answer td { padding: 5px 14px 5px 0; border-bottom: 1px solid var(--line); }
+  .answer blockquote { margin: 0 0 10px; padding: 8px 12px; border-left: 3px solid var(--amber); border-radius: 0 8px 8px 0; background: var(--card); }
+  .answer blockquote p { margin: 0; }
+  .answer code { font: 13px ui-monospace, Consolas, monospace; background: var(--card); padding: 1px 4px; border-radius: 4px; }
+  .answer.error { color: #ef4444; }
+  details { margin-bottom: 8px; font-size: 13px; color: var(--muted); }
+  summary { cursor: pointer; width: fit-content; list-style: none; }
+  summary::before { content: "▸ "; } details[open] summary::before { content: "▾ "; }
+  details.live summary { color: var(--violet); animation: pulse 1.2s infinite; }
+  details div { white-space: pre-wrap; margin-top: 6px; padding-left: 12px; border-left: 2px solid var(--violet); max-height: 240px; overflow-y: auto; }
+  .steps { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .step { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    color: var(--c); background: color-mix(in srgb, var(--c) 14%, transparent); animation: rise .2s ease-out; }
+  .dots span { display: inline-block; width: 8px; height: 8px; margin-right: 4px; border-radius: 50%; background: var(--brand); animation: blink 1s infinite; }
+  .dots span:nth-child(2) { animation-delay: .15s; } .dots span:nth-child(3) { animation-delay: .3s; }
+  #welcome { text-align: center; padding: 5vh 0 16px; }
+  #welcome h1 { margin: 0 0 8px; font-size: clamp(26px, 5vw, 36px); font-weight: 700; letter-spacing: -.03em; line-height: 1.15;
+    color: var(--sky); }
+  .lead { max-width: 520px; margin: 0 auto 24px; font-size: 15px; }
+  .cards { display: grid; grid-template-columns: 1fr 230px; gap: 12px; }
+  .zone { display: flex; align-items: center; gap: 14px; padding: 14px 16px; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 16px; }
+  .zone svg { height: 124px; flex: none; } .today[hidden] + .zone { grid-column: 1 / -1; }
+  .zone path { fill: #3b3b44; stroke: var(--card); stroke-width: .6; } .zone path.in { fill: var(--brand); }
+  .zone b { display: block; margin: 2px 0 4px; font-size: 18px; }
+  .zone p { margin: 0; font-size: 12px; line-height: 1.45; }
+  .today { display: grid; grid-template-columns: auto auto 1fr; align-items: end; gap: 8px 28px; padding: 18px 20px; text-align: left;
+    background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 8px 30px rgba(0, 0, 0, .06); }
+  .today .label, .zone .label { display: block; font-size: 12px; font-weight: 500; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .today b { font-size: 28px; font-weight: 700; letter-spacing: -.02em; }
+  .today .unit { margin-left: 4px; font-size: 13px; color: var(--muted); }
+  .today #lowPrice { display: block; margin: 0; }
+  .bars { display: flex; align-items: flex-end; gap: 3px; height: 56px; }
+  .bars i { flex: 1; min-width: 3px; border-radius: 3px 3px 0 0; background: color-mix(in srgb, var(--violet) 38%, transparent); }
+  .bars i.low { background: var(--green); } .bars i.now { background: var(--brand); }
+  .legend { grid-column: 1 / -1; margin: 0; font-size: 12px; color: var(--muted); }
+  .legend i { display: inline-block; width: 8px; height: 8px; margin: 0 4px 0 10px; border-radius: 2px; }
+  .chips { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 16px; text-align: left; }
+  .chips button { display: flex; align-items: center; gap: 12px; border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 14px;
+    padding: 12px 14px; font: inherit; font-size: 14px; text-align: left; cursor: pointer; transition: transform .15s, border-color .15s, box-shadow .15s; }
+  .chips button:hover { transform: translateY(-2px); border-color: var(--c); box-shadow: 0 6px 18px color-mix(in srgb, var(--c) 25%, transparent); }
+  .chips b { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 10px; color: var(--c);
+    background: color-mix(in srgb, var(--c) 15%, transparent); }
+  .until { margin: 18px 0 0; font-size: 14px; }
+  footer { padding-bottom: 14px; }
+  [hidden] { display: none !important; }
+  .inputrow { display: flex; align-items: flex-end; gap: 8px; } .inputrow form { flex: 1; }
+  .demo { position: relative; }
+  #demoBtn { width: 54px; height: 54px; border-radius: 16px; cursor: pointer; }
+  #demoBtn[aria-expanded="true"] { color: var(--sky); border-color: var(--sky); transform: none; }
+  .demopanel { position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 5; display: grid; gap: 2px; width: min(480px, calc(100vw - 32px));
+    padding: 10px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 12px 40px rgba(0, 0, 0, .5); }
+  .demopanel p { margin: 2px 8px 6px; font-size: 12px; }
+  .demopanel button { padding: 8px 10px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; font-size: 14px;
+    text-align: left; cursor: pointer; }
+  .demopanel button:hover { background: color-mix(in srgb, var(--sky) 10%, transparent); }
+  .opts { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 13px; color: var(--muted); }
+  .switch { display: inline-flex; flex: none; align-items: center; gap: 8px; white-space: nowrap; color: var(--text); cursor: pointer; user-select: none; }
+  .switch input { display: none; }
+  .picker { position: relative; flex: none; }
+  .picker .ghost { height: 30px; padding: 0 10px; font-size: 13px; }
+  .picker .ghost svg { color: var(--muted); }
+  .nemotron::before, .openai::before { content: ""; width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--green); }
+  .openai::before { background: var(--sky); }
+  .menu { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 10; width: 250px; max-height: 360px; overflow-y: auto; padding: 6px;
+    border: 1px solid var(--line); border-radius: 12px; background: var(--card); box-shadow: 0 12px 32px rgba(0, 0, 0, .45); }
+  .mgroup { padding: 8px 10px 4px; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+  .menu button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px; border: 0; border-radius: 8px; background: none;
+    color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+  .menu button:hover { background: color-mix(in srgb, var(--line) 55%, transparent); }
+  .menu button.on { background: color-mix(in srgb, var(--sky) 14%, transparent); font-weight: 600; }
+  .switch span { position: relative; width: 30px; height: 18px; border-radius: 999px; background: var(--line); transition: background .15s; }
+  .switch span::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform .15s; }
+  .switch input:checked + span { background: var(--sky); } .switch input:checked + span::after { transform: translateX(12px); }
+  .meta { margin-top: 6px; font-size: 12px; color: var(--muted); }
+  form { display: flex; align-items: flex-end; gap: 8px; padding: 8px 8px 8px 16px; border: 1px solid var(--line); border-radius: 18px; background: var(--card);
+    transition: border-color .15s, box-shadow .15s; }
+  form:focus-within { border-color: var(--violet); box-shadow: 0 0 0 4px color-mix(in srgb, var(--violet) 18%, transparent); }
+  textarea { flex: 1; resize: none; border: 0; outline: 0; background: none; color: var(--text); font: inherit; padding: 6px 0; max-height: 160px; box-sizing: border-box; }
+  #send { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border: 0; border-radius: 12px; background: var(--brand); color: #fff;
+    cursor: pointer; transition: transform .1s, opacity .15s; }
+  #send:hover:not(:disabled) { transform: scale(1.06); }
+  #send:disabled { opacity: .35; cursor: default; }
+  @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
+  @keyframes blink { 0%, 80%, 100% { opacity: .25; transform: scale(.8); } 40% { opacity: 1; transform: scale(1); } }
+  @keyframes pulse { 50% { opacity: .35; } }
+  @media (max-width: 560px) { .cards { grid-template-columns: 1fr; } .chips, .today { grid-template-columns: 1fr 1fr; } .bars { grid-column: 1 / -1; } .chips { grid-template-columns: 1fr; }
+    .brand span:not(.logo) { display: none; } .zone svg { height: 90px; } #new span { display: none; } }
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <div class="brand"><span class="logo">{BOLT}</span><span>Electrosave</span></div>
+  <nav>
+    <button class="ghost" id="rules">Docs</button>
+    <button class="ghost" id="new">{PLUS}<span>New chat</span></button>
+    <a class="icon" href="/settings" aria-label="Settings" title="Settings">{GEAR}</a>
+  </nav>
+</div></header>
+<dialog id="rulesBox"><div class="dhead"><b>Docs: what the assistant can answer, and its rules</b><button class="ghost" id="close">Close</button></div>
+  <div id="rulesList">Loading…</div></dialog>
+<div id="log"><div class="wrap" id="thread">
+  <div id="welcome">
+    <h1>When is electricity cheapest?</h1>
+    <p class="lead">Ask about spot prices today, tomorrow and in the past, the price forecast, the weather and the best time to charge, wash or heat.</p>
+    <div class="cards">
+    <section class="today" id="today" hidden>
+      <div><span class="label">Right now</span><b id="nowPrice"></b><span class="unit">öre/kWh</span></div>
+      <div><span class="label">Cheapest today</span><b id="lowTime"></b><span class="unit" id="lowPrice"></span></div>
+      <div class="bars" id="bars" aria-hidden="true"></div>
+      <p class="legend">Today, hour by hour, spot price excl. VAT and fees<i style="background: var(--brand)"></i>now<i style="background: var(--green)"></i>cheapest</p>
+    </section>
+    <section class="zone">{MAP}
+      <div><span class="label">Coverage</span><b>SE3</b><p>We currently cover the SE3 bidding zone: central Sweden, incl. Stockholm, Göteborg, Uppsala and Örebro.</p></div>
+    </section>
+    </div>
+    <div class="chips">
+      <button style="--c: var(--green)"><b>{MOON}</b>When is electricity cheapest tomorrow?</button>
+      <button style="--c: var(--amber)"><b>{BOLT}</b>What does electricity cost right now?</button>
+      <button style="--c: var(--violet)"><b>{CHART}</b>What is the price forecast for the next 24 hours?</button>
+      <button style="--c: var(--cyan)"><b>{PLUG}</b>When should I charge my car tonight?</button>
+    </div>
+    <p class="until" id="until" hidden></p>
+  </div>
+</div></div>
+<footer><div class="wrap">
+  <div class="inputrow">
+  <div class="demo"><button type="button" class="icon" id="demoBtn" aria-expanded="false" aria-label="Common questions" title="Common questions">{LIST}</button>
+    <div class="demopanel" id="demoPanel" hidden><p>Common questions: click one to put it in the chat.</p></div></div>
+  <form id="form"><textarea id="text" rows="1" placeholder="Ask about electricity prices…"></textarea>
+    <button id="send" aria-label="Send" disabled><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></form>
+  </div>
+  <div class="opts"><div class="picker"><button type="button" id="llm" class="ghost" aria-haspopup="listbox" aria-expanded="false" aria-label="Model">
+      <span id="llmName"></span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 15 6-6 6 6"/></svg></button>
+      <div id="llmMenu" class="menu" role="listbox" hidden>{LLM_OPTIONS}</div></div>
+    <label class="switch"><input type="checkbox" id="fast"><span></span>Fast answers</label>
+    <span id="hint">Semantic similarity off · Reasoning on: slower, more careful with calculations</span></div>
+</div></footer>
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const thread = $("thread"), log = $("log"), text = $("text"), send = $("send"), form = $("form");
+const BOLT = document.querySelector(".logo").innerHTML;
+let messages = [], busy = false;
+
+const scroll = () => { log.scrollTop = log.scrollHeight; };
+const grow = () => { text.style.height = "auto"; text.style.height = text.scrollHeight + "px"; send.disabled = busy || !text.value.trim(); };
+const STEP = {
+  get_prices: (a) => ["Checked prices" + (a.date ? " for " + a.date : ""), "var(--green)"],
+  forecast_prices: (a) => ["Loaded the forecast" + (a.model ? " (" + a.model + ")" : ""), "var(--violet)"],
+  get_weather_forecast: (a) => ["Checked the weather forecast" + (a.date ? " for " + a.date : ""), "var(--cyan)"],
+  get_history: (a) => ["Looked up " + (a.measures || ["price"]).join(", ") + " for " + a.from + (a.to && a.to !== a.from ? " to " + a.to : ""), "var(--amber)"],
+};
+
+// The semantic pre-filter's decision ({"prefilter"} from /api/chat), shown under every answer: the similarity of the
+// question to the closest common question and the threshold, and why the model answered if it did.
+const WHY_LLM = {
+  below_threshold: () => "similarity below the threshold",
+  margin: (p) => "too close to a second common question (" + p.second_score + ")",
+  stale_answer: () => "its precomputed answer is from the previous hour (refreshed in the first minutes of each hour)",
+  no_stored_answer: () => "no precomputed answer is stored for it yet",
+  no_live_price: () => "no price for the current hour yet",
+  timeout: () => "the similarity check took too long",
+  bad_embedding: () => "the similarity check failed",
+  llm_anchor: () => "it looks like a common question but isn't one",
+  skipped_intent: () => "that common question isn't answered yet",
+};
+function similarityNote(p) {
+  if (!p || p.reason === "disabled") return "";
+  const text = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  const score = p.best_score == null ? "" : "similarity of question " + p.best_score + " (threshold " + p.threshold + ")" +
+    (p.question ? ' to "' + text(p.question) + '"' : "");
+  if (p.path !== "llm") return "Used precomputed answer with " + score + (p.path === "cache" ? ", exact match" : "");
+  const r = p.reason || "", f = WHY_LLM[r];
+  const why = f ? f(p) : r.startsWith("guard:") ? "a word changes the meaning (" + r.slice(6).replace("_", "-") + ")"
+    : r.startsWith("no_template_") ? "its answer has no " + (r.endsWith("sv") ? "Swedish" : "English") + " template"
+    : r.startsWith("index_") ? "the question embeddings are not built" : r.startsWith("unresolved") ? "its precomputed data is incomplete"
+    : "the similarity check failed";
+  return (score ? score.charAt(0).toUpperCase() + score.slice(1) + " · " : "") + "Not precomputed: " + why;
+}
+
+function el(tag, cls, html) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (html) e.innerHTML = html;
+  return e;
+}
+
+async function ask(content) {
+  if (busy || !content) return;
+  busy = true;
+  text.value = "";
+  grow();
+  messages.push({ role: "user", content });
+  const user = el("div", "user");
+  user.textContent = content;
+  const bot = el("div", "bot", '<span class="logo">' + BOLT + '</span><div class="body"><details hidden><summary>Thinking</summary><div></div></details>' +
+    '<div class="steps"></div><div class="answer"><span class="dots"><span></span><span></span><span></span></span></div></div>');
+  thread.append(user, bot);
+  scroll();
+  const details = bot.querySelector("details"), thought = details.lastChild, steps = bot.querySelector(".steps"), answer = bot.querySelector(".answer");
+  const started = Date.now(), fast = $("fast").checked, llm = $("llm").dataset.value, llmName = $("llmName").textContent;
+  let reply = "", first = null, pre = null;
+  const handle = (e) => {
+    if (e.prefilter) {
+      pre = e.prefilter;
+    }
+    if (e.think) { details.hidden = false; details.classList.add("live"); thought.textContent += e.think; thought.scrollTop = thought.scrollHeight; }
+    if (e.tool) {
+      let args = {};
+      try { args = JSON.parse(e.args || "{}"); } catch {}
+      const [label, color] = (STEP[e.tool] || (() => ["Used " + e.tool, "var(--cyan)"]))(args);
+      const step = el("span", "step", BOLT.replace(/width="18" height="18"/, 'width="12" height="12"'));
+      step.style.setProperty("--c", color);
+      step.append(label);
+      steps.append(step);
+    }
+    if (e.text) {
+      if (!reply) { first = Date.now() - started; details.classList.remove("live"); details.firstChild.textContent = "Thought for " + Math.max(1, Math.round((Date.now() - started) / 1000)) + " s"; }
+      reply += e.text;
+      answer.innerHTML = DOMPurify.sanitize(marked.parse(reply));
+      colorPrices(answer);
+    }
+    if (e.error) { answer.classList.add("error"); answer.textContent = e.error; }
+    scroll();
+  };
+  try {
+    const r = await fetch("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ messages, reasoning: !fast, llm }) });
+    const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const lines = (buffer + value).split("\\n");
+      buffer = lines.pop();
+      lines.filter(Boolean).forEach((line) => handle(JSON.parse(line)));
+    }
+  } catch { handle({ error: "Could not reach the server. Please try again." }); }
+  details.classList.remove("live");
+  if (!reply && !answer.classList.contains("error")) answer.textContent = "(no answer)";
+  // Latency of this answer: time to the first word and to the end.
+  const sec = (ms) => (ms / 1000).toFixed(1) + " s";
+  const instant = pre && pre.path !== "llm", note = similarityNote(pre);
+  const meta = (instant ? note : llmName + " · " + (fast ? "Fast answer" : "Reasoning on")) +
+    (first == null ? "" : " · first word after " + sec(first)) + " · done after " + sec(Date.now() - started) + (!instant && note ? " · " + note : "");
+  bot.querySelector(".body").append(el("div", "meta", meta));
+  messages.push({ role: "assistant", content: reply, meta });
+  save();
+  busy = false;
+  grow();
+  text.focus();
+}
+
+// Today's prices at a glance: the price this hour, the cheapest hour and a bar per hour.
+async function loadToday() {
+  const day = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Stockholm" });
+  const hour = new Date().toLocaleString("sv-SE", { timeZone: "Europe/Stockholm", hour: "2-digit" });
+  const from = new Date(Date.now() - 864e5).toISOString().slice(0, 13) + ":00:00Z";
+  const rows = (await (await fetch("/api/hourly?from=" + from)).json()).filter((r) => r.Time.startsWith(day) && r.SEK_per_kWh != null);
+  if (!rows.length) return;
+  const ore = (r) => Math.round(r.SEK_per_kWh * 100);
+  const now = rows.find((r) => r.Time.slice(11, 13) === hour);
+  const low = rows.reduce((a, b) => (b.SEK_per_kWh < a.SEK_per_kWh ? b : a));
+  const max = Math.max(...rows.map((r) => r.SEK_per_kWh));
+  $("nowPrice").textContent = now ? ore(now) : "–";
+  $("lowTime").textContent = low.Time.slice(11, 16);
+  $("lowPrice").textContent = ore(low) + " öre/kWh";
+  $("bars").replaceChildren(...rows.map((r) => {
+    const bar = el("i", r === now ? "now" : r === low ? "low" : "");
+    bar.style.height = Math.max(6, (r.SEK_per_kWh / max) * 100) + "%";
+    bar.title = r.Time.slice(11, 16) + ": " + ore(r) + " öre/kWh";
+    return bar;
+  }));
+  $("today").hidden = false;
+}
+
+// How far ahead the forecasts /mcp serves reach.
+async function loadUntil() {
+  const { forecasts } = await (await fetch("/api/forecasts")).json();
+  const last = forecasts.map((f) => f.forecast.at(-1)?.time).filter(Boolean).sort().at(-1);
+  if (!last) return;
+  $("until").textContent = "We have price forecasts up to " + last + " (Swedish time).";
+  $("until").hidden = false;
+}
+
+form.onsubmit = (e) => { e.preventDefault(); ask(text.value.trim()); };
+text.oninput = grow;
+text.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); } };
+document.querySelectorAll(".chips button").forEach((b) => b.onclick = () => ask(b.lastChild.textContent));
+$("new").onclick = () => {
+  if (busy) return;
+  messages = [];
+  save();
+  thread.querySelectorAll(".user, .bot").forEach((e) => e.remove());
+  text.focus();
+};
+$("rules").onclick = async () => {
+  $("rulesBox").showModal();
+  if ($("rulesList").dataset.loaded) return;
+  const r = await (await fetch("/api/rules")).json();
+  const t = (tag, cls, text) => Object.assign(el(tag, cls), { textContent: text });
+  const card = (title, note, body) => { const c = el("section", "rcard"); c.append(t("h3", "", title), t("p", "rnote", note), body); return c; };
+  const list = (cls, pairs) => { const d = el("dl", cls); for (const [k, v] of pairs) d.append(t("dt", "", k), t("dd", "", v)); return d; };
+  const chips = el("div", "rchips");
+  for (const c of [r.zone + " only", r.in_zone + " of " + r.municipalities + " municipalities are in " + r.zone, r.model]) chips.append(t("span", "rchip", c));
+  const gate = el("div");
+  for (const x of r.examples) {
+    const row = el("div", "rrow");
+    row.append(t("div", "rq", x.question), t("div", x.reply ? "rreply" : "rreply ok", x.reply || (x.note ? "Passed on to the model, with a note after the answer: " + x.note.replace(/[>*]/g, "").trim() : "Passed on to the model")));
+    gate.append(row);
+  }
+  const tools = el("dl", "tools");
+  for (const x of r.tools) {
+    const dd = t("dd", "", x.description);
+    if (x.examples.length) dd.append(t("div", "rq", "e.g. " + x.examples.join(" · ")));
+    tools.append(t("dt", "", x.name), dd);
+  }
+  $("rulesList").replaceChildren(chips,
+    card("1. What you can ask", "Every answer comes from these tools. Averages, minimums and maximums are computed in code, not by the model.", tools),
+    card("2. Scope check", "Runs in code on the latest message, before the model. Places come from evidence/config/zones.json (" + r.source +
+      ", retrieved " + r.retrieved + "). Other countries (" + r.countries.join(", ") + ") are refused; a question without a place is treated as " +
+      r.zone + ". Examples with the real replies:", gate),
+    card("3. System prompt", "Sent to the model with every question.", t("blockquote", "", r.prompt)),
+    card("4. Limits", "Per answer in the chat.", list("", Object.entries(r.limits))));
+  $("rulesList").dataset.loaded = "1";
+};
+$("close").onclick = () => $("rulesBox").close();
+// Common questions (pipeline/common_questions.json, the ones answered every hour by get_common_answer).
+const DEMO = ${JSON.stringify(ANSWERED.map((q) => q.question))};
+const demo = (open) => { $("demoPanel").hidden = !open; $("demoBtn").setAttribute("aria-expanded", open); };
+for (const q of DEMO) {
+  const b = Object.assign(el("button"), { type: "button", textContent: q });
+  b.onclick = () => { text.value = q; grow(); demo(false); text.focus(); };
+  $("demoPanel").append(b);
+}
+$("demoBtn").onclick = () => demo($("demoPanel").hidden);
+document.addEventListener("click", (e) => { if (!e.target.closest(".demo")) demo(false); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") demo(false); });
+$("fast").onchange = () => {
+  $("hint").textContent = $("fast").checked ? "Semantic similarity on · Reasoning off: quicker, less careful with calculations"
+    : "Semantic similarity off · Reasoning on: slower, more careful with calculations";
+};
+// Prices in an answer are colored by where they lie between its lowest and highest price (green cheaper, amber, red
+// pricier) and times are set apart, so a list of prices is easy to scan. Only the page changes, not the answer's text.
+const PRICE = /(-?\\d+(?:[.,]\\d+)?)(?:(\\s*(?:to|till|–|-)\\s*)(-?\\d+(?:[.,]\\d+)?))?(\\s*(?:SEK|kr)\\/kWh)/g;  // "0.86 SEK/kWh", "0.86 to 1.34 SEK/kWh"
+const TIME = /\\b\\d{1,2}:\\d{2}(?:\\s*[-–]\\s*\\d{1,2}:\\d{2})?/g;  // "04:00", "04:00-05:00"
+const LEVELS = { low: "Cheaper than most prices in this answer", mid: "In the middle of the prices in this answer",
+  high: "Pricier than most prices in this answer" };
+function chip(text, value) {
+  const span = Object.assign(el("span", "price"), { textContent: text });
+  span.dataset.v = value;
+  return span;
+}
+// Replaces each match of re in the text under root (not in code or an earlier chip) with what make returns.
+function wrapText(root, re, make) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT,
+    { acceptNode: (n) => n.parentElement.closest("code, pre, .price, .time") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT });
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  for (const node of nodes) {
+    const text = node.nodeValue, parts = [];
+    let last = 0;
+    for (const m of text.matchAll(re)) { parts.push(text.slice(last, m.index), ...make(m)); last = m.index + m[0].length; }
+    if (parts.length) node.replaceWith(...parts, text.slice(last));
+  }
+}
+function colorPrices(answer) {
+  wrapText(answer, PRICE, (m) => m[3] ? [chip(m[1], m[1]), m[2], chip(m[3] + m[4], m[3])] : [chip(m[1] + m[4], m[1])]);
+  for (const table of answer.querySelectorAll("table")) {  // number columns headed in SEK/kWh, like the outlook's averages
+    const cols = [...table.querySelectorAll("th")].flatMap((th, i) => /(SEK|kr)\\/kWh/.test(th.textContent) ? [i] : []);
+    for (const row of table.querySelectorAll("tbody tr")) for (const i of cols) {
+      const cell = row.children[i], text = cell?.textContent.trim();
+      if (/^-?\\d+(?:[.,]\\d+)?$/.test(text || "")) cell.replaceChildren(chip(text, text));
+    }
+  }
+  wrapText(answer, TIME, (m) => [Object.assign(el("span", "time"), { textContent: m[0] })]);
+  const prices = [...answer.querySelectorAll(".price")], values = prices.map((p) => parseFloat(p.dataset.v.replace(",", ".")));
+  const min = Math.min(...values), max = Math.max(...values);
+  if (!(max > min)) return;  // one price, or all the same: nothing to compare
+  prices.forEach((p, i) => {
+    const t = (values[i] - min) / (max - min), level = t <= 1 / 3 ? "low" : t >= 2 / 3 ? "high" : "mid";
+    p.classList.add(level);
+    p.title = LEVELS[level];
+  });
+}
+
+// The picked model is remembered in this browser (localStorage, which can be unavailable: then it is just not kept).
+// Model menu: opens above the button; the dot shows the kind of model (Nemotron green, OpenAI blue).
+const llmMenu = $("llmMenu"), showMenu = (open) => { llmMenu.hidden = !open; $("llm").setAttribute("aria-expanded", open); };
+function pickLlm(value) {
+  const item = llmMenu.querySelector('[data-llm="' + value + '"]') || llmMenu.querySelector("[data-llm]");
+  for (const b of llmMenu.querySelectorAll("[data-llm]")) b.classList.toggle("on", b === item);
+  $("llm").dataset.value = item.dataset.llm;
+  $("llm").className = "ghost " + (item.dataset.llm === "nemotron" ? "nemotron" : "openai");
+  $("llmName").textContent = item.textContent;
+}
+try { pickLlm(localStorage.getItem("llm")); } catch { pickLlm("nemotron"); }
+$("llm").onclick = (e) => { e.stopPropagation(); showMenu(llmMenu.hidden); };
+llmMenu.onclick = (e) => {
+  const item = e.target.closest("[data-llm]");
+  if (!item) return;
+  pickLlm(item.dataset.llm);
+  showMenu(false);
+  try { localStorage.setItem("llm", item.dataset.llm); } catch {}
+};
+document.addEventListener("click", (e) => { if (!e.target.closest(".picker")) showMenu(false); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") showMenu(false); });
+// The chat is kept for this browser tab (sessionStorage), so it is still there after a visit to Settings.
+function save() {
+  try { sessionStorage.setItem("chat", JSON.stringify(messages)); } catch {}
+}
+function restore() {
+  try { messages = JSON.parse(sessionStorage.getItem("chat")) || []; } catch {}
+  for (const m of messages) {
+    if (m.role === "user") { thread.append(Object.assign(el("div", "user"), { textContent: m.content })); continue; }
+    const bot = el("div", "bot", '<span class="logo">' + BOLT + '</span><div class="body"><div class="answer"></div></div>');
+    bot.querySelector(".answer").innerHTML = DOMPurify.sanitize(marked.parse(m.content || "(no answer)"));
+    colorPrices(bot.querySelector(".answer"));
+    if (m.meta) bot.querySelector(".body").append(el("div", "meta", m.meta));
+    thread.append(bot);
+  }
+  scroll();
+}
+restore();
+loadToday().catch(() => {});
+loadUntil().catch(() => {});
+text.focus();
+</script>
+</body>
+</html>`
+  .replaceAll("{MAP}", `<svg viewBox="${SE_ZONES.viewBox}" role="img" aria-label="Map of Sweden's bidding zones, ${ZONES.zone} highlighted">` +
+    ["SE1", "SE2", "SE3", "SE4"].map((z) => `<path class="${z === ZONES.zone ? "in" : ""}" d="${SE_ZONES[z]}"><title>${z}</title></path>`).join("") + "</svg>")
+  .replaceAll("{LIST}", '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>')
+  .replaceAll("{GEAR}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>')
+  .replaceAll("{PLUS}", '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>')
+  .replaceAll("{BOLT}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>')
+  .replaceAll("{MOON}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>')
+  .replaceAll("{CHART}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"/></svg>')
+  .replaceAll("{PLUG}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0zM12 18v4"/></svg>');
+
+const FORECASTS_PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MCP Layer</title>
+<style>
+${BASE_CSS}
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  .overflow { overflow-x: auto; }
+  .chart { height: 320px; }
+  .served { font-weight: 700; color: var(--accent); }
+  #hours { max-height: 520px; overflow-y: auto; }
+  #hours th { position: sticky; top: 0; background: var(--card); }
+  .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+  .tabs button { padding: 6px 14px; font: inherit; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+  .bar select { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 3px 6px; font: inherit; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .tiles .card { margin: 0; }
+  .tile-label { color: var(--muted); font-size: 13px; }
+  .tile-value { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .tile-sub { color: var(--muted); font-size: 13px; }
+  .tool { font-family: ui-monospace, monospace; font-size: 12px; color: var(--muted); font-weight: 400; }
+  .up { color: #d9532b; } .down { color: #2e9e5b; }
+  .split { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 0 16px; }
+  pre { margin: 6px 0 12px; font-size: 12px; overflow-x: auto; white-space: pre; }
+  details summary { cursor: pointer; }
+  .qas { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 16px; margin-bottom: 16px; }
+  .qas .card { margin: 0; display: flex; flex-direction: column; }
+  .qhead { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+  .qhead h2 { margin: 0; }
+  .qas .tool { overflow-wrap: anywhere; }
+  .status { flex: none; font-size: 12px; font-weight: 600; border: 1px solid currentColor; border-radius: 999px; padding: 1px 9px; }
+  .status.fresh { color: #2e9e5b; } .status.old { color: #d9822b; }
+  .hl { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; margin: 10px 0 8px; }
+  .answer { color: var(--text); margin: 0 0 10px; }
+  .answer p, .answer ul, .answer table { margin: 0 0 8px; } .answer p:last-child { margin-bottom: 0; }
+  .qnote { color: #d9822b; font-size: 14px; margin: 0 0 10px; }
+  .qas details { margin-top: auto; font-size: 14px; color: var(--muted); }
+  .ask { display: flex; gap: 8px; margin: 4px 0 10px; }
+  .ask input { flex: 1; min-width: 0; border: 1px solid var(--line); background: var(--bg); color: var(--text); border-radius: 8px; padding: 8px 12px; font: inherit; }
+  .ask input:focus { outline: none; border-color: var(--accent); }
+  .ask button { border: 1px solid var(--accent); background: var(--accent); color: #0b1020; border-radius: 8px; padding: 8px 16px; font: inherit; font-weight: 600; cursor: pointer; }
+  .ask button:disabled { opacity: .6; cursor: wait; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chips button { border: 1px solid var(--line); background: none; color: var(--muted); border-radius: 999px; padding: 3px 11px; font: inherit; font-size: 13px; cursor: pointer; }
+  .chips button:hover { border-color: var(--accent); color: var(--accent); }
+  .verdict { border-width: 1px 1px 1px 4px; }
+  .verdict.hit { border-left-color: #2e9e5b; } .verdict.llm { border-left-color: #d9822b; }
+  .verdict .big { font-size: 20px; font-weight: 700; margin-bottom: 2px; }
+  .verdict.hit .big { color: #2e9e5b; } .verdict.llm .big { color: #d9822b; }
+  .verdict .answer { margin: 10px 0 0; padding: 10px 12px; border-radius: 8px; background: var(--bg); }
+  .pchart { position: relative; }
+  .flow { list-style: none; margin: 0; padding: 0; counter-reset: step; }
+  .flow > li { position: relative; padding: 0 0 12px 34px; counter-increment: step; }
+  .flow > li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 22px; height: 22px; border-radius: 50%; display: grid;
+    place-items: center; font-size: 12px; font-weight: 700; color: #0b1020; background: var(--muted); }
+  .flow > li.ok::before { background: #2e9e5b; } .flow > li.fail::before { background: #d9822b; } .flow > li.off::before { background: var(--line); color: var(--muted); }
+  .flow > li:not(:last-child)::after { content: ""; position: absolute; left: 10px; top: 24px; bottom: 2px; width: 2px; background: var(--line); }
+  .flow b { display: block; font-size: 14px; } .flow .sub { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+  .flow > li.off b { color: var(--muted); }
+  .guards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 4px 12px; margin-top: 4px; font-size: 13px; }
+  .guards span { color: var(--muted); } .guards .g-ok::first-letter { color: #2e9e5b; } .guards .g-fail { color: #d9822b; }
+  .pill { display: inline-block; font-size: 12px; border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; margin: 0 4px 4px 0; color: var(--muted); }
+  #pqs td { vertical-align: top; white-space: normal; } #pqs td:first-child { min-width: 220px; }
+  #pqs details { font-size: 13px; color: var(--muted); } #pqs ul { margin: 6px 0 0; padding-left: 18px; }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
+</head>
+<body>
+<main>
+  <p><a class="back" href="/settings">← Settings</a></p>
+  <h1>MCP Layer</h1>
+  <div class="range tabs"><button data-tab="prices" class="on">Electricity prices</button><button data-tab="summary">Day summaries</button><button data-tab="weather">Weather</button><button data-tab="answers">Common answers</button><button data-tab="semantic">Semantic pre-filter</button><button data-tab="uncertainty">Uncertainty Estimation</button></div>
+  <section id="prices">
+  <p>What <a href="/settings/docs#mcp">/mcp</a> and the chat serve right now: each released model's forecast for the hours after the last published price.
+     The model with the lowest validation MAE is served by default. Prices in SEK/kWh, excl. VAT and fees, Swedish time.</p>
+  <div class="card overflow"><h2 id="title">Released forecasts</h2><table id="models"><tr><td>Loading…</td></tr></table></div>
+  <div class="card" id="chartcard" hidden><h2>Last published day and the forecasts after it</h2><div class="chart"><canvas id="chart"></canvas></div></div>
+  <div class="card overflow" id="hours" hidden><table id="table"></table></div>
+  </section>
+
+  <section id="summary" hidden>
+  <p>The results of the six summary tools of <a href="/settings/docs#mcp">/mcp</a> for one Swedish day, exactly as an LLM and the chat get them:
+     get_average_price, get_max_price, get_min_price, get_cheapest_window, get_cheapest_hours and compare_to_recent_days. They use the confirmed
+     prices once released (tomorrow's around 13:00), otherwise the released forecast with the lowest validation MAE, or the model you pick.</p>
+  <div class="bar range"><button data-day="-1">Yesterday</button><button data-day="0">Today</button><button data-day="1">Tomorrow</button>
+    <input type="date" id="sdate"> <select id="smodel"><option value="">Default (as /mcp serves it)</option></select></div>
+  <div class="card"><h2 id="stitle">Loading…</h2><p class="muted" id="snote" style="margin: 0"></p></div>
+  <div id="sbody" hidden>
+    <div class="tiles" id="stiles"></div>
+    <div class="split">
+      <div class="card overflow"><h2>Cheapest consecutive hours <span class="tool">get_cheapest_window</span></h2><table id="swindows"></table></div>
+      <div>
+        <div class="card overflow"><h2>Cheapest hours <span class="tool">get_cheapest_hours</span></h2><table id="scheap"></table></div>
+        <div class="card overflow"><h2>Most expensive hours <span class="tool">get_cheapest_hours</span></h2><table id="sdear"></table></div>
+      </div>
+    </div>
+    <div class="card"><details><summary>Raw tool results (JSON)</summary><div id="sraw"></div></details></div>
+  </div>
+  </section>
+
+  <section id="weather" hidden>
+  <p>The latest SMHI forecast of the three weather inputs the models are trained on, at the same stations: temperature at Visingsö,
+     wind speed at Växjö and cloud cover at Falsterbo. Hourly for about 2.5 days, then every 3–12 hours. Refreshed every hour; also served by
+     <a href="/settings/docs#mcp">/mcp</a> and the chat.</p>
+  <div class="card" id="wchartcard"><h2 id="wtitle">SMHI forecast</h2><p class="muted" id="wnote" style="margin: 0">Loading…</p>
+    <div class="chart" hidden><canvas id="wchart"></canvas></div></div>
+  <div class="card overflow" id="wdays" hidden><h2>Per day</h2><table id="wtable"></table></div>
+  </section>
+
+  <section id="answers" hidden>
+  <p>Ready answers to the common questions in <code>pipeline/common_questions.json</code>, exactly as <a href="/settings/docs#mcp">/mcp</a> and the chat
+     get them from get_common_answer. pipeline/answers.py computes them every hour after the new prices are ingested, and again after every forecast
+     and news run, from the confirmed prices, the served forecast, the SMHI forecast and the latest news. Prices in SEK/kWh, excl. VAT and fees, Swedish time.</p>
+  <div class="card"><h2 id="atitle">Loading…</h2><p class="muted" id="anote" style="margin: 0"></p></div>
+  <div class="tiles" id="atiles" hidden></div>
+  <div class="qas" id="alist"></div>
+  <div class="card overflow" id="askipped" hidden><h2>Not answered yet</h2><table id="askiptable"></table></div>
+  </section>
+
+  <section id="semantic" hidden>
+  <p>Before the chat calls the LLM, it checks whether the question means the same as one of the common questions. The question is embedded
+     with Workers AI <code>@cf/baai/bge-m3</code> and compared by cosine similarity with every example phrasing (English and Swedish) of the
+     common questions. If the best score reaches the threshold, leads the next question by the margin and the keyword guards agree, the chat
+     gives that question's precomputed answer at once, without the LLM. Otherwise the LLM answers as usual. Try it below: this runs exactly
+     the same steps as the chat (<code>GET /api/prefilter?q=</code>).</p>
+  <div class="tiles" id="ptiles"><div class="card"><div class="tile-label">Loading…</div></div></div>
+  <div class="card"><h2>Try a question</h2>
+    <form class="ask" id="pform"><input id="pq" placeholder="Ask like in the chat, in English or Swedish" autocomplete="off" maxlength="500"><button id="pgo">Check</button></form>
+    <div class="chips" id="pchips"></div>
+  </div>
+  <div id="presult" hidden>
+    <div class="card verdict" id="pverdict"></div>
+    <div class="split">
+      <div class="card"><h2>Similarity to each common question <span class="tool">cosine, bge-m3</span></h2><div class="pchart" id="pchartbox"><canvas id="pchart"></canvas></div>
+        <p class="muted" id="pclosest" style="margin: 8px 0 0"></p></div>
+      <div class="card"><h2>Steps the chat takes</h2><ol class="flow" id="pflow"></ol></div>
+    </div>
+  </div>
+  <div class="card overflow"><h2>Common questions and their example phrasings</h2>
+    <p class="muted" style="margin: 0 0 8px">Every phrasing is embedded when the Worker is deployed (<code>pipeline/embed_intents.py</code>), and the best match per question counts.
+       Polarity and times are the keyword guards: the answer is only given when the question doesn't ask for the opposite or another time.</p>
+    <table id="pqs"><tr><td>Loading…</td></tr></table></div>
+  <div class="card"><details><summary id="panchorsum">Look-alike questions that always go to the LLM</summary><div id="panchors"></div></details></div>
+  </section>
+
+  <section id="uncertainty" hidden>
+  <p>A forecast is never exact, so the Chronos models also say how sure they are: for every hour a range, <b>low</b> to <b>high</b>, that the real
+     price should land inside 8 times out of 10 (an 80% interval). Chronos gives this range itself (its 10% and 90% quantiles), but that range
+     is only right if the model knows how often it is wrong. On validation it was too narrow, so every day it is calibrated with conformal
+     prediction (CQR) on the model's own errors over the 30 days before. <a href="/settings/docs#mcp">/mcp</a> and the chat serve the calibrated range.</p>
+  <div class="tiles" id="utiles"><div class="card"><div class="tile-label">Loading…</div></div></div>
+  <div class="card" id="uchartcard" hidden><h2 id="uchartitle">Forecast with its 80% interval</h2><div class="chart"><canvas id="uchart"></canvas></div>
+    <p class="muted" style="margin: 8px 0 0">The shaded area is the calibrated range served by <code>forecast_prices</code>; the line in it is the forecast (the median).</p></div>
+  <div class="split">
+    <div class="card"><h2>How it works</h2><ol class="flow">
+      <li class="ok"><b>Chronos predicts three numbers per hour</b><span class="sub">the 10%, 50% and 90% quantiles; the 50% (median) is the forecast, as before
+        (<code>forecast_quantiles</code> in <code>models/chronos2.py</code>)</span></li>
+      <li class="ok"><b>Look back 30 days</b><span class="sub">the same model forecasts the 30 days before the day, whose real prices are known, and for every hour
+        scores how far the real price was outside its range (negative when inside)</span></li>
+      <li class="ok"><b>Calibrate (CQR)</b><span class="sub">the offset is the score that 80% of those hours stay under; the range becomes
+        [10% − offset, 90% + offset], wider if the model was too sure, narrower if it was too careful (<code>calibrate</code>)</span></li>
+      <li class="ok"><b>Release</b><span class="sub"><code>low</code> and <code>high</code> are sent with the forecast to <code>POST /api/forecasts</code> and stored in the
+        <code>forecasts</code> table, daily at 13:45</span></li>
+      <li class="ok"><b>Serve</b><span class="sub"><code>forecast_prices</code> returns them for every hour, and the chat answers "0.8512 SEK/kWh, likely between 0.6034 and 1.1021";
+        when the ranges of two times overlap it says the difference is uncertain</span></li>
+    </ol></div>
+    <div class="card overflow"><h2>Live check <span class="tool">GET /api/live</span></h2>
+      <p class="muted" style="margin: 0 0 8px">Every released hour with a range whose real price is now published: how often it was inside. Should be close to 80% once enough days have passed.</p>
+      <table id="ulive"><tr><td>Loading…</td></tr></table></div>
+  </div>
+  <div class="card overflow"><h2>Results on past data <span class="tool">GET /api/results</span></h2>
+    <p class="muted" style="margin: 0 0 8px">Each day of the period forecast from the days before it only, as on <a href="/settings/models">Model results</a>. Coverage: share of hours
+       whose real price was inside the range (target 80%). Width: average high − low. Before is Chronos' own range, after is the calibrated one.</p>
+    <table id="uruns"><tr><td>Loading…</td></tr></table></div>
+  <div class="card"><details><summary>What an LLM gets from forecast_prices (first hours)</summary><div id="uraw"></div></details></div>
+  </section>
+</main>
+<script>
+const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const COLORS = [css("--accent"), "#d9532b", "#2a9d8f", "#e0a400", "#7a5cc7"];
+
+// Tabs: electricity prices, day summaries, weather, common answers, the semantic pre-filter or uncertainty estimation;
+// #summary, #weather, #answers, #semantic or #uncertainty in the address opens that tab.
+const TABS = ["prices", "summary", "weather", "answers", "semantic", "uncertainty"];
+function show(tab) {
+  document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
+  for (const t of TABS) document.getElementById(t).hidden = t !== tab;
+}
+document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => {
+  show(b.dataset.tab); history.replaceState(null, "", "#" + b.dataset.tab);
+  if (b.dataset.tab === "uncertainty") loadUncertainty();
+});
+if (TABS.includes(location.hash.slice(1))) show(location.hash.slice(1));
+
+async function main() {
+  const { forecasts, last_confirmed_hour, note } = await (await fetch("/api/forecasts")).json();
+  const models = document.getElementById("models");
+  if (!forecasts.length) {
+    models.innerHTML = "<tr><td>" + esc(note || "No forecast released.") + " A forecast appears here once a model has run after the latest prices were published.</td></tr>";
+    return;
+  }
+  document.getElementById("title").textContent = "Released forecasts after " + last_confirmed_hour;
+  models.innerHTML = "<tr><th>Model</th><th>Served by /mcp</th><th>Validation MAE</th><th>Hours</th><th>Made</th><th>Version</th></tr>" +
+    forecasts.map((f, i) => "<tr><td" + (i ? "" : ' class="served"') + ">" + esc(f.model) + "</td><td>" + (i ? "" : "Default") + "</td><td>" +
+      (f.validation_MAE == null ? "–" : f.validation_MAE.toFixed(4)) + "</td><td>" + f.forecast.length + "</td><td>" + esc(f.created) +
+      "</td><td><code>" + esc(f.model_version) + "</code></td></tr>").join("");
+
+  // Hour table: one column per model.
+  const times = [...new Set(forecasts.flatMap((f) => f.forecast.map((p) => p.time)))].sort();
+  const value = forecasts.map((f) => Object.fromEntries(f.forecast.map((p) => [p.time, p.price])));
+  document.getElementById("table").innerHTML = "<tr><th>Time</th>" + forecasts.map((f, i) => "<th" + (i ? "" : ' class="served"') + ">" + esc(f.model) + "</th>").join("") + "</tr>" +
+    times.map((t) => "<tr><td>" + esc(t) + "</td>" + value.map((v, i) => "<td" + (i ? "" : ' class="served"') + ">" + (v[t] == null ? "–" : v[t].toFixed(3)) + "</td>").join("") + "</tr>").join("");
+  document.getElementById("hours").hidden = false;
+
+  // Chart: the last 24 published hours, then every model's forecast.
+  const from = new Date(Date.now() - 3 * 864e5).toISOString().slice(0, 13) + ":00:00Z";
+  const known = (await (await fetch("/api/hourly?from=" + from)).json())
+    .filter((r) => r.SEK_per_kWh != null).slice(-24).map((r) => ({ time: r.Time.replace("T", " ").slice(0, 16), price: r.SEK_per_kWh }));
+  const labels = [...known.map((p) => p.time), ...times];
+  const series = (points) => labels.map((l) => (points.find((p) => p.time === l) || {}).price ?? null);
+  new Chart(document.getElementById("chart"), {
+    type: "line",
+    data: { labels, datasets: [
+      { label: "Published price", data: series(known), borderColor: css("--muted"), backgroundColor: css("--muted"), stepped: true },
+      ...forecasts.map((f, i) => ({ label: f.model + (i ? "" : " (served)"), data: series(f.forecast), borderColor: COLORS[i % COLORS.length],
+        backgroundColor: COLORS[i % COLORS.length], borderWidth: i ? 1.5 : 3, borderDash: i ? [4, 3] : [] })),
+    ] },
+    options: {
+      animation: false, maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
+      elements: { point: { radius: 0 }, line: { borderWidth: 1.5 } },
+      plugins: { legend: { labels: { color: css("--muted") } } },
+      scales: { x: { ticks: { color: css("--muted"), maxTicksLimit: 10 }, grid: { color: css("--line") } },
+                y: { ticks: { color: css("--muted") }, grid: { color: css("--line") } } },
+    },
+  });
+  document.getElementById("chartcard").hidden = false;
+}
+main().catch((e) => { document.getElementById("models").innerHTML = "<tr><td>Could not load the forecasts: " + esc(e.message) + "</td></tr>"; });
+
+// Day summaries: one Swedish day, from the summary MCP tools (GET /api/summaries).
+const TODAY = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Stockholm" });
+const shift = (day, n) => new Date(Date.parse(day + "T12:00:00Z") + n * 864e5).toISOString().slice(0, 10);
+const sek = (v) => (v == null ? "–" : v.toFixed(4));
+const $ = (id) => document.getElementById(id);
+const tile = (label, value, sub, tool, cls = "") => '<div class="card"><div class="tile-label">' + esc(label) + '</div><div class="tile-value ' + cls + '">' +
+  value + '</div><div class="tile-sub">' + sub + '</div><div class="tool">' + esc(tool) + "</div></div>";
+const compare = (c, label) => !c.days
+  ? tile("vs " + label, "–", esc(c.note || "No confirmed prices."), "compare_to_recent_days")
+  : tile("vs " + label, (c.difference > 0 ? "+" : "") + c.difference.toFixed(4), (c.percent == null ? "" : (c.percent > 0 ? "+" : "") + c.percent + " % · ") +
+      "average " + sek(c.mean) + " over " + c.days + " days", "compare_to_recent_days", c.difference > 0 ? "up" : "down");
+
+async function summary(date, model) {
+  $("sdate").value = date;
+  document.querySelectorAll("[data-day]").forEach((b) => b.classList.toggle("on", shift(TODAY, +b.dataset.day) === date));
+  $("stitle").textContent = "Loading…"; $("snote").textContent = ""; $("sbody").hidden = true;
+  const d = await (await fetch("/api/summaries?date=" + date + (model ? "&model=" + encodeURIComponent(model) : ""))).json();
+  if (d.error) throw new Error(d.error);
+  // Source picker: the forecasts stored for this day (the default needs no option of its own).
+  const models = d.sources.filter((s) => s.kind === "forecast").map((s) => s.model);
+  $("smodel").innerHTML = '<option value="">Default (as /mcp serves it)</option>' +
+    models.map((m) => '<option value="' + esc(m) + '"' + (m === model ? " selected" : "") + ">Forecast: " + esc(m) + "</option>").join("");
+  if (!d.calls.length) { $("stitle").textContent = date; $("snote").textContent = d.note || "Nothing stored for this day."; return; }
+
+  const r = Object.fromEntries(d.calls.filter((c) => c.tool !== "get_cheapest_window").map((c) => [c.tool, c.result]));
+  const windows = d.calls.filter((c) => c.tool === "get_cheapest_window").map((c) => c.result.window);
+  const head = r.get_average_price;
+  $("stitle").textContent = date + " · " + (head.kind === "confirmed" ? "Confirmed prices" : "Forecast by " + head.model);
+  $("snote").textContent = (head.kind === "confirmed" ? "Source: " + head.source + "." : head.note) + " Computed " + head.computed + " (Swedish time), " +
+    head.hours + " hours." + (head.incomplete ? " " + head.incomplete : "") + " SEK/kWh, excl. VAT and fees.";
+  const c = r.compare_to_recent_days;
+  $("stiles").innerHTML =
+    tile("Average", sek(r.get_average_price.mean), "SEK/kWh", "get_average_price") +
+    tile("Lowest", sek(r.get_min_price.min.price), "at " + esc(r.get_min_price.min.time.slice(11)), "get_min_price", "down") +
+    tile("Highest", sek(r.get_max_price.max.price), "at " + esc(r.get_max_price.max.time.slice(11)), "get_max_price", "up") +
+    compare(c.last_7_days, "last 7 days") + compare(c.last_30_days, "last 30 days");
+  $("swindows").innerHTML = "<tr><th>Hours</th><th>From</th><th>To</th><th>Average</th><th>Below day average</th></tr>" +
+    windows.map((w) => "<tr><td>" + w.hours + "</td><td>" + esc(w.start.slice(11)) + "</td><td>" + esc(w.end.slice(11)) + "</td><td>" + sek(w.mean) +
+      "</td><td>" + sek(w.below_day_mean) + "</td></tr>").join("");
+  const hours = (list) => "<tr><th>Hour</th><th>Price</th></tr>" + list.map((p) => "<tr><td>" + esc(p.time.slice(11)) + "</td><td>" + sek(p.price) + "</td></tr>").join("");
+  $("scheap").innerHTML = hours(r.get_cheapest_hours.cheapest);
+  $("sdear").innerHTML = hours(r.get_cheapest_hours.most_expensive);
+  $("sraw").innerHTML = d.calls.map((x) => '<div class="tool">' + esc(x.tool + "(" + JSON.stringify(x.args) + ")") + "</div><pre>" +
+    esc(JSON.stringify(x.result, null, 2)) + "</pre>").join("");
+  $("sbody").hidden = false;
+}
+const loadSummary = (date, model) => summary(date, model).catch((e) => { $("stitle").textContent = "Could not load the summaries"; $("snote").textContent = e.message; });
+document.querySelectorAll("[data-day]").forEach((b) => b.onclick = () => loadSummary(shift(TODAY, +b.dataset.day)));
+$("sdate").onchange = () => $("sdate").value && loadSummary($("sdate").value);
+$("smodel").onchange = () => loadSummary($("sdate").value, $("smodel").value);
+loadSummary(TODAY);
+
+// SMHI weather forecast: temperature and wind on the left axis, cloud cover (%) on the right. The x axis is real time,
+// because the forecast steps grow from 1 to 12 hours.
+async function weather() {
+  const w = await (await fetch("/api/weather")).json();
+  const note = document.getElementById("wnote");
+  if (!w.forecast.length) { note.textContent = w.note || "No weather forecast stored yet."; return; }
+  note.textContent = "Made " + w.made + " (Swedish time).";
+  const ms = (t) => Date.parse(t.replace(" ", "T") + ":00");  // Swedish wall time; only used for spacing and labels
+  const pts = (k) => w.forecast.map((p) => ({ x: ms(p.time), y: p[k] }));
+  const label = (v) => new Date(v).toLocaleDateString("sv-SE", { weekday: "short", day: "numeric", month: "numeric" });
+  // One tick per day at midnight.
+  const midnights = (axis) => {
+    const d = new Date(axis.min); d.setHours(24, 0, 0, 0);
+    const ticks = [];
+    for (; d.getTime() <= axis.max; d.setDate(d.getDate() + 1)) ticks.push({ value: d.getTime() });
+    axis.ticks = ticks;
+  };
+  const box = document.querySelector("#wchartcard .chart");
+  box.hidden = false;
+  new Chart(document.getElementById("wchart"), {
+    type: "line",
+    data: { datasets: [
+      { label: "Temperature (°C)", data: pts("temperature"), borderColor: "#d9532b", backgroundColor: "#d9532b", yAxisID: "y" },
+      { label: "Wind speed (m/s)", data: pts("wind_speed"), borderColor: "#2a9d8f", backgroundColor: "#2a9d8f", yAxisID: "y" },
+      { label: "Cloud cover (%)", data: pts("cloud_cover"), borderColor: css("--muted"), backgroundColor: css("--muted"), borderDash: [4, 3], yAxisID: "y1" },
+    ] },
+    options: {
+      animation: false, maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
+      elements: { point: { radius: 0 }, line: { borderWidth: 2 } },
+      plugins: { legend: { labels: { color: css("--muted") } }, tooltip: { callbacks: { title: (items) => w.forecast[items[0].dataIndex].time } } },
+      scales: {
+        x: { type: "linear", afterBuildTicks: midnights, ticks: { color: css("--muted"), autoSkip: false, callback: label }, grid: { color: css("--line") } },
+        y: { position: "left", title: { display: true, text: "°C / m/s", color: css("--muted") }, ticks: { color: css("--muted") }, grid: { color: css("--line") } },
+        y1: { position: "right", min: 0, max: 100, title: { display: true, text: "Cloud %", color: css("--muted") }, ticks: { color: css("--muted") }, grid: { display: false } },
+      },
+    },
+  });
+  const f = (v, d = 1) => (v == null ? "–" : v.toFixed(d));
+  document.getElementById("wtable").innerHTML =
+    "<tr><th>Date</th><th>Temp min</th><th>Temp max</th><th>Wind mean</th><th>Wind max</th><th>Cloud mean</th><th>Forecast times</th></tr>" +
+    w.daily.map((d) => "<tr><td>" + esc(d.date) + "</td><td>" + f(d.temperature_min) + " °C</td><td>" + f(d.temperature_max) + " °C</td><td>" +
+      f(d.wind_speed_mean) + " m/s</td><td>" + f(d.wind_speed_max) + " m/s</td><td>" + f(d.cloud_cover_mean, 0) + " %</td><td>" + d.times + "</td></tr>").join("");
+  document.getElementById("wdays").hidden = false;
+}
+weather().catch((e) => { document.getElementById("wnote").textContent = "Could not load the weather forecast: " + e.message; });
+
+// Common answers: every stored answer from get_common_answer (GET /api/answers?id=), so the page shows exactly what an LLM gets,
+// including its notes when an answer is out of date. Questions marked skip in pipeline/common_questions.json are listed below them.
+const SKIPPED = ${JSON.stringify(SKIPPED.map(({ id, question, skip }) => ({ id, question, skip })))};
+const span = (w) => w ? esc(w.start.slice(11)) + "–" + esc(w.end.slice(11)) : "";
+// The stored answers are Markdown, as the chat shows them.
+const md = (text) => DOMPurify.sanitize(marked.parse(text || ""));
+// The headline number of each answer, from its data: [value, what it is, colour class].
+const HEADLINE = {
+  cheapest_tomorrow: (d) => d.min && [sek(d.min.price), "cheapest hour, " + esc(d.min.time.slice(11)), "down"],
+  price_now: (d, r) => { const p = r.current_hour || d; return p.price != null && [sek(p.price), "this hour" + (p.kind === "forecast" ? " (forecast)" : "")]; },
+  forecast_24h: (d) => d.mean != null && [sek(d.mean), "average over the next " + d.hours + " hours"],
+  charge_tonight: (d) => { const w = (d.cheapest_windows || []).find((x) => x.hours === d.charge_hours); return w && [sek(w.mean), "best " + w.hours + " hours, " + span(w), "down"]; },
+  most_expensive: (d) => { const p = (d.most_expensive_hours || [])[0]; return p && [sek(p.price), "priciest hour, " + esc(p.time), "up"]; },
+  charge_tonight_or_tomorrow: (d) => d.recommendation && [esc(d.recommendation[0].toUpperCase() + d.recommendation.slice(1)),
+    d.difference == null ? "" : "tomorrow is " + sek(Math.abs(d.difference)) + " SEK/kWh " + (d.difference > 0 ? "dearer" : "cheaper")],
+  forecast_outlook: (d) => d.mean != null && [sek(d.mean), "average to " + esc(d.to) + (d.last_7_days_mean == null ? "" : ", last 7 days " + sek(d.last_7_days_mean))],
+  news: (d) => d.stories && [String(d.stories.length), "stories, " + (d.relevant || 0) + " about power or demand"],
+};
+
+async function commonAnswers() {
+  const rows = await (await fetch("/api/answers")).json();
+  if (rows.error) throw new Error(rows.error);
+  if (SKIPPED.length) {
+    $("askiptable").innerHTML = "<tr><th>Question</th><th>Id</th><th>Skipped</th></tr>" +
+      SKIPPED.map((q) => "<tr><td>" + esc(q.question) + "</td><td><code>" + esc(q.id) + "</code></td><td>" + esc(q.skip === true ? "–" : q.skip) + "</td></tr>").join("");
+    $("askipped").hidden = false;
+  }
+  if (!rows.length) {
+    $("atitle").textContent = "No answers stored yet";
+    $("anote").textContent = "They appear after the next run of pipeline/answers.py (the last step of every hourly ingest).";
+    return;
+  }
+  const results = await Promise.all(rows.map(async (row) => {
+    const r = await (await fetch("/api/answers?id=" + encodeURIComponent(row.id))).json();
+    return r.error ? { question_id: row.id, question: row.question, answer: row.answer, note: r.error, data: null } : r;
+  }));
+  const stale = results.filter((r) => r.note).length;
+  $("atitle").textContent = results.length + " of " + (results.length + SKIPPED.length) + " common questions answered";
+  $("anote").textContent = "Computed " + results[0].computed + " (Swedish time). " +
+    (stale ? stale + (stale === 1 ? " answer has a note" : " answers have notes") + " that the chat passes on." : "All answers are current.");
+  $("atiles").innerHTML =
+    tile("Answered", results.length + " / " + (results.length + SKIPPED.length), "questions", "common_questions.json") +
+    tile("Computed", esc(results[0].computed.slice(11)), esc(results[0].computed.slice(0, 10)) + ", Swedish time", "pipeline/answers.py") +
+    tile("Status", stale ? "Check notes" : "Current", stale ? stale + " with a note" : "every answer is up to date", "get_common_answer", stale ? "up" : "down");
+  $("atiles").hidden = false;
+  $("alist").innerHTML = results.map((r) => {
+    const h = r.data && HEADLINE[r.question_id] ? HEADLINE[r.question_id](r.data, r) : null;
+    return '<div class="card"><div class="qhead"><h2>' + esc(r.question) + '</h2><span class="status ' + (r.note ? "old" : "fresh") + '">' +
+      (r.note ? (r.current_hour ? "Earlier hour" : "Check") : "Current") + "</span></div>" +
+      '<div class="tool">get_common_answer("' + esc(r.question_id) + '")</div>' +
+      (h ? '<div class="hl"><span class="tile-value ' + (h[2] || "") + '">' + h[0] + '</span><span class="tile-sub">' + h[1] + "</span></div>" : "") +
+      '<div class="answer"' + (h ? "" : ' style="margin-top: 10px"') + ">" + md(r.answer) + "</div>" +
+      (r.note ? '<p class="qnote">' + esc(r.note) + "</p>" : "") +
+      "<details><summary>Data the answer was computed from (JSON)</summary><pre>" + esc(JSON.stringify(r.data, null, 2)) + "</pre></details></div>";
+  }).join("");
+}
+commonAnswers().catch((e) => { $("atitle").textContent = "Could not load the common answers"; $("anote").textContent = e.message; });
+
+// Semantic pre-filter: the settings, the common questions with their phrasings, and a question run through every step of the chat.
+const P_EXAMPLES = ["When should I charge my car tonight?", "I want to charge my car tonight but what time window is the cheapest?",
+  "When is electricity most expensive tonight?", "När ska jag ladda bilen ikväll?", "Vad kostar elen just nu?",
+  "Should I avoid charging my car tonight?", "When is electricity cheapest tomorrow?", "Tell me a joke"];
+const P_REASON = {
+  below_threshold: "the similarity is below the threshold", margin: "two common questions score too close to tell apart",
+  stale_answer: "the precomputed answer is from the previous hour (refreshed in the first minutes of each hour)",
+  no_stored_answer: "no precomputed answer is stored for it yet", no_live_price: "there is no price for the current hour yet",
+  timeout: "the embedding took too long", bad_embedding: "the embedding failed", llm_anchor: "it is one of the look-alike questions",
+  skipped_intent: "that common question is not answered yet", disabled: "the pre-filter is switched off (PREFILTER)",
+};
+const pReason = (r) => P_REASON[r] || (r.startsWith("guard:") ? "the " + r.slice(6).replace("_", "-") + " guard disagrees"
+  : r.startsWith("no_template_") ? "its answer has no " + (r.endsWith("sv") ? "Swedish" : "English") + " template"
+  : r.startsWith("index_") ? "the example vectors are not built (" + r.slice(6).replace("_", " ") + ")"
+  : r.startsWith("unresolved") ? "its precomputed data is incomplete (" + r.slice(11) + ")" : r);
+const TIMES = (t) => (t || [""]).map((x) => x ? x.replace("+", " + ") : "none").join(", ");
+let pChart = null, pConfig = null;
+
+async function prefilterInfo() {
+  const d = await (await fetch("/api/prefilter")).json();
+  pConfig = d.config;
+  const answered = d.questions.filter((q) => !q.skip);
+  $("ptiles").innerHTML =
+    tile("Status", !d.config.enabled ? "Off" : d.index.ok ? "On" : "Off", !d.config.enabled ? "PREFILTER is off" : d.index.ok ? "answers common questions at once" :
+      "vectors " + esc(String(d.index.reason).replace("_", " ")), "prefilter.js", d.index.ok && d.config.enabled ? "down" : "up") +
+    tile("Similarity threshold", String(d.config.threshold), "best score needed", "SIMILARITY_THRESHOLD") +
+    tile("Margin", String(d.config.margin), "lead over the next question", "MARGIN") +
+    tile("Example vectors", String(d.index.vectors), answered.length + " questions, " + (d.index.dims || "–") + " dimensions", "intent-vectors.json") +
+    tile("Timeout", d.config.timeoutMs + " ms", "then the LLM answers", "PREFILTER_TIMEOUT_MS");
+  $("pqs").innerHTML = "<tr><th>Question</th><th>Guards</th><th>Instant answer in</th><th>Phrasings</th></tr>" + d.questions.map((q) =>
+    "<tr><td>" + esc(q.question) + '<div class="tool">' + esc(q.id) + "</div>" + (q.skip ? '<div class="qnote" style="margin: 4px 0 0">Not answered yet: goes to the LLM</div>' : "") +
+    "</td><td>" + (q.skip ? "–" : '<span class="pill">polarity: ' + esc(q.polarity || "neutral") + '</span><span class="pill">times: ' + esc(TIMES(q.times)) + "</span>") +
+    "</td><td>" + (q.templates.length ? q.templates.map((l) => ({ en: "English", sv: "Swedish" }[l] || l)).join(", ") : "–") +
+    "</td><td><details><summary>" + (q.examples.length + 1) + " phrasings, " + q.vectors + " vectors</summary><ul>" +
+    [q.question, ...q.examples].map((e) => "<li>" + esc(e) + "</li>").join("") + "</ul></details></td></tr>").join("");
+  $("panchorsum").textContent = "Look-alike questions that always go to the LLM (" + d.llm_anchors.length + ")";
+  $("panchors").innerHTML = '<p class="muted" style="margin: 8px 0">They sound like a common question but need another answer. If one of these is the best match, the LLM answers.</p>' +
+    d.llm_anchors.map((a) => '<span class="pill">' + esc(a) + "</span>").join("");
+}
+
+async function runPrefilter(q) {
+  q = q.trim();
+  if (!q) return;
+  $("pq").value = q;
+  $("pgo").disabled = true;
+  $("pgo").textContent = "Checking…";
+  try {
+    const d = await (await fetch("/api/prefilter?q=" + encodeURIComponent(q))).json();
+    if (d.error) throw new Error(d.error);
+    renderTrace(d.trace, d.config);
+  } catch (e) {
+    $("presult").hidden = false;
+    $("pverdict").className = "card verdict llm";
+    $("pverdict").innerHTML = '<div class="big">Could not check the question</div><div class="muted">' + esc(e.message) + "</div>";
+  } finally {
+    $("pgo").disabled = false;
+    $("pgo").textContent = "Check";
+  }
+}
+
+function renderTrace(t, c) {
+  $("presult").hidden = false;
+  const hit = t.path !== "llm";
+  const best = t.best, second = t.second;
+  $("pverdict").className = "card verdict " + (hit ? "hit" : "llm");
+  $("pverdict").innerHTML = hit
+    ? '<div class="big">Precomputed answer, no LLM</div><div class="muted">Matched "' + esc(t.scores.find((s) => s.id === t.intent).question) + '" with similarity ' +
+      best.score.toFixed(3) + " (threshold " + c.threshold + ")" + (t.path === "cache" ? ", an exact match of one of its phrasings" : "") + '.</div><div class="answer">' + md(t.answer) + "</div>"
+    : '<div class="big">Goes to the LLM</div><div class="muted">Because ' + esc(pReason(t.reason)) + "." +
+      (best ? " Best match: " + esc(t.scores.find((s) => s.id === best.id)?.question || best.id) + " (" + best.score.toFixed(3) + ", threshold " + c.threshold + ")." : "") + "</div>";
+
+  // Similarity per common question, best first, with the threshold as a line.
+  if (t.scores) {
+    const s = t.scores;
+    $("pchartbox").style.height = Math.max(220, s.length * 30 + 50) + "px";
+    const color = (x, i) => x.skip ? "rgba(168,160,149,.35)" : i === 0 && hit ? "#2e9e5b" : x.score >= c.threshold ? css("--accent") : "rgba(168,160,149,.7)";
+    const threshold = { id: "threshold", afterDatasetsDraw(chart) {
+      const x = chart.scales.x.getPixelForValue(c.threshold), { top, bottom } = chart.chartArea, g = chart.ctx;
+      g.save(); g.strokeStyle = "#d9822b"; g.setLineDash([5, 4]); g.lineWidth = 2; g.beginPath(); g.moveTo(x, top); g.lineTo(x, bottom); g.stroke();
+      g.setLineDash([]); g.fillStyle = "#d9822b"; g.font = "12px system-ui"; g.textAlign = "center"; g.fillText("threshold " + c.threshold, x, top - 6); g.restore();
+    } };
+    if (pChart) pChart.destroy();
+    pChart = new Chart($("pchart"), {
+      type: "bar", plugins: [threshold],
+      data: { labels: s.map((x) => x.question.length > 34 ? x.question.slice(0, 32) + "…" : x.question),
+        datasets: [{ data: s.map((x) => x.score), backgroundColor: s.map(color), borderRadius: 4 }] },
+      options: { indexAxis: "y", maintainAspectRatio: false, animation: { duration: 300 }, layout: { padding: { top: 18 } },
+        plugins: { legend: { display: false }, tooltip: { callbacks: { title: (i) => s[i[0].dataIndex].question,
+          label: (i) => "similarity " + s[i.dataIndex].score.toFixed(3) + (s[i.dataIndex].skip ? " (goes to the LLM)" : "") } } },
+        scales: { x: { min: Math.min(0, ...s.map((x) => x.score)), max: 1, grid: { color: css("--line") }, ticks: { color: css("--muted") } },
+          y: { grid: { display: false }, ticks: { color: css("--text"), font: { size: 12 } } } } },
+    });
+    $("pclosest").textContent = t.closest_example ? 'Closest phrasing: "' + t.closest_example + '"' : "";
+  } else {
+    if (pChart) { pChart.destroy(); pChart = null; }
+    $("pchartbox").style.height = "40px";
+    $("pclosest").textContent = "No similarity was computed: " + pReason(t.reason) + ".";
+  }
+
+  // The steps, in the order the chat takes them; a step after the one that decided is greyed out.
+  const steps = [];
+  const step = (state, title, sub) => steps.push('<li class="' + state + '"><b>' + title + '</b><div class="sub">' + (state === "off" && !/guards/.test(sub) ? "not reached" : sub) + "</div></li>");
+  let stopped = false;
+  const state = (ok) => { if (stopped) return "off"; if (!ok) { stopped = true; return "fail"; } return "ok"; };
+  step("ok", "Normalize the question", '"' + esc(t.normalized) + '" · ' + (t.language === "sv" ? "Swedish" : "English") +
+    " · time: " + esc(t.time_refs.length ? t.time_refs.join(", ") : "none") + " · polarity: " + esc(t.polarity || "neutral"));
+  step("ok", "Exact-match cache", t.exact_match ? "Hit: one of the phrasings of " + esc(t.exact_match) + " (similarity 1, no embedding needed in the chat)" : "Miss: embed the question");
+  if (t.embed_ms != null) step(state(!t.slow), "Embed with bge-m3", t.embed_ms + " ms" + (t.slow ? ", slower than the " + c.timeoutMs + " ms timeout: the chat would ask the LLM" : " (timeout " + c.timeoutMs + " ms)"));
+  else step(state(false), "Embed with bge-m3", esc(pReason(t.reason)));
+  if (best) {
+    step(state(t.threshold_ok), "Threshold", esc(best.id) + " scores " + best.score.toFixed(3) + (t.threshold_ok ? " ≥ " : " < ") + c.threshold);
+    const gap = best.score - (second?.score ?? 0);
+    step(state(t.margin_ok), "Margin", "lead over " + esc(second?.id || "nothing") + ": " + gap.toFixed(3) + (t.margin_ok ? " ≥ " : " < ") + c.margin);
+    const isLLM = t.reason === "llm_anchor" || t.reason === "skipped_intent";
+    if (isLLM && !stopped) step(state(false), "Common question", esc(pReason(t.reason)));
+    if (t.guards.length) {
+      const ok = t.guards.every((g) => g.ok);
+      step(state(ok), "Keyword guards", '<div class="guards">' + t.guards.map((g) => '<span class="' + (g.ok ? "g-ok" : "g-fail") + '" title="' + esc(g.detail) + '">' +
+        (g.ok ? "✓ " : "✗ ") + esc(g.name.replace("_", "-")) + (g.ok ? "" : ": " + esc(g.detail)) + "</span>").join("") + "</div>");
+    }
+    if (t.reason && t.reason.startsWith("no_template_")) step(state(false), "Answer template", esc(pReason(t.reason)));
+    else if (t.guards.length) step(state(hit), "Fill the answer", hit ? "from the current hour's data" : esc(pReason(t.reason)));
+  }
+  step(hit ? "ok" : "fail", hit ? "Answer at once" : "Ask the LLM", hit ? "no LLM call, about 0.1 s" : "the question goes to the chat's LLM unchanged");
+  $("pflow").innerHTML = steps.join("");
+}
+
+$("pchips").innerHTML = P_EXAMPLES.map((q) => '<button type="button">' + esc(q) + "</button>").join("");
+$("pchips").querySelectorAll("button").forEach((b) => b.onclick = () => runPrefilter(b.textContent));
+$("pform").onsubmit = (e) => { e.preventDefault(); runPrefilter($("pq").value); };
+prefilterInfo().catch((e) => { $("ptiles").innerHTML = tile("Status", "Unavailable", e.message, "GET /api/prefilter", "up"); });
+
+// Uncertainty estimation: the calibrated 80% interval of the Chronos models, from the model runs, the served forecasts and the live check.
+const pct = (v) => (v == null ? "–" : Math.round(v * 1000) / 10 + " %");
+const near = (v) => v != null && Math.abs(v - 0.8) <= 0.03;  // within 3 points of the target
+async function uncertainty() {
+  const [runs, served, rows] = await Promise.all([fetch("/api/results").then((r) => r.json()), fetch("/api/forecasts").then((r) => r.json()),
+    fetch("/api/live?days=36500").then((r) => r.json())]);
+  const scored = runs.filter((r) => r.metrics && r.metrics.interval_coverage != null);
+
+  // Tiles: the newest validation run of each model.
+  const latest = {};
+  for (const r of scored) if (r.evaluated_on === "val" && !latest[r.model]) latest[r.model] = r;
+  const models = Object.values(latest);
+  $("utiles").innerHTML = models.length ? models.map((r) => { const m = r.metrics; return tile(r.model + " · coverage", pct(m.interval_coverage),
+      "target 80 % · before calibration " + pct(m.raw_interval_coverage), "validation", near(m.interval_coverage) ? "down" : "up") +
+    tile(r.model + " · width", sek(m.interval_width), "SEK/kWh · before " + sek(m.raw_interval_width) + " · offset " + sek(m.interval_offset), "validation"); }).join("")
+    : tile("Results", "–", "No run with an interval yet: run the model-chronos workflow (evaluate).", "GET /api/results");
+
+  $("uruns").innerHTML = scored.length ? "<tr><th>Model</th><th>Period</th><th>Coverage before</th><th>Coverage after</th><th>Width before</th><th>Width after</th>" +
+    "<th>Mean offset</th><th>MAE</th><th>Run</th></tr>" + scored.map((r) => { const m = r.metrics; return "<tr><td>" + esc(r.model) + "</td><td>" + esc(r.evaluated_on) +
+      "</td><td>" + pct(m.raw_interval_coverage) + '</td><td class="' + (near(m.interval_coverage) ? "down" : "up") + '">' + pct(m.interval_coverage) + "</td><td>" +
+      sek(m.raw_interval_width) + "</td><td>" + sek(m.interval_width) + "</td><td>" + sek(m.interval_offset) + "</td><td>" + sek(m.MAE) + "</td><td>" +
+      (r.run_url ? '<a href="' + esc(r.run_url) + '">' + esc(r.created_at.slice(0, 10)) + "</a>" : esc(r.created_at.slice(0, 10))) + "</td></tr>"; }).join("")
+    : "<tr><td>No run with an interval yet.</td></tr>";
+
+  // Live check: released hours with a range and a published real price.
+  const live = {};
+  for (const r of rows) if (r.low != null && r.actual != null) {
+    const l = live[r.model] ||= { hours: 0, inside: 0, width: 0 };
+    l.hours++; l.inside += r.actual >= r.low && r.actual <= r.high; l.width += r.high - r.low;
+  }
+  $("ulive").innerHTML = Object.keys(live).length ? "<tr><th>Model</th><th>Hours</th><th>Inside</th><th>Coverage</th><th>Width</th></tr>" +
+    Object.entries(live).map(([model, l]) => "<tr><td>" + esc(model) + "</td><td>" + l.hours + "</td><td>" + l.inside + "</td><td>" + pct(l.inside / l.hours) +
+      "</td><td>" + sek(l.width / l.hours) + "</td></tr>").join("")
+    : "<tr><td>No released hour with a range has a published price yet.</td></tr>";
+
+  // Chart and raw result: the first served forecast that has a range (the default model if it has one).
+  const f = (served.forecasts || []).find((x) => x.forecast.some((p) => p.low != null));
+  if (!f) return;
+  const first = f.forecast.slice(0, 3);
+  $("uraw").innerHTML = "<pre>" + esc(JSON.stringify({ model: f.model, unit: f.unit, interval: f.interval, forecast: first.concat(f.forecast.length > 3 ? ["…"] : []) }, null, 2)) + "</pre>";
+  $("uchartitle").textContent = f.model + ": forecast with its 80% interval";
+  const labels = f.forecast.map((p) => p.time), color = css("--accent");
+  new Chart($("uchart"), {
+    type: "line",
+    data: { labels, datasets: [
+      { label: "80% interval", data: f.forecast.map((p) => p.high), borderColor: "transparent", backgroundColor: color + "33", fill: "+1" },
+      { label: "Low", data: f.forecast.map((p) => p.low), borderColor: "transparent", fill: false },
+      { label: "Forecast", data: f.forecast.map((p) => p.price), borderColor: color, backgroundColor: color, borderWidth: 2.5 },
+    ] },
+    options: {
+      animation: false, maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
+      elements: { point: { radius: 0 }, line: { borderWidth: 0 } },
+      plugins: { legend: { labels: { color: css("--muted"), filter: (item) => item.text !== "Low" } } },
+      scales: { x: { ticks: { color: css("--muted"), maxTicksLimit: 10 }, grid: { color: css("--line") } },
+                y: { ticks: { color: css("--muted") }, grid: { color: css("--line") } } },
+    },
+  });
+  $("uchartcard").hidden = false;
+}
+// Loaded when the tab is first opened, since the live check reads every released hour so far.
+let uncertaintyLoaded = false;
+function loadUncertainty() {
+  if (uncertaintyLoaded) return;
+  uncertaintyLoaded = true;
+  uncertainty().catch((e) => { $("utiles").innerHTML = tile("Status", "Unavailable", e.message, "GET /api/results", "up"); });
+}
+if (!$("uncertainty").hidden) loadUncertainty();
+</script>
+</body>
+</html>`;
+
+const LIVE_PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live comparison</title>
+<style>
+${BASE_CSS}
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  .overflow { overflow-x: auto; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+  .chart { height: 340px; }
+  .best { font-weight: 700; color: var(--accent); }
+  .win { background: color-mix(in srgb, #2e9e5b 22%, transparent); font-weight: 600; }
+  .muted { color: var(--muted); }
+  .err { color: var(--muted); font-size: 12px; margin-left: 4px; }
+  #hours { max-height: 560px; overflow: auto; }
+  #hours th { position: sticky; top: 0; background: var(--card); }
+  tr.pending td { color: var(--muted); }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+</head>
+<body>
+<main>
+  <p><a class="back" href="/settings">← Settings</a></p>
+  <h1>Live comparison</h1>
+  <p>Every released forecast next to the real price once it is published. For each past hour this is the last forecast made before its
+     price was known, i.e. exactly what /mcp and the chat served. Upcoming hours show the forecasts until their prices arrive (around 13:00 the day before).
+     Chronos-2 V3 + news is the daily news sentiment run applied to Chronos-2 V3 (see News sentiment): shown here for comparison, never served.</p>
+  <div class="bar range"><div>
+    <button data-days="1">24 hours</button> <button data-days="7">7 days</button> <button data-days="30">30 days</button>
+    <button data-days="90">3 months</button> <button data-days="365">1 year</button> <button data-days="36500">All</button></div><span class="muted" id="period"></span></div>
+  <div class="card overflow"><h2>Scoreboard</h2><p id="verdict" style="margin: 0 0 8px"></p><table id="score"><tr><td>Loading…</td></tr></table></div>
+  <div class="card" id="chartcard" hidden><h2>Forecasts and real prices (SEK/kWh)</h2><div class="chart"><canvas id="chart"></canvas></div></div>
+  <div class="card" id="hours" hidden><h2>Hour by hour</h2>
+    <p class="muted" style="margin: 0 0 8px">Newest first. Green marks the model closest to the real price that hour; the small number is the error (forecast − real).</p>
+    <table id="table"></table></div>
+</main>
+<script>
+const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const TZ = "Europe/Stockholm";
+const when = (t) => new Date(t).toLocaleString("sv-SE", { timeZone: TZ, dateStyle: "short", timeStyle: "short" });
+const day = (t) => new Date(t).toLocaleDateString("sv-SE", { timeZone: TZ });
+const mean = (a) => (a.length ? a.reduce((s, v) => s + v, 0) / a.length : NaN);
+const num = (v, d = 4) => (Number.isFinite(v) ? v.toFixed(d) : "–");
+const COLORS = [css("--accent"), "#d9532b", "#2a9d8f", "#e0a400", "#7a5cc7"];
+let chart;
+
+async function load(days) {
+  document.querySelectorAll("[data-days]").forEach((b) => b.classList.toggle("on", +b.dataset.days === days));
+  const [live, news] = await Promise.all([fetch("/api/live?days=" + days), fetch("/api/sentiment/forecasts?days=" + days)].map((r) => r.then((x) => x.json())));
+  // Chronos-2 V3 + news: the news runs' shifted forecast (GET /api/sentiment/forecasts), shown here but never released, so /mcp
+  // doesn't see it. Earlier runs that shifted V3 under its old name count too. The old "News sentiment" release (a test on
+  // Chronos-2, before news stayed off /mcp) is left out.
+  const actual = new Map(live.map((r) => [r.time_utc, r.actual]));
+  const rows = [...live.filter((r) => r.model !== "News sentiment"),
+    ...news.filter((n) => ["Chronos-2 V3", "Chronos-2 v2 (weather)"].includes(n.base_model))
+      .map((n) => ({ time_utc: n.time_utc, model: "Chronos-2 V3 + news", forecast: n.shifted, actual: actual.get(n.time_utc) ?? null }))];
+  const models = [...new Set(rows.map((r) => r.model))].sort();
+  const hours = new Map();
+  for (const r of rows) {
+    const h = hours.get(r.time_utc) || { time: r.time_utc, actual: r.actual, f: {} };
+    h.f[r.model] = r.forecast;
+    hours.set(r.time_utc, h);
+  }
+  const list = [...hours.values()], done = list.filter((h) => h.actual != null);
+  if (!list.length) {
+    $("score").innerHTML = "<tr><td>No released forecasts in this period yet.</td></tr>";
+    $("verdict").textContent = $("period").textContent = "";
+    $("chartcard").hidden = $("hours").hidden = true;
+    return;
+  }
+  $("period").textContent = when(list[0].time) + " → " + when(list.at(-1).time) + " · " + done.length + " hours with a real price, " + (list.length - done.length) + " upcoming";
+
+  // The closest model(s) each hour, and the model with the lowest MAE each Swedish day.
+  for (const h of done) {
+    const errors = models.filter((m) => m in h.f).map((m) => [m, Math.abs(h.f[m] - h.actual)]);
+    const min = Math.min(...errors.map((e) => e[1]));
+    h.best = errors.filter((e) => e[1] === min).map((e) => e[0]);
+  }
+  const stats = models.map((model) => {
+    const e = done.filter((h) => model in h.f).map((h) => h.f[model] - h.actual);
+    return { model, hours: e.length, MAE: mean(e.map(Math.abs)), RMSE: Math.sqrt(mean(e.map((x) => x * x))), bias: mean(e),
+             hoursWon: done.filter((h) => h.best.includes(model)).length, daysWon: 0 };
+  });
+  const byDay = new Map();
+  for (const h of done) byDay.set(day(h.time), [...(byDay.get(day(h.time)) || []), h]);
+  for (const hs of byDay.values()) {
+    const scored = stats.map((s) => [s, mean(hs.filter((h) => s.model in h.f).map((h) => Math.abs(h.f[s.model] - h.actual)))]).filter((x) => Number.isFinite(x[1]));
+    if (scored.length) scored.reduce((a, b) => (b[1] < a[1] ? b : a))[0].daysWon++;
+  }
+  stats.sort((a, b) => (Number.isFinite(a.MAE) ? a.MAE : Infinity) - (Number.isFinite(b.MAE) ? b.MAE : Infinity));
+
+  // Scoreboard.
+  const scored = stats.filter((s) => s.hours);
+  const top = (key, dir) => (scored.length ? Math.max(...scored.map((s) => dir * s[key])) * dir : NaN);
+  const best = { MAE: top("MAE", -1), RMSE: top("RMSE", -1), hoursWon: top("hoursWon", 1), daysWon: top("daysWon", 1) };
+  const cell = (s, key, text) => "<td" + (s.hours && s[key] === best[key] ? ' class="best"' : "") + ">" + text + "</td>";
+  $("score").innerHTML = "<tr><th>Model</th><th>Hours checked</th><th>MAE</th><th>RMSE</th><th>Bias</th><th>Closest hours</th><th>Best days</th></tr>" +
+    stats.map((s) => "<tr><td>" + esc(s.model) + "</td><td>" + s.hours + "</td>" + cell(s, "MAE", num(s.MAE)) + cell(s, "RMSE", num(s.RMSE)) +
+      "<td>" + (s.bias > 0 ? "+" : "") + num(s.bias) + "</td>" +
+      cell(s, "hoursWon", s.hoursWon + (done.length ? " (" + Math.round((100 * s.hoursWon) / done.length) + "%)" : "")) +
+      cell(s, "daysWon", s.daysWon + " of " + byDay.size) + "</tr>").join("");
+  $("verdict").innerHTML = scored.length
+    ? "Best so far: <b>" + esc(scored[0].model) + "</b>, with the lowest average error (MAE " + num(scored[0].MAE) + " SEK/kWh). " +
+      esc([...scored].sort((a, b) => b.hoursWon - a.hoursWon)[0].model) + " was closest most often (" + best.hoursWon + " of " + done.length + " hours)."
+    : "No real prices for these forecasts yet. They are compared as soon as the prices are published.";
+
+  // Chart.
+  chart?.destroy();
+  chart = new Chart($("chart"), {
+    type: "line",
+    data: { labels: list.map((h) => when(h.time)), datasets: [
+      { label: "Real price", data: list.map((h) => h.actual), borderColor: css("--text"), backgroundColor: css("--text"), borderWidth: 2.5, stepped: true },
+      ...models.map((m, i) => ({ label: m, data: list.map((h) => h.f[m] ?? null), borderColor: COLORS[i % COLORS.length], backgroundColor: COLORS[i % COLORS.length] })),
+    ] },
+    options: {
+      animation: false, maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
+      elements: { point: { radius: 0 }, line: { borderWidth: 1.5 } },
+      plugins: { legend: { labels: { color: css("--muted") } } },
+      scales: { x: { ticks: { color: css("--muted"), maxTicksLimit: 10 }, grid: { color: css("--line") } },
+                y: { ticks: { color: css("--muted") }, grid: { color: css("--line") } } },
+    },
+  });
+  $("chartcard").hidden = false;
+
+  // Hour-by-hour table, newest first.
+  $("table").innerHTML = "<tr><th>Time</th><th>Real price</th>" + models.map((m) => "<th>" + esc(m) + "</th>").join("") + "</tr>" +
+    [...list].reverse().map((h) => '<tr class="' + (h.actual == null ? "pending" : "") + '"><td>' + when(h.time) + "</td><td>" +
+      (h.actual == null ? "upcoming" : num(h.actual)) + "</td>" + models.map((m) => {
+        const v = h.f[m];
+        if (v == null) return "<td>–</td>";
+        const err = h.actual == null ? "" : '<span class="err">' + (v > h.actual ? "+" : "") + num(v - h.actual, 3) + "</span>";
+        return "<td" + (h.best?.includes(m) ? ' class="win"' : "") + ">" + num(v) + err + "</td>";
+      }).join("") + "</tr>").join("");
+  $("hours").hidden = false;
+}
+
+function $(id) { return document.getElementById(id); }
+document.querySelectorAll("[data-days]").forEach((b) => b.onclick = () => load(+b.dataset.days));
+load(1).catch((e) => { $("score").innerHTML = "<tr><td>Could not load the comparison: " + esc(e.message) + "</td></tr>"; });
+</script>
+</body>
+</html>`;
+
+const SENTIMENT_PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>News sentiment</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+${BASE_CSS}
+  .muted { color: var(--muted); font-size: 14px; margin: 0 0 10px; }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 16px; font-size: 14px; }
+  .bar input, .bar button { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 5px 10px; font: inherit; }
+  .bar button { cursor: pointer; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+  .chip { padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 14%, transparent); }
+  .row { display: grid; grid-template-columns: 1fr auto; gap: 12px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 14px; }
+  .link { display: block; font-size: 12px; color: var(--muted); }
+  .pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, Consolas, monospace; margin: 0 0 10px;
+    padding: 10px 12px; border-left: 3px solid var(--accent); background: var(--bg); }
+  .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+  .tabs button { padding: 6px 14px; font: inherit; font-size: 14px; }
+  .score { font: 600 13px ui-monospace, Consolas, monospace; } .score.up { color: #d9532b; } .score.down { color: #2e9e5b; }
+  .better { color: #2e9e5b; font-weight: 600; } .worse { color: #d9532b; font-weight: 600; }
+  .card.err { border-color: #d9532b; } .card.err h2 { color: #d9532b; }
+  table { border-collapse: collapse; font: 12px ui-monospace, Consolas, monospace; margin: 4px 0 18px; }
+  th, td { padding: 2px 14px 2px 0; text-align: right; } th:first-child, td:first-child { text-align: left; }
+  .chart { position: relative; height: 340px; }
+</style>
+</head>
+<body>
+<main>
+  <p><a class="back" href="/settings">← Settings</a></p>
+  <h1>News sentiment</h1>
+  <p>A run of models/news_sentiment.py: what was read, how it was scored and how it would shift the forecast. Every run is kept:
+     pick a day to see its run, and the graph compares the shifted forecast with the real price and the other models.
+     Nothing here reaches the chat or /mcp: the shifted forecast is not released until it is calibrated.
+     It runs daily at 14:30 UTC, after the day's forecasts, and when started here or with the model-news workflow on GitHub.
+     Run now needs the site's INGEST_TOKEN.</p>
+  <div class="bar"><input type="password" id="token" placeholder="INGEST_TOKEN" autocomplete="off">
+    <button id="run">Run now</button><span class="muted" id="status" style="margin: 0"></span></div>
+  <div class="bar"><label for="day">Run from</label><input type="date" id="day"><button id="latest">Latest</button>
+    <span class="muted" id="days" style="margin: 0"></span></div>
+  <div id="list">Loading…</div>
+  <div id="graph"><p class="muted">The real price, the news sentiment forecast (Chronos-2 V3 shifted by each day's run), then the
+    models without it, in SEK/kWh.</p>
+    <div class="range tabs"><button data-days="7">7 days</button><button data-days="30">30 days</button><button data-days="36500">All</button></div>
+    <div class="chart"><canvas id="chart"></canvas></div><p class="muted" id="graphNote" hidden></p></div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+// Small helpers: an element with text, a link opening in a new tab (only web links, never javascript: from a feed),
+// signed numbers.
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+const newTabLink = (text, href) => /^https?:/.test(href || "")
+  ? Object.assign(el("a", "link", text), { href, target: "_blank", rel: "noopener" }) : el("span", "link", text);
+const signed = (v) => (typeof v !== "number" ? "–" : (v > 0 ? "+" : "") + v.toFixed(2));  // +0.25, or – if not scored
+const percent = (v) => (v > 0 ? "+" : "") + (v * 100).toFixed(1) + " %";                  // +2.5 %
+
+// A run (GET /api/sentiment): the picked day's, or the latest. Its error first if it failed, the summary chips, and one
+// tab per part of the run. Only redrawn when the run changes, and the open tab is kept, so nothing jumps while Run now waits.
+const TABS = [["headlines", headlines], ["scores", scores], ["prompt", promptTab], ["reply", replyTab], ["forecast", forecast], ["graph", graphTab]];
+let shown, tab = "headlines", day = "";  // day: YYYY-MM-DD picked in the calendar, "" for the latest run
+async function load() {
+  const run = await (await fetch("/api/sentiment" + (day ? "?date=" + day : ""))).json();
+  const dates = run.dates || [];
+  Object.assign($("day"), { min: dates[0] || "", max: dates.at(-1) || "", value: day || (run.created || "").slice(0, 10) });
+  $("days").textContent = dates.length ? dates.length + " days with a run, " + dates[0] + " to " + dates.at(-1) : "";
+  if (day + run.created === shown) return run;
+  shown = day + run.created;
+  if (!run.created) return $("list").replaceChildren(el("p", "", run.note || "No run yet.")), run;
+  const bar = el("div", "range tabs"), panel = el("div", "card");
+  const views = TABS.map(([id, view]) => [id, view(run)]);  // each view: { label, body: [elements] }
+  const open = (id) => {
+    tab = id;
+    bar.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.tab === id));
+    panel.replaceChildren(...views.find(([v]) => v === id)[1].body);
+    if (id === "graph") graph(graphDays);  // drawn once it is visible, so the chart gets its size
+  };
+  for (const [id, view] of views) {
+    const b = el("button", "", view.label);
+    b.dataset.tab = id;
+    b.onclick = () => open(id);
+    bar.append(b);
+  }
+  $("list").replaceChildren(...(run.error ? [failed(run)] : []), summary(run), bar, panel);
+  open(tab);
+  return run;
+}
+
+// The calendar: a day shows that day's run, Latest goes back to the newest one.
+$("day").onchange = () => { day = $("day").value; load(); };
+$("latest").onclick = () => { day = ""; load(); };
+
+// "Run now": starts the model-news workflow (POST /api/sentiment/run), then checks every 10 s for up to 10 minutes
+// until a newer run has been posted, and shows it (and the graph with it).
+$("run").onclick = async () => {
+  const status = (t) => ($("status").textContent = t);
+  day = "";
+  const before = (await (await fetch("/api/sentiment")).json()).created;
+  const r = await fetch("/api/sentiment/run", { method: "POST", headers: { authorization: "Bearer " + $("token").value } });
+  const res = await r.json();
+  if (!r.ok) return status("Could not start: " + res.error);
+  $("run").disabled = true;
+  status("Started on GitHub, waiting for it to finish…");
+  for (let i = 0; i < 60; i++) {
+    await new Promise((done) => setTimeout(done, 10000));
+    const run = await load();
+    if (run.created && run.created !== before) {
+      $("run").disabled = false;
+      return status(run.error ? "Finished with an error (below)." : "Finished.");
+    }
+  }
+  $("run").disabled = false;
+  status("No new run after 10 minutes. Check the workflow runs on GitHub: " + res.runs);
+};
+
+// A failed run: the error from models/news_sentiment.py, and the workflow run with its full log.
+function failed(run) {
+  const c = el("div", "card err");
+  c.append(el("h2", "", "Run failed"), el("p", "muted", "The tabs below show what was done before the error."), el("div", "pre", run.error),
+    ...(run.run_url ? [newTabLink("Workflow run (full log)", run.run_url)] : []));
+  return c;
+}
+
+// Chips at the top: when it ran, how many headlines, the average score and the resulting shift.
+function summary(run) {
+  const chips = el("div", "chips");
+  for (const t of ["Run " + run.created, run.headlines.length + " headlines", (run.stories ? "Score " : "Average score ") + signed(run.score), "Forecast shift " + percent(run.shift)])
+    chips.append(el("span", "chip", t));
+  return chips;
+}
+
+// Tab: every headline as fetched, with its source, date and a link to the article.
+function headlines(run) {
+  const rows = run.headlines.map((h) => {
+    const row = el("div", "row"), title = el("div", "", h.title);
+    title.append(newTabLink((h.source || "") + " · " + (h.pubDate || ""), h.link));
+    row.append(title);
+    return row;
+  });
+  return { label: "Headlines (" + run.headlines.length + ")",
+    body: [el("p", "muted", "The last two days of Swedish headlines from the Google News RSS search: " + run.query), ...rows] };
+}
+
+// Tab: the score parsed for each headline (red up, green down).
+function scores(run) {
+  if (run.stories) return storyScores(run);
+  const rows = run.headlines.map((h) => {
+    const row = el("div", "row");
+    row.append(el("div", "", h.title), el("div", "score " + (h.score > 0 ? "up" : h.score < 0 ? "down" : ""), signed(h.score)));
+    return row;
+  });
+  const count = run.headlines.filter((h) => typeof h.score === "number").length;
+  return { label: "Scores (" + count + " of " + run.headlines.length + ")",
+    body: [el("p", "muted", "The first {...} in the LLM's reply is read as JSON: a score per headline number, from -1 (price down) " +
+      "to +1 (price up), 0 if unrelated. A headline the LLM skipped shows – and is left out of the average."), ...rows] };
+}
+
+// Tab (runs since stories): one row per story (headlines grouped by the script), with how many headlines it covers, the
+// letter the LLM picked and the direction the script gave it (red up, green down). Above: the letters and the score.
+function storyScores(run) {
+  const relevant = run.stories.filter((s) => s.direction), up = relevant.filter((s) => s.direction > 0).length;
+  const rows = run.stories.map((s) => {
+    const row = el("div", "row"), title = el("div", "", s.title);
+    title.append(el("span", "link", (s.headlines > 1 ? s.headlines + " headlines · " : "") +
+      (s.category ? s.category + ": " + run.categories[s.category] : "no letter from the LLM, left out")));
+    row.append(title, el("div", "score " + (s.direction > 0 ? "up" : s.direction < 0 ? "down" : ""), s.category ? signed(s.direction) : "–"));
+    return row;
+  });
+  return { label: "Stories (" + run.stories.length + " from " + run.headlines.length + " headlines)",
+    body: [el("p", "muted", "The script groups headlines about the same story, the LLM picks one letter per story, and the script gives " +
+      "each letter its direction: A (more power) and D (less demand) push the price down (-1), B (less power) and C (more demand) " +
+      "push it up (+1), E counts 0. Score = (stories up − stories down) / relevant stories = (" + up + " − " + (relevant.length - up) +
+      ") / " + relevant.length + " = " + signed(run.score) + "."), ...rows] };
+}
+
+// Tabs: the prompt sent to the LLM in one call, and its raw reply.
+function promptTab(run) {
+  return { label: "Prompt", body: [run.prompt ? el("div", "pre", run.prompt) : el("p", "muted", "Not reached in this run.")] };
+}
+function replyTab(run) {
+  return { label: "LLM reply", body: [run.reply ? el("div", "pre", run.reply) : el("p", "muted", "Not reached in this run.")] };
+}
+
+// Only the latest model, Chronos-2 V3, is compared in the Forecast shift tab: older runs without it fall back to the model
+// the run shifted. The other models (Chronos-2, naive baseline, XGBoost) are left out of it.
+const LATEST_MODEL = "Chronos-2 V3";
+
+// Tab: how the score became the shift, and every hour in Swedish time (SEK/kWh). Shown here only, not released.
+// Each Chronos-2 model without and with the run's news shift (price + shift × |price|) next to the real price, hour by
+// hour, with the change in error the news made: green where it brought the forecast closer to the real price, red where
+// further away. Once real prices are in, a summary gives each model's MAE without and with news and a verdict.
+function forecast(run) {
+  const hours = run.forecast || [];
+  const all = (run.models || [run.base_model]).filter(Boolean);
+  const models = all.includes(LATEST_MODEL) ? [LATEST_MODEL] : all.filter((m) => m === run.base_model);
+  const plain = (f, m) => f.models?.[m] ?? (m === run.base_model ? f.base : null);
+  const news = (v) => v + run.shift * Math.abs(v);
+  const err = (v, f) => Math.abs(v - f.actual);
+  const good = (d) => (d < 0 ? "better" : d > 0 ? "worse" : "");
+  const delta = (d, digits) => (d > 0 ? "+" : "") + d.toFixed(digits);
+  const table = el("table"), head = el("tr");
+  for (const h of ["Hour (SEK/kWh)", "Real price", ...models.flatMap((m) => [m, m + " + news", "Error change"])]) head.append(el("th", "", h));
+  table.append(head);
+  for (const f of hours) {
+    const row = el("tr"), known = f.actual != null;
+    const hour = new Date(f.time_utc).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm", dateStyle: "short", timeStyle: "short" });
+    row.append(el("td", "", hour), el("td", "", known ? f.actual.toFixed(5) : "–"));
+    for (const m of models) {
+      const v = plain(f, m);
+      if (v == null) { row.append(el("td", "", "–"), el("td", "", "–"), el("td", "", "–")); continue; }
+      const d = known ? err(news(v), f) - err(v, f) : null;
+      row.append(el("td", "", v.toFixed(5)), el("td", d == null ? "" : good(d), news(v).toFixed(5)),
+        el("td", d == null ? "" : good(d), d == null ? "–" : delta(d, 5)));
+    }
+    table.append(row);
+  }
+
+  // Per model, over the hours with a real price and a forecast: MAE without and with news, and in how many hours it helped.
+  const known = hours.filter((f) => f.actual != null);
+  const stats = models.map((m) => {
+    const k = known.filter((f) => plain(f, m) != null), n = k.length;
+    const mae = (g) => k.reduce((s, f) => s + err(g(plain(f, m)), f), 0) / n;
+    return n && { m, n, without: mae((v) => v), with: mae(news), helped: k.filter((f) => err(news(plain(f, m)), f) < err(plain(f, m), f)).length };
+  }).filter(Boolean);
+  const summary = el("table"), sh = el("tr");
+  for (const h of ["Model", "MAE", "MAE with news", "Change", "Change %", "News helped", "Verdict"]) sh.append(el("th", "", h));
+  summary.append(sh);
+  for (const x of stats) {
+    const row = el("tr"), change = x.with - x.without, cls = good(change);
+    row.append(el("td", "", x.m), el("td", "", x.without.toFixed(4)), el("td", cls, x.with.toFixed(4)), el("td", cls, delta(change, 4)),
+      el("td", cls, x.without ? delta((change / x.without) * 100, 1) + " %" : "–"), el("td", "", x.helped + " of " + x.n + " hours"),
+      el("td", cls, change < 0 ? "Better with news" : change > 0 ? "Worse with news" : "No change"));
+    summary.append(row);
+  }
+  const better = stats.filter((x) => x.with < x.without).length, worse = stats.filter((x) => x.with > x.without).length;
+  const verdict = !stats.length ? el("p", "muted", "The real prices are added here as soon as they are published (around 13:00 the day before).") :
+    el("p", better && !worse ? "better" : worse && !better ? "worse" : "", "Real price known for " + known.length + " of " + hours.length + " hours (SEK/kWh). " +
+      stats.map((x) => "The news shift made " + x.m + (x.with < x.without ? " better: MAE " : x.with > x.without ? " worse: MAE " : " no better or worse: MAE ") +
+        x.without.toFixed(4) + " → " + x.with.toFixed(4) + " (" + ((x.with - x.without) / x.without * 100 > 0 ? "+" : "") +
+        ((x.with - x.without) / x.without * 100).toFixed(1) + " %), closer to the real price in " + x.helped + " of " + x.n + " hours.").join(" "));
+  return { label: "Forecast shift (" + percent(run.shift) + ")",
+    body: [el("p", "muted", (run.stories ? "Score " : "Average score ") + signed(run.score) + " × " + run.max_shift * 100 + " % = " + percent(run.shift) +
+      ". Each hour of " + (models[0] || "the forecast") + ", our latest model, becomes price + shift × |price|. Shown here only and not released, so the chat and /mcp never see it. " +
+      "Error change = |with news − real| − |without news − real|: green (negative) means the news brought the forecast closer to the real price, red further away."),
+      ...(hours.length ? [verdict] : []), ...(stats.length ? [summary] : []),
+      ...(run.run_url ? [newTabLink("Workflow run", run.run_url)] : []), ...(hours.length ? [table] : [])] };
+}
+
+// Tab: the graph. Its element is moved into the panel, so the chart and the picked range stay between tabs and days.
+const GRAPH = $("graph");
+GRAPH.remove();
+function graphTab() {
+  return { label: "Graph", body: [GRAPH] };
+}
+
+// Graph: the real price, the news sentiment forecast (GET /api/sentiment/forecasts), then every released model
+// (GET /api/live, as on Live comparison), the model the sentiment shifts first. Plain models are dashed.
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const when = (t) => new Date(t).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm", dateStyle: "short", timeStyle: "short" });
+const COLORS = [css("--accent"), "#2a9d8f", "#e0a400", "#7a5cc7"];
+let chart, graphDays = 7;
+async function graph(days) {
+  graphDays = days;
+  GRAPH.querySelectorAll("[data-days]").forEach((b) => b.classList.toggle("on", +b.dataset.days === days));
+  const [live, news] = await Promise.all([fetch("/api/live?days=" + days), fetch("/api/sentiment/forecasts?days=" + days)].map((r) => r.then((x) => x.json())));
+  const hours = new Map(), at = (t) => hours.get(t) || hours.set(t, { time: t, actual: null, f: {} }).get(t);
+  for (const r of live) {
+    if (r.model === "News sentiment") continue;  // released by the first runs, before it stayed on this page only
+    const h = at(r.time_utc);
+    h.f[r.model] = r.forecast;
+    if (r.actual != null) h.actual = r.actual;
+  }
+  for (const n of news) at(n.time_utc).f["News sentiment"] = n.shifted;
+  const list = [...hours.values()].sort((a, b) => a.time.localeCompare(b.time));
+  const bases = new Set(news.map((n) => n.base_model));
+  const models = [...new Set(live.map((r) => r.model))].filter((m) => m !== "News sentiment")
+    .sort((a, b) => bases.has(b) - bases.has(a) || a.localeCompare(b));
+  chart?.destroy();
+  $("graphNote").hidden = list.length > 0;
+  $("graphNote").textContent = "No forecasts in this period yet.";
+  if (!list.length) return;
+  chart = new Chart($("chart"), {
+    type: "line",
+    data: { labels: list.map((h) => when(h.time)), datasets: [
+      { label: "Real price", data: list.map((h) => h.actual), borderColor: css("--text"), backgroundColor: css("--text"), borderWidth: 2.5, stepped: true },
+      { label: "News sentiment (" + ([...bases].join(", ") || "served forecast") + " shifted)", data: list.map((h) => h.f["News sentiment"] ?? null),
+        borderColor: "#d9532b", backgroundColor: "#d9532b", borderWidth: 2.5 },
+      ...models.map((m, i) => ({ label: m, data: list.map((h) => h.f[m] ?? null), borderColor: COLORS[i % COLORS.length],
+        backgroundColor: COLORS[i % COLORS.length], borderDash: [5, 4] })),
+    ] },
+    options: {
+      animation: false, maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
+      elements: { point: { radius: 0 }, line: { borderWidth: 1.5 } },
+      plugins: { legend: { labels: { color: css("--muted") } } },
+      scales: { x: { ticks: { color: css("--muted"), maxTicksLimit: 10 }, grid: { color: css("--line") } },
+                y: { ticks: { color: css("--muted") }, grid: { color: css("--line") } } },
+    },
+  });
+}
+GRAPH.querySelectorAll("[data-days]").forEach((b) => (b.onclick = () => graph(+b.dataset.days)));
+
+load();
 </script>
 </body>
 </html>`;

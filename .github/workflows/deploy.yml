@@ -1,0 +1,43 @@
+name: deploy
+
+# Deploys the Cloudflare Worker (worker/) on every push to main that changes it, or manually with Run workflow.
+# zones.json (the chat's scope gate) and common_questions.json (the get_common_answer tool and the chat's pre-filter)
+# are bundled into the Worker, so a change there deploys too.
+# Before deploying it runs the pre-filter's unit tests and embeds the common questions' example phrasings with Workers
+# AI (python -m pipeline.embed_intents -> worker/src/intent-vectors.json), so the bundled vectors always match
+# common_questions.json. No API calls are made when the committed intent-vectors.json is already up to date.
+# Needs the repository secrets CLOUDFLARE_API_TOKEN (template "Edit Cloudflare Workers", plus the permission
+# Account > Workers AI for the embeddings) and CLOUDFLARE_ACCOUNT_ID.
+on:
+  push:
+    branches: [main]
+    paths: [worker/**, evidence/config/zones.json, pipeline/common_questions.json, pipeline/embed_intents.py]
+  workflow_dispatch:
+
+concurrency: deploy
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pre-filter unit tests
+        working-directory: worker
+        run: node --test test/*.test.mjs
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install "requests>=2.31"
+      - name: Embed the common questions (chat pre-filter)
+        run: python -m pipeline.embed_intents
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: worker

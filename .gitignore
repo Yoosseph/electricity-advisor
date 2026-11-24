@@ -20,3 +20,12 @@ model_workflow/reports/
 .wrangler/
 node_modules/
 .dev.vars
+<<<<<<< HEAD
+=======
+.env
+.venv
+experiments/checkpoints/
+evidence/data/
+models/predictions/
+experiments/data/
+>>>>>>> 5ad94856ee1498ef048ab917e4092f79181e4577

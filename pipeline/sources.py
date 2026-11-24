@@ -29,21 +29,54 @@ SMHI = {
     "Radiation":      (11, 64565, True),
 }
 
+# SMHI point forecast (snow1g). Only these three training features have a forecast; each one is taken at the
+# position of the station its training observations come from (see SMHI above), so the values match the model inputs.
+SMHI_FORECAST_URL = "https://opendata-download-metfcst.smhi.se/api/category/snow1g/version/1/geotype/point/lon/{lon}/lat/{lat}/data.json"
+# column: (snow1g parameter, station name, lat, lon)
+SMHI_FORECAST = {
+    "Temperature":    ("air_temperature",     "Visingsö A", 58.0948, 14.4058),   # station 84050, °C at 2 m
+    "Wind Speed":     ("wind_speed",          "Växjö A",    56.8463, 14.8296),   # station 64510, m/s at 10 m
+    "Cloud Coverage": ("cloud_area_fraction", "Falsterbo A", 55.3837, 12.8166),  # station 52240, octas -> %
+}
+
+# Weather covariates for Chronos-2 V3, from Open-Meteo, no key (chosen in the experiments on the branch
+# forecast-improvement-experiments).
+# Each hour is the forecast made 72 h before it (_previous_day3): the price forecast runs at 13:45 UTC two days before
+# the day it predicts, and a 72 h old forecast exists then for every hour of that day. That archive starts on
+# PREVIOUS_RUNS_START; earlier hours (only needed for training) come from short-lead forecasts.
+OPEN_METEO_MODEL = "gfs_seamless"  # pinned: Open-Meteo's default "best match" switches models over time
+COVARIATE_CITIES = {"sthlm": (59.3346, 18.0632), "gbg": (57.7089, 11.9746), "orebro": (59.2741, 15.2066)}
+COVARIATE_VARIABLES = ["temperature_2m", "wind_speed_100m"]  # stored per city, e.g. wind_speed_100m_gbg
+PREVIOUS_RUNS_URL = "https://previous-runs-api.open-meteo.com/v1/forecast"
+HISTORICAL_FORECAST_URL = "https://historical-forecast-api.open-meteo.com/v1/forecast"
+PREVIOUS_RUNS_START = pd.Timestamp("2024-02-22", tz="UTC")
+
 session = requests.Session()
 session.headers["User-Agent"] = "electricity-advisor (course project)"
 
 
-def get(url, **params):
-    for attempt in range(4):
+def retryable(status):
+    """429 (rate limited) and every 5xx, including the non-standard 599 ENTSO-E answers with when it is overloaded.
+    Other 4xx (bad key, bad request, 404 not published yet) are returned at once, a retry would not change them."""
+    return status == 429 or status >= 500
+
+
+def get(url, waits=(5, 15, 30, 60, 120), **params):
+    """GET with retries on transient errors: retryable status codes, timeouts and dropped connections.
+    Waits the seconds in `waits` between attempts (like the Google News fetch in models/news_sentiment.py),
+    then returns the last response, or raises the last network error."""
+    for wait in (*waits, None):
         try:
             r = session.get(url, params=params, timeout=120)
-            if r.status_code not in (429, 500, 502, 503, 504):
+            if not retryable(r.status_code) or wait is None:
                 return r
-        except requests.RequestException:
-            if attempt == 3:
+            problem = f"HTTP {r.status_code}"
+        except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as e:
+            if wait is None:
                 raise
-        time.sleep(2 ** attempt)
-    return r
+            problem = type(e).__name__
+        print(f"{url.split('?')[0]} failed ({problem}), retrying in {wait} s")
+        time.sleep(wait)
 
 
 def prices(first_day, last_day):
@@ -140,3 +173,56 @@ def weather(start_utc):
     df = pd.DataFrame(cols)
     df["Cloud Coverage"] = df["Cloud Coverage"].where(df["Cloud Coverage"] != 113, 100)  # 113 = sky not visible
     return df
+
+
+def parse_smhi_forecast(data, parameter):
+    """snow1g point json -> Series on the UTC valid time. Steps are hourly for about 2.5 days, then 3, 6 and 12 h."""
+    points = {pd.Timestamp(t["time"]): t["data"].get(parameter) for t in data["timeSeries"]}
+    return pd.Series(points, dtype=float).sort_index()
+
+
+def weather_forecast():
+    """Latest SMHI forecast of Temperature, Wind Speed and Cloud Coverage (in the training units: °C, m/s, %).
+    Returns (DataFrame on a UTC index, the forecast's referenceTime). The whole parameter set is fetched and the
+    three values picked here, because a comma-separated ?parameters= filter can come back with only the first one."""
+    cols, ref = {}, None
+    for col, (parameter, _, lat, lon) in SMHI_FORECAST.items():
+        r = get(SMHI_FORECAST_URL.format(lat=f"{lat:.4f}", lon=f"{lon:.4f}"))
+        r.raise_for_status()
+        data = r.json()
+        ref = max(ref or data["referenceTime"], data["referenceTime"])
+        cols[col] = parse_smhi_forecast(data, parameter)
+    df = pd.DataFrame(cols)
+    df["Cloud Coverage"] = df["Cloud Coverage"] * 100 / 8  # octas -> % like the observations
+    return df, ref
+
+
+def _open_meteo(url, suffix, first_day, last_day):
+    """One column per variable and city, hourly UTC, for the UTC days first_day..last_day (YYYY-MM-DD)."""
+    frames = []
+    for city, (lat, lon) in COVARIATE_CITIES.items():
+        for _ in range(5):
+            r = get(url, latitude=lat, longitude=lon, timezone="GMT", models=OPEN_METEO_MODEL, start_date=first_day,
+                    end_date=last_day, hourly=",".join(v + suffix for v in COVARIATE_VARIABLES))
+            if r.status_code != 429:
+                break
+            time.sleep(65)  # a multi-year request counts as many calls in the free per-minute limit
+        r.raise_for_status()
+        hourly = r.json()["hourly"]
+        index = pd.to_datetime(hourly["time"], utc=True)
+        frames.append(pd.DataFrame({f"{v}_{city}": hourly[v + suffix] for v in COVARIATE_VARIABLES}, index=index))
+    return pd.concat(frames, axis=1)
+
+
+def weather_covariates(start_utc, end_utc):
+    """Temperature and 100 m wind per city for the hours start_utc <= t < end_utc, each as forecast 72 h before
+    (short-lead forecasts before PREVIOUS_RUNS_START)."""
+    parts = []
+    if start_utc < PREVIOUS_RUNS_START:
+        parts.append(_open_meteo(HISTORICAL_FORECAST_URL, "", f"{start_utc:%Y-%m-%d}",
+                                 f"{min(end_utc, PREVIOUS_RUNS_START) - pd.Timedelta(hours=1):%Y-%m-%d}"))
+    if end_utc > PREVIOUS_RUNS_START:
+        parts.append(_open_meteo(PREVIOUS_RUNS_URL, "_previous_day3", f"{max(start_utc, PREVIOUS_RUNS_START):%Y-%m-%d}",
+                                 f"{end_utc - pd.Timedelta(hours=1):%Y-%m-%d}"))
+    df = pd.concat(parts)
+    return df[(df.index >= start_utc) & (df.index < end_utc) & ~df.index.duplicated()]

@@ -1,0 +1,23 @@
+name: model-news
+
+# How the tone of recent energy news would shift the Chronos-2 V3 forecast (models/news_sentiment.py); shown on /settings/sentiment
+# and as "Chronos-2 V3 + news" on Live comparison, never released to the chat or /mcp.
+# The Cloudflare Worker's cron starts it daily at 14:30 UTC, after the forecasts. Also here (Run workflow) or "Run now" on /settings/sentiment.
+# Needs the repository secret NVIDIA_API_KEY (same key as the chat).
+on:
+  workflow_dispatch:
+
+jobs:
+  news:
+    runs-on: ubuntu-latest
+    env:
+      SITE_URL: ${{ secrets.SITE_URL }}
+      INGEST_TOKEN: ${{ secrets.INGEST_TOKEN }}
+      NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install pandas requests scikit-learn
+      - run: python models/news_sentiment.py
