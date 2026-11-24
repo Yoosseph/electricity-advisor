@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pandas as pd
 import requests
+from sklearn.metrics import mean_absolute_error, r2_score, root_mean_squared_error
 
 BIDDING_ZONES = json.loads((Path(__file__).resolve().parents[1] / "pipeline" / "bidding_zones.json").read_text(encoding="utf-8"))
 DEFAULT_ZONE = BIDDING_ZONES["default"]
@@ -102,33 +103,71 @@ def interval_metrics(actual, low, high, name="interval"):
 
 
 BASELINE = "Naive baseline"
+TZ = "Europe/Stockholm"
 
 
-def upload_forecast(model, forecast, interval=None):
+DAYS = 2  # Swedish days released after the last known price: day 1 (the day after it) and day 2
+
+
+def days_ahead(index, last_known):
+    """For each UTC hour of index: how many Swedish days after the day of last_known (the last known price) it is.
+    1 is the day after the last known price, 2 the day after that."""
+    day = lambda t: t.tz_convert(TZ).normalize().tz_localize(None)
+    return pd.Series((day(index) - day(pd.DatetimeIndex([last_known]))[0]).days, index=index)
+
+
+def day2_metrics(actual, pred, low=None, high=None):
+    """The point metrics (and the interval's, if given) of a day-2 forecast, named <metric>_day2 on /models.
+
+    A day-2 forecast of day D is made when the prices up to the end of D-2 are known, like the day-2 hours released."""
+    keep = pred.notna()
+    actual, pred = actual[keep], pred[keep]
+    metrics = {"MAE_day2": mean_absolute_error(actual, pred), "RMSE_day2": root_mean_squared_error(actual, pred),
+               "R2_day2": r2_score(actual, pred)}
+    if low is not None:
+        metrics.update({k + "_day2": v for k, v in interval_metrics(actual, low[keep], high[keep]).items()})
+    return metrics
+
+
+def upload_forecast(model, forecast, interval=None, ahead=None):
     """Release a forecast (SEK/kWh series indexed by UTC hour) of ZONE to the site, where /mcp serves it.
 
     interval: optional DataFrame with columns low and high on the same hours (the calibrated 80% interval).
+    ahead: days_ahead of every hour (1 or 2); without it every hour counts as day 1.
 
-    Gate: any model other than the baseline is only released if its latest validation MAE on
-    /models is at least as good as the baseline's in the same zone.
+    Gate: any model other than the baseline is only released if its latest validation MAE on /models is at least as
+    good as the baseline's in the same zone, for each day separately: day 1 by MAE, day 2 by MAE_day2. A day the latest
+    validation run has no score for is not released, and neither is any day after a day that isn't.
     """
     env = os.environ
-    rows = [{"time_utc": t.strftime("%Y-%m-%dT%H:%M:%SZ"), "SEK_per_kWh": round(float(v), 5)} for t, v in forecast.items()]
+    ahead = pd.Series(1, index=forecast.index) if ahead is None else ahead.reindex(forecast.index)
+    rows = [{"time_utc": t.strftime("%Y-%m-%dT%H:%M:%SZ"), "SEK_per_kWh": round(float(v), 5), "days_ahead": int(ahead[t])}
+            for t, v in forecast.items()]
     if interval is not None:
         for row, (low, high) in zip(rows, interval[["low", "high"]].itertuples(index=False)):
             row.update(low=round(float(low), 5), high=round(float(high), 5))
-    print(f"{model} {ZONE} forecast: {len(rows)} hours" + (f", {rows[0]['time_utc']} to {rows[-1]['time_utc']}" if rows else ""))
     if not rows or not (env.get("SITE_URL") and env.get("INGEST_TOKEN")):
+        print(f"{model} {ZONE} forecast: {len(rows)} hours" + (f", {rows[0]['time_utc']} to {rows[-1]['time_utc']}" if rows else ""))
         return
     site = env["SITE_URL"].rstrip("/")
     if model != BASELINE:
-        mae = {}
+        latest = {}
         for run in requests.get(site + "/api/results" + zone_param("?"), timeout=30).json():  # newest first; validation only
             if run.get("evaluated_on") == "val" and run.get("zone", DEFAULT_ZONE) == ZONE:
-                mae.setdefault(run["model"], run["metrics"]["MAE"])
-        if model not in mae or mae[model] > mae.get(BASELINE, float("inf")):
-            print(f"gate: not released (validation MAE {mae.get(model)} vs baseline {mae.get(BASELINE)} in {ZONE})")
+                latest.setdefault(run["model"], run["metrics"])
+        mine, base = latest.get(model, {}), latest.get(BASELINE, {})
+        for day in sorted({r["days_ahead"] for r in rows}):
+            metric = "MAE" if day == 1 else f"MAE_day{day}"
+            if metric in mine and mine[metric] <= base.get(metric, float("inf")):
+                continue
+            print(f"gate: day {day} and later not released (validation {metric} {mine.get(metric)} vs baseline "
+                  f"{base.get(metric)} in {ZONE})")
+            rows = [r for r in rows if r["days_ahead"] < day]  # never a later day without the one before it
+            break
+        if not rows:
             return
+    print(f"{model} {ZONE} forecast: {len(rows)} hours, {rows[0]['time_utc']} to {rows[-1]['time_utc']}, "
+          f"days ahead {sorted({r['days_ahead'] for r in rows})}")
     r = requests.post(site + "/api/forecasts" + zone_param("?"), json={"model": model, "version": env.get("GITHUB_SHA", "")[:7], "forecast": rows},
                       headers={"Authorization": f"Bearer {env['INGEST_TOKEN']}"}, timeout=30)
     raise_for_site(r)

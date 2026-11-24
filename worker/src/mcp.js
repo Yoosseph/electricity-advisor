@@ -1,7 +1,7 @@
 // Minimal MCP server for LLM clients: Streamable HTTP, JSON responses, no sessions.
 // Connect to <site>/mcp with the header "Authorization: Bearer <API key>" (keys are made with POST /api/keys).
 // Every tool takes an optional zone (bidding_zones.json; default SE3) and reads that zone's tables (zones.js).
-import { MAX_WINDOW } from "./summaries.js";
+import { MAX_WINDOW, addDays } from "./summaries.js";
 import { DEFAULT_ZONE, ZONE_IDS, ZONE_INFO, ensureZone, runZone, stationName, table, zoneOf } from "./zones.js";
 
 import COMMON from "../../pipeline/common_questions.json";
@@ -69,13 +69,17 @@ const TOOL_LIST = [
   },
   {
     name: "forecast_prices",
-    description: "Forecast electricity spot prices of one bidding zone for the hours after the last confirmed price. " +
-      "These are model estimates, not market prices. For the Chronos models each hour also has low and high: a calibrated " +
-      "80% interval, the real price is inside it about 8 times out of 10.",
+    description: "Forecast electricity spot prices of one bidding zone for the hours after the last confirmed price, up to last_forecast_hour " +
+      "in the result. Nothing is forecast after it, so never say the forecasts reach further, and when asked how far ahead " +
+      "you can forecast, give last_forecast_hour. Each hour has days_ahead: 1 for the day after the last confirmed price, " +
+      "2 for the day after that. Forecasts further ahead are less accurate: days gives each day's validation MAE, and " +
+      "warning what to tell the user. These are model estimates, not market prices. For the Chronos models each hour also " +
+      "has low and high: a calibrated 80% interval, the real price is inside it about 8 times out of 10.",
     inputSchema: {
       type: "object",
       properties: {
-        hours: { type: "integer", minimum: 1, maximum: 72, description: "Hours ahead. Default 24." },
+        hours: { type: "integer", minimum: 1, description: "Hours from the first forecast hour. Default 24. The result is never " +
+          "longer than the released forecast, which ends at last_forecast_hour." },
         model: { type: "string", description: "Model name as on /models. Default: the released model with the lowest validation MAE." },
       },
     },
@@ -268,43 +272,92 @@ async function getPrices(env, { date, zone }) {
   };
 }
 
+// days_ahead of a forecasts row: rows released before the column existed are all day 1.
+const daysAhead = (r) => r.days_ahead ?? 1;
+// The validation MAE of a model's forecast for day n ahead (MAE_day2 etc. on /models), or null if not scored.
+const dayMae = (metrics, n) => metrics?.[n === 1 ? "MAE" : `MAE_day${n}`] ?? null;
+
+// The released forecast of one model split per days_ahead: date, first and last hour, hours and validation MAE.
+export function dayParts(rows, metrics) {
+  const days = [];
+  for (const r of rows) {
+    const n = daysAhead(r);
+    let d = days.find((x) => x.days_ahead === n);
+    if (!d) days.push(d = { days_ahead: n, date: local(r.time_utc).slice(0, 10), from: local(r.time_utc), hours: 0,
+      validation_MAE: dayMae(metrics, n) });
+    d.to = local(r.time_utc);
+    d.hours++;
+  }
+  return days;
+}
+
+// What to tell the user about the days (dayParts) forecast more than one day ahead: they are less accurate.
+export function accuracyWarning(days) {
+  const later = days.filter((d) => d.days_ahead > 1);
+  if (!later.length) return null;
+  const first = days.find((d) => d.days_ahead === 1);
+  return "Forecasts further ahead are less accurate. " + later.map((d) =>
+    `${d.date} is forecast ${d.days_ahead} days ahead` + (d.validation_MAE != null && first?.validation_MAE != null
+      ? ` (validation MAE ${d.validation_MAE} SEK/kWh, against ${first.validation_MAE} for ${first.date})` : "")).join("; ") +
+    ". Say so whenever you give prices for that day.";
+}
+
+const MAX_FORECAST_HOURS = 72;  // a cap on rows read; the released forecasts are shorter (2 days)
+
 async function forecastPrices(env, { hours = 24, model, zone }) {
-  hours = Math.min(Math.max(parseInt(hours) || 24, 1), 72);
+  hours = Math.max(parseInt(hours) || 24, 1);
   const last = await env.DB.prepare(
     `SELECT time_utc FROM ${table("hourly", zone)} WHERE "SEK_per_kWh" IS NOT NULL ORDER BY time_utc DESC LIMIT 1`
   ).first("time_utc");
   if (!last) throw new Error(`No ${zone} prices have been stored yet.`);
   const { results: released } = await env.DB.prepare(
-    `SELECT model, version, MAX(created_at) AS created_at FROM ${table("forecasts", zone)} WHERE time_utc > ?1 GROUP BY model`
+    `SELECT model, version, MAX(created_at) AS created_at, MAX(time_utc) AS until FROM ${table("forecasts", zone)} WHERE time_utc > ?1 GROUP BY model`
   ).bind(last).all();
   if (!released.length) throw new Error(`No ${zone} forecast has been released yet.`);
 
-  const mae = await validationMae(env, zone);
+  const metrics = await validationMetrics(env, zone);
+  const mae = (m) => metrics[m]?.MAE;
   const pick = model
     ? released.find((r) => r.model === model)
-    : released.reduce((a, b) => ((mae[b.model] ?? Infinity) < (mae[a.model] ?? Infinity) ? b : a));
+    : released.reduce((a, b) => ((mae(b.model) ?? Infinity) < (mae(a.model) ?? Infinity) ? b : a));
   if (!pick) throw new Error("No released forecast for model " + model + ". Released: " + released.map((r) => r.model).join(", "));
 
-  const { results } = await env.DB.prepare(
-    `SELECT * FROM ${table("forecasts", zone)} WHERE model = ?1 AND time_utc > ?2 ORDER BY time_utc LIMIT ?3`  // * : low, high may not exist yet
-  ).bind(pick.model, last, hours).all();
+  const { results: all } = await env.DB.prepare(
+    `SELECT * FROM ${table("forecasts", zone)} WHERE model = ?1 AND time_utc > ?2 ORDER BY time_utc LIMIT ?3`  // * : low, high, days_ahead may not exist yet
+  ).bind(pick.model, last, MAX_FORECAST_HOURS).all();
+  const results = all.slice(0, hours);
+  const days = dayParts(all, metrics[pick.model]);
+  const warning = accuracyWarning(days);
+  const further = released.filter((r) => r.until > pick.until).map((r) => `${r.model} until ${local(r.until)}`);
+  const notes = [
+    ...(hours > all.length ? [`Only ${all.length} hours are forecast, up to ${local(pick.until)}; nothing exists after that.`] : []),
+    ...(further.length ? [`Other models reach further: ${further.join(", ")} (pass model to use one).`] : []),
+  ];
   const interval = results.some((r) => r.low != null);
   return {
-    kind: "forecast", zone, unit: unit(zone), model: pick.model, model_version: pick.version, validation_MAE: mae[pick.model] ?? null,
-    created: local(pick.created_at), last_confirmed_hour: local(last), other_models: released.map((r) => r.model).filter((m) => m !== pick.model),
+    kind: "forecast", zone, unit: unit(zone), model: pick.model, model_version: pick.version, validation_MAE: mae(pick.model) ?? null,
+    created: local(pick.created_at), last_confirmed_hour: local(last), last_forecast_hour: local(pick.until), days,
+    ...(warning ? { warning } : {}), ...(notes.length ? { note: notes.join(" ") } : {}),
+    other_models: released.map((r) => r.model).filter((m) => m !== pick.model),
     ...(interval ? { interval: "low and high: calibrated 80% interval (conformal prediction), the real price is inside it about 8 times out of 10" } : {}),
-    forecast: results.map((r) => ({ time: local(r.time_utc), price: r.SEK_per_kWh, ...(r.low == null ? {} : { low: r.low, high: r.high }) })),
+    forecast: results.map((r) => ({ time: local(r.time_utc), days_ahead: daysAhead(r), price: r.SEK_per_kWh,
+      ...(r.low == null ? {} : { low: r.low, high: r.high }) })),
   };
 }
 
-// Latest validation MAE per model in this zone, from the runs on /models (newest first; test runs are ignored).
-async function validationMae(env, zone) {
-  const mae = {};
+// Latest validation metrics per model in this zone, from the runs on /models (newest first; test runs are ignored).
+async function validationMetrics(env, zone) {
+  const metrics = {};
   for (const r of (await env.DB.prepare("SELECT run FROM model_runs ORDER BY created_at DESC, id DESC").all()).results) {
     const run = JSON.parse(r.run);
-    if (run.evaluated_on === "val" && runZone(run) === zone && !(run.model in mae)) mae[run.model] = run.metrics?.MAE;
+    if (run.evaluated_on === "val" && runZone(run) === zone && !(run.model in metrics)) metrics[run.model] = run.metrics || {};
   }
-  return mae;
+  return metrics;
+}
+
+// Latest validation MAE per model in this zone (day 1).
+async function validationMae(env, zone) {
+  return Object.fromEntries(Object.entries(await validationMetrics(env, zone)).map(([m, x]) => [m, x.MAE]));
 }
 
 // The summary stored for a Swedish day at release time (summaries.js): the confirmed prices once released, otherwise
@@ -330,9 +383,26 @@ async function storedSummary(env, { date, model, zone }) {
   const s = JSON.parse(row.summary);
   return [{
     kind: row.kind, zone, date: day, unit: unit(zone),
-    ...(row.kind === "forecast" ? { model: row.model, note: "Model estimate, not market prices." } : { source: "elprisetjustnu.se (Nord Pool day-ahead)" }),
+    ...(row.kind === "forecast" ? { model: row.model, note: "Model estimate, not market prices.", ...await forecastLead(env, row.model, day, zone) }
+      : { source: "elprisetjustnu.se (Nord Pool day-ahead)" }),
     computed: local(row.created_at), hours: s.hours, ...(s.complete ? {} : { incomplete: `Covers only ${s.hours} hours of this day.` }),
   }, s];
+}
+
+// How many days ahead a model's stored forecast of a Swedish day was made (as forecast_prices gives it), and the warning
+// that it is less accurate when that is more than 1.
+async function forecastLead(env, model, day, zone) {
+  const from = new Date(Date.parse(day + "T00:00:00Z") - 3 * 36e5).toISOString().slice(0, 19) + "Z";  // as summaries.js
+  const { results } = await env.DB.prepare(`SELECT * FROM ${table("forecasts", zone)} WHERE model = ?1 AND time_utc >= ?2 AND time_utc <= ?3`)
+    .bind(model, from, day + "T23:00:00Z").all();  // * : days_ahead may not exist yet
+  const hours = results.filter((r) => local(r.time_utc).startsWith(day));
+  if (!hours.length) return {};
+  const n = Math.max(...hours.map(daysAhead));
+  if (n === 1) return { days_ahead: 1 };
+  const metrics = (await validationMetrics(env, zone))[model];
+  const warning = accuracyWarning([{ days_ahead: 1, date: addDays(day, 1 - n), validation_MAE: dayMae(metrics, 1) },
+    { days_ahead: n, date: day, validation_MAE: dayMae(metrics, n) }]);
+  return { days_ahead: n, warning };
 }
 
 async function averagePrice(env, args) {

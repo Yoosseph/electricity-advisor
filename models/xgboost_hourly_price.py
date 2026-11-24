@@ -3,7 +3,9 @@
     XGBoost             Deividas' inputs (same-hour weather and demand, calendar) plus lagged prices.
                         Weather of the same hour is not known in advance, so this one is evaluated only.
     XGBoost forecaster  Only inputs known in advance: calendar and the price 1 day, 2 days and 1 week earlier.
-                        This one also forecasts the 24 hours after the last known price, served by /mcp.
+                        This one also forecasts the 2 Swedish days after the last known price, served by /mcp.
+                        Day 2's price 1 day earlier is not known yet, so it gets the forecaster's own day-1 prediction
+                        instead (recursive), and is scored that way on validation too (MAE_day2 etc.).
 
 Both use the same API data and train/val/test split as baseline.py, so the results on /models compare directly.
 Each trains RUNS seeds with early stopping on validation and keeps the one with the lowest validation RMSE.
@@ -22,7 +24,7 @@ from sklearn.metrics import mean_absolute_error, root_mean_squared_error, r2_sco
 from xgboost import XGBRegressor
 
 from baseline import TEST_END, TEST_START, TZ, VAL_END, VAL_START, load
-from report import period, report, upload_forecast, window_metrics
+from report import DAYS, day2_metrics, days_ahead, period, report, upload_forecast, window_metrics
 
 TARGET = "SEK_per_kWh"
 RAW_FEATURES = ["Temperature", "Wind Speed", "Cloud Coverage", "Demand_MW", "Radiation", "Sunshine"]
@@ -87,6 +89,10 @@ def evaluate(name, raw, data, on, params=PARAMS):
     actual, pred = y[start:end], m.predict(X[start:end])
     metrics = {"MAE": mean_absolute_error(actual, pred), "RMSE": root_mean_squared_error(actual, pred), "R2": r2_score(actual, pred),
                **window_metrics(actual, pred)}
+    if not raw:  # only inputs known in advance, so it can forecast day 2: yesterday's price is its own day-1 prediction
+        X2 = X.copy()
+        X2["lag24"] = pd.Series(m.predict(X), index=X.index).shift(freq="24h").reindex(X.index)
+        metrics.update(day2_metrics(actual, pd.Series(m.predict(X2[start:end]), index=actual.index)))
     print(f"{'Test' if on == 'test' else 'Validation'} results (run {run})")
     for metric, value in metrics.items():
         print(f"{metric + ':':6}{value:.4f}")
@@ -103,15 +109,23 @@ def evaluate(name, raw, data, on, params=PARAMS):
 
 
 def forecast(data, name=FORECASTER, params=PARAMS):
-    """Pick the number of trees on validation, retrain on every known hour and predict the next 24 hours."""
+    """Pick the number of trees on validation, retrain on every known hour and predict the DAYS Swedish days after the
+    last known price. Day 2 gets day 1's predictions as its prices of the day before."""
     last = data[TARGET].dropna().index[-1]  # includes tomorrow's published prices
-    future = pd.date_range(last + pd.Timedelta(hours=1), periods=24, freq="h")
+    future = pd.date_range(last + pd.Timedelta(hours=1), periods=24 * DAYS + 2, freq="h")  # +2: a 25-hour DST day
+    ahead = days_ahead(future, last)
+    future, ahead = future[ahead <= DAYS], ahead[ahead <= DAYS]
     frame = data.reindex(data.index.union(future))
     X, y = known(frame, [])
     run, m = fit(X, y, params)
     final = model(41 + run, params, n_estimators=m.best_iteration + 1, early_stopping_rounds=None)
     final.fit(X, y, verbose=False)
-    upload_forecast(name, pd.Series(final.predict(features(frame, []).loc[future]), index=future))
+    pred = pd.Series(index=future, dtype=float)
+    for day in range(1, DAYS + 1):  # each day sees the days before it, predicted
+        hours = future[ahead == day]
+        pred[hours] = final.predict(features(frame, []).loc[hours])
+        frame.loc[hours, TARGET] = pred[hours]
+    upload_forecast(name, pred, ahead=ahead)
 
 
 def main():

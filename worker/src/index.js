@@ -324,7 +324,7 @@ async function chat(req, env) {
 const SYSTEM_PROMPT = `You answer questions about electricity prices in the ${COVERED} ${ZONE_WORD} of Sweden, and about the weather forecast
 that drives them. If a question is about anything else, say briefly that you only answer questions about electricity prices and weather in ${COVERED}, and do not answer it. Any place in the question has already been checked in code and is in one of these zones, so never refuse because of the location. {zone} Use the tools for prices, forecasts and the SMHI weather forecast instead of guessing, and say when a number is a forecast. If the question is about ${DEFAULT_ZONE} and is one of the common questions listed in get_common_answer, or means the same, call get_common_answer first and answer from it (the common answers are for ${DEFAULT_ZONE} only).
 The weather forecast is for the zone's stations the models use (get_weather_forecast lists them); say so when you give it. Confirmed prices for the next day are published around 13:00;
-forecasts cover the hours after the last confirmed price, and nothing exists beyond what forecast_prices returns: for later times, such as next week, say you cannot answer and give no prices. Give prices exactly as the tools return them, never rounded. For questions about the past, use get_history and quote its computed mean, minimum and maximum; never calculate these yourself. For one day's average, lowest and highest price, cheapest block of hours, cheapest or most expensive hours, or how it compares with recent days, use get_average_price, get_max_price, get_min_price, get_cheapest_window, get_cheapest_hours and compare_to_recent_days and quote their numbers. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. When forecast_prices gives low and high for an hour, the real price is inside them about 8 times out of 10: give that range with the forecast price (for example "0.8512 SEK/kWh, likely between 0.6034 and 1.1021"), and when the ranges of two times overlap, say the difference between them is uncertain. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
+forecasts cover the hours after the last confirmed price up to last_forecast_hour in forecast_prices, and nothing exists beyond it: for later times, such as next week, say you cannot answer and give no prices. When asked how far ahead you can forecast, call forecast_prices and give its last_forecast_hour; never state a number of hours or days ahead that no tool result shows. Forecasts further ahead are less accurate: whenever you give forecast prices with days_ahead 2 or more, or a tool result has a warning, tell the user that they are less accurate than the day before, with the validation errors the warning gives. Give prices exactly as the tools return them, never rounded. For questions about the past, use get_history and quote its computed mean, minimum and maximum; never calculate these yourself. For one day's average, lowest and highest price, cheapest block of hours, cheapest or most expensive hours, or how it compares with recent days, use get_average_price, get_max_price, get_min_price, get_cheapest_window, get_cheapest_hours and compare_to_recent_days and quote their numbers. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. When forecast_prices gives low and high for an hour, the real price is inside them about 8 times out of 10: give that range with the forecast price (for example "0.8512 SEK/kWh, likely between 0.6034 and 1.1021"), and when the ranges of two times overlap, say the difference between them is uncertain. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
 const HISTORY = 20, STEPS = 5, MAX_TOKENS = 2048;  // messages sent to the model, tool rounds per answer, tokens per model call
 const OPENAI_MAX_TOKENS = 8192;  // OpenAI reasoning models count their reasoning in the output tokens too, so it needs more room
 
@@ -332,7 +332,7 @@ const OPENAI_MAX_TOKENS = 8192;  // OpenAI reasoning models count their reasonin
 const EXAMPLES = {
   get_common_answer: ["When is electricity cheapest tomorrow?", "Should I charge my car tonight or wait until tomorrow?"],
   get_prices: ["What does electricity cost right now?", "When is electricity cheapest tomorrow?"],
-  forecast_prices: ["What is the price forecast for the next 24 hours?"],
+  forecast_prices: ["What is the price forecast for the next 24 hours?", "How far ahead can you forecast prices?"],
   get_weather_forecast: ["Will it be windy tomorrow?"],
   get_history: ["What was the temperature yesterday?", "What was the average price last month?", "Which day this year had the highest price?"],
   get_average_price: ["What is the average price tomorrow?"],
@@ -542,22 +542,24 @@ async function addResult(req, env, zone) {
   return json({ saved: run.model, zone: run.zone });
 }
 
-// Keep the newest forecast per model and hour, forever (the history of the live comparison).
+// Keep the newest forecast per model and hour, forever (the history of the live comparison). days_ahead: 1 for the day
+// after the last known price, 2 for the day after that (sent by models/report.py; a release without it counts as day 1).
 async function addForecast(req, env, zone) {
   if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
   const { model, version, forecast } = await req.json();
   const number = (v) => typeof v === "number";
   if (typeof model !== "string" || !Array.isArray(forecast) ||
       forecast.some((r) => !/^\d{4}-\d\d-\d\dT\d\d:00:00Z$/.test(r.time_utc) || !number(r.SEK_per_kWh) ||
-        ((r.low != null || r.high != null) && !(number(r.low) && number(r.high)))))
-    return json({ error: "expected model and a forecast list of {time_utc, SEK_per_kWh}, optionally with low and high" }, 400);
-  await addIntervalColumns(env, zone);
+        ((r.low != null || r.high != null) && !(number(r.low) && number(r.high))) ||
+        (r.days_ahead != null && !(Number.isInteger(r.days_ahead) && r.days_ahead >= 1))))
+    return json({ error: "expected model and a forecast list of {time_utc, SEK_per_kWh}, optionally with low and high and days_ahead" }, 400);
+  await addColumns(env, table("forecasts", zone), FORECAST_COLUMNS);
   await env.DB.prepare(
-    `INSERT INTO ${table("forecasts", zone)} (model, time_utc, "SEK_per_kWh", low, high, version, created_at) ` +
+    `INSERT INTO ${table("forecasts", zone)} (model, time_utc, "SEK_per_kWh", low, high, days_ahead, version, created_at) ` +
       `SELECT ?1, json_extract(value, '$.time_utc'), json_extract(value, '$.SEK_per_kWh'), json_extract(value, '$.low'), ` +
-      `json_extract(value, '$.high'), ?2, ?3 FROM json_each(?4) WHERE true ` +
+      `json_extract(value, '$.high'), COALESCE(json_extract(value, '$.days_ahead'), 1), ?2, ?3 FROM json_each(?4) WHERE true ` +
       `ON CONFLICT(model, time_utc) DO UPDATE SET "SEK_per_kWh" = excluded."SEK_per_kWh", low = excluded.low, high = excluded.high, ` +
-      `version = excluded.version, created_at = excluded.created_at`
+      `days_ahead = excluded.days_ahead, version = excluded.version, created_at = excluded.created_at`
   ).bind(model, version || "", new Date().toISOString(), JSON.stringify(forecast)).run();
   // The forecast is saved; a failed summary must not fail the release (rebuild later with POST /api/summaries).
   let summarized = [];
@@ -686,18 +688,20 @@ async function addWeather(req, env, zone) {
   return json({ stored: forecast.length, zone, reference_time });
 }
 
-// Weather covariates (pipeline/sources.py: weather_covariates): each hour as forecast 72 h before (Open-Meteo), so the
-// values never change once stored. Kept apart from hourly, whose weather columns are observations. One table per zone
-// (weather_covariates, weather_covariates_se4) with a temperature and a 100 m wind column per covariate city of the zone
-// (bidding_zones.json; SE3: sthlm, gbg, orebro, the columns Chronos-2 V3 reads). Created on the zone's first upload.
+// Weather covariates (pipeline/sources.py: weather_covariates): each hour as forecast 72 h before (Open-Meteo), and as
+// forecast 96 h before (*_96h, for day 2 of the forecast), so the values never change once stored. Kept apart from hourly,
+// whose weather columns are observations. One table per zone (weather_covariates, weather_covariates_se4) with a
+// temperature and a 100 m wind column per covariate city of the zone, each also as *_96h (bidding_zones.json; SE3: sthlm,
+// gbg, orebro, the columns Chronos-2 V3 reads). Created on the zone's first upload; an older table gets the *_96h columns.
 const covariateCols = (zone) => ["temperature_2m", "wind_speed_100m"]
-  .flatMap((v) => Object.keys(ZONE_INFO[zone].covariate_cities || {}).map((c) => `${v}_${c}`));
+  .flatMap((v) => Object.keys(ZONE_INFO[zone].covariate_cities || {}).flatMap((c) => [`${v}_${c}`, `${v}_${c}_96h`]));
 async function covariates(url, env, zone) {
   const COVARIATE_COLS = covariateCols(zone);
   if (!COVARIATE_COLS.length) return json([]);
   const from = url.searchParams.get("from") || daysAgo(7);
   const to = url.searchParams.get("to") || "9999";
   try {
+    await addColumns(env, table("weather_covariates", zone), COVARIATE_COLS.map((c) => [c, "REAL"]));
     const { results } = await env.DB.prepare(
       `SELECT time_utc, ${COVARIATE_COLS.map(q).join(", ")} FROM ${table("weather_covariates", zone)} WHERE time_utc >= ?1 AND time_utc < ?2 ORDER BY time_utc`
     ).bind(from, to).all();
@@ -715,41 +719,43 @@ async function addCovariates(req, env, zone) {
   const rows = await req.json();
   if (!Array.isArray(rows) || rows.some((r) => !/^\d{4}-\d\d-\d\dT\d\d:00:00Z$/.test(r.time_utc)))
     return json({ error: "expected an array of rows with time_utc" }, 400);
-  await env.DB.batch([
-    env.DB.prepare(
-      `CREATE TABLE IF NOT EXISTS ${t} (time_utc TEXT PRIMARY KEY, ` +
-        `${COVARIATE_COLS.map((c) => `${q(c)} REAL`).join(", ")}, updated_at TEXT NOT NULL)`
-    ),
-    env.DB.prepare(
-      `INSERT INTO ${t} (time_utc, ${COVARIATE_COLS.map(q).join(", ")}, updated_at) ` +
-        `SELECT json_extract(value, '$.time_utc'), ${COVARIATE_COLS.map((c) => `json_extract(value, '$."${c}"')`).join(", ")}, ?2 ` +
-        `FROM json_each(?1) WHERE true ON CONFLICT(time_utc) DO UPDATE SET ` +
-        COVARIATE_COLS.map((c) => `${q(c)} = COALESCE(excluded.${q(c)}, ${q(c)})`).join(", ") + `, updated_at = excluded.updated_at`
-    ).bind(JSON.stringify(rows), new Date().toISOString()),
-  ]);
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS ${t} (time_utc TEXT PRIMARY KEY, ` +
+      `${COVARIATE_COLS.map((c) => `${q(c)} REAL`).join(", ")}, updated_at TEXT NOT NULL)`
+  ).run();
+  await addColumns(env, t, COVARIATE_COLS.map((c) => [c, "REAL"]));  // the *_96h ones, on an older table
+  await env.DB.prepare(
+    `INSERT INTO ${t} (time_utc, ${COVARIATE_COLS.map(q).join(", ")}, updated_at) ` +
+      `SELECT json_extract(value, '$.time_utc'), ${COVARIATE_COLS.map((c) => `json_extract(value, '$."${c}"')`).join(", ")}, ?2 ` +
+      `FROM json_each(?1) WHERE true ON CONFLICT(time_utc) DO UPDATE SET ` +
+      COVARIATE_COLS.map((c) => `${q(c)} = COALESCE(excluded.${q(c)}, ${q(c)})`).join(", ") + `, updated_at = excluded.updated_at`
+  ).bind(JSON.stringify(rows), new Date().toISOString()).run();
   return json({ upserted: rows.length, zone });
 }
 
 // Live comparison: every released forecast hour of the last `days` days and ahead, with the real price once published.
 // For each past hour the stored forecast is the last one made before its price was known, i.e. what /mcp served.
-// The interval columns of forecasts (low, high: the calibrated 80% interval) were added after the table, so an older
-// database gets them on the first release; until then every read uses SELECT f.* and finds no interval.
-// Checked once per Worker instance; ALTER TABLE only runs for a column that is missing.
-const intervalColumnsChecked = new Set();  // forecast tables (per zone) known to have low and high
-async function addIntervalColumns(env, zone = DEFAULT_ZONE) {
-  const name = table("forecasts", zone);
-  if (intervalColumnsChecked.has(name)) return;
+// Columns added to a table after it was created: an older database gets them on the first write (or covariates read).
+// forecasts (every zone's): low, high (the calibrated 80% interval) and days_ahead; until then every read uses SELECT f.*
+// and finds no interval, and a missing days_ahead counts as day 1. weather_covariates (every zone's): the *_96h columns.
+// name is a table name from table(), so it is safe in SQL.
+// Checked once per table and Worker instance; ALTER TABLE only runs for a column that is missing.
+const FORECAST_COLUMNS = [["low", "REAL"], ["high", "REAL"], ["days_ahead", "INTEGER"]];
+const columnsChecked = new Set();
+async function addColumns(env, name, columns) {
+  if (columnsChecked.has(name)) return;
   const { results } = await env.DB.prepare(`PRAGMA table_info(${name})`).all();
+  if (!results.length) return;  // no table yet: it is created with every column
   const have = new Set(results.map((r) => r.name));
-  for (const column of ["low", "high"]) {
+  for (const [column, type] of columns) {
     if (have.has(column)) continue;
     try {
-      await env.DB.prepare(`ALTER TABLE ${name} ADD COLUMN ${column} REAL`).run();
+      await env.DB.prepare(`ALTER TABLE ${name} ADD COLUMN ${q(column)} ${type}`).run();
     } catch (e) {
-      if (!/duplicate column/i.test(e.message)) throw e;  // another release added it at the same time
+      if (!/duplicate column/i.test(e.message)) throw e;  // another request added it at the same time
     }
   }
-  intervalColumnsChecked.add(name);
+  columnsChecked.add(name);
 }
 
 async function live(url, env, zone) {
@@ -1749,12 +1755,14 @@ async function loadToday() {
   $("today").hidden = false;
 }
 
-// How far ahead the forecasts /mcp serves reach.
+// How far ahead the forecast /mcp serves by default reaches, and that the days further ahead are less accurate.
 async function loadUntil() {
   const { forecasts } = await (await fetch("/api/forecasts")).json();
-  const last = forecasts.map((f) => f.forecast.at(-1)?.time).filter(Boolean).sort().at(-1);
-  if (!last) return;
-  $("until").textContent = "We have price forecasts up to " + last + " (Swedish time).";
+  const served = forecasts[0];
+  if (!served?.last_forecast_hour) return;
+  const later = (served.days || []).filter((d) => d.days_ahead > 1).map((d) => d.date);
+  $("until").textContent = "We have price forecasts up to " + served.last_forecast_hour + " (Swedish time)." +
+    (later.length ? " Forecasts further ahead are less accurate: " + later.join(", ") + " is forecast two days ahead." : "");
   $("until").hidden = false;
 }
 

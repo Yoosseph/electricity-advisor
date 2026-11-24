@@ -9,8 +9,9 @@ Every run also fetches the latest SMHI weather forecast (Temperature, Wind Speed
 to the site's weather table, or with --csv writes it next to the csv as <name>_weather_forecast.csv. It is kept
 apart from the hourly table, whose weather columns are observations.
 
-Every run also sends the zone's weather covariates (Open-Meteo, sources.weather_covariates; used by Chronos-2 V3 for SE3) from --start to the
-day after --end, i.e. the day the price models predict, to the site's covariates table (--csv: <name>_weather_covariates.csv).
+Every run also sends the zone's weather covariates (Open-Meteo, sources.weather_covariates; used by Chronos-2 V3 for SE3) from
+--start to two days after --end, i.e. the two days the price models predict, to the site's covariates table
+(--csv: <name>_weather_covariates.csv).
     python -m pipeline.build --covariates-only --start 2022-10-31   # backfill only the covariates
 
 Needs ENTSOE_API_KEY, and SITE_URL + INGEST_TOKEN when uploading.
@@ -103,7 +104,7 @@ def run_zone(a, zone):
             print(f"{zone} has no covariate cities in bidding_zones.json")
         return
     try:
-        last = str((pd.Timestamp(a.end) + pd.Timedelta(days=1)).date())  # the day the price models predict
+        last = str((pd.Timestamp(a.end) + pd.Timedelta(days=2)).date())  # the two days the price models predict
         cov = covariate_rows(a.start, last, zone)
         print(f"{zone} weather covariates: {len(cov)} hours, {cov['time_utc'].iloc[0]} .. {cov['time_utc'].iloc[-1]}")
         if a.csv:

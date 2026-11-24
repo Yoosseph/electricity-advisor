@@ -33,7 +33,7 @@ const SCHEMA = (z) => [
   `CREATE TABLE IF NOT EXISTS ${table("hourly", z)} (time_utc TEXT PRIMARY KEY, "Time" TEXT NOT NULL, "SEK_per_kWh" REAL, ` +
     `"Temperature" REAL, "Wind Speed" REAL, "Cloud Coverage" REAL, "Demand_MW" REAL, "Radiation" REAL, "Sunshine" REAL, updated_at TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS ${table("forecasts", z)} (model TEXT NOT NULL, time_utc TEXT NOT NULL, "SEK_per_kWh" REAL NOT NULL, ` +
-    `low REAL, high REAL, version TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (model, time_utc))`,
+    `low REAL, high REAL, days_ahead INTEGER, version TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (model, time_utc))`,
   `CREATE TABLE IF NOT EXISTS ${table("weather_forecast", z)} (time_utc TEXT PRIMARY KEY, "Time" TEXT NOT NULL, "Temperature" REAL, ` +
     `"Wind Speed" REAL, "Cloud Coverage" REAL, reference_time TEXT NOT NULL, updated_at TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS ${table("price_summaries", z)} (kind TEXT NOT NULL, model TEXT NOT NULL, date TEXT NOT NULL, ` +
