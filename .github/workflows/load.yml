@@ -1,0 +1,42 @@
+name: load-test
+
+# Measures the live site under a small load: p50/p95/p99 latency, throughput and error rate per path
+# (worker/scripts/load.mjs). Read-only paths only, never the LLM chat, so it costs nothing beyond a few D1 reads.
+# /version is left out on purpose: it scans the forecasts table, which would eat into D1's free daily read quota.
+# The table is on the run's summary page. Manual only (Run workflow). Fails when p95 or the error rate exceeds the limits.
+on:
+  workflow_dispatch:
+    inputs:
+      requests:
+        description: Total requests
+        default: "300"
+      concurrency:
+        description: Requests at a time
+        default: "10"
+      paths:
+        description: Comma-separated paths
+        default: "/health,/api/latest,/"
+      max_p95_ms:
+        description: Fail when p95 latency (ms) is above
+        default: "1500"
+
+jobs:
+  load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Load test
+        working-directory: worker
+        run: >-
+          node scripts/load.mjs "$SITE_URL" --requests "$REQUESTS" --concurrency "$CONCURRENCY" --paths "$PATHS"
+          --max-p95 "$MAX_P95" --max-errors 0.01
+        env:
+          SITE_URL: ${{ secrets.SITE_URL }}
+          REQUESTS: ${{ inputs.requests }}
+          CONCURRENCY: ${{ inputs.concurrency }}
+          PATHS: ${{ inputs.paths }}
+          MAX_P95: ${{ inputs.max_p95_ms }}

@@ -44,12 +44,17 @@ SMHI_FORECAST = {
 # Each hour is the forecast made 72 h before it (_previous_day3): the price forecast runs at 13:45 UTC two days before
 # the day it predicts, and a 72 h old forecast exists then for every hour of that day. That archive starts on
 # PREVIOUS_RUNS_START; earlier hours (only needed for training) come from short-lead forecasts.
+# _previous_dayN is the forecast of the model runs made N days before the hour's (UTC) date. The price forecast also
+# covers the day after (day 2): its _previous_day3 comes from runs of the release day itself, partly made after the
+# release, so in the archive it would hold weather the release didn't have. Day 2 uses _previous_day4 instead, from the
+# runs of the day before the release like day 1's _previous_day3, stored as the same columns with "_96h" appended.
 OPEN_METEO_MODEL = "gfs_seamless"  # pinned: Open-Meteo's default "best match" switches models over time
 COVARIATE_CITIES = {"sthlm": (59.3346, 18.0632), "gbg": (57.7089, 11.9746), "orebro": (59.2741, 15.2066)}
 COVARIATE_VARIABLES = ["temperature_2m", "wind_speed_100m"]  # stored per city, e.g. wind_speed_100m_gbg
 PREVIOUS_RUNS_URL = "https://previous-runs-api.open-meteo.com/v1/forecast"
 HISTORICAL_FORECAST_URL = "https://historical-forecast-api.open-meteo.com/v1/forecast"
 PREVIOUS_RUNS_START = pd.Timestamp("2024-02-22", tz="UTC")
+PREVIOUS_RUNS = {"_previous_day3": "", "_previous_day4": "_96h"}  # Open-Meteo suffix: suffix of the stored column
 
 session = requests.Session()
 session.headers["User-Agent"] = "electricity-advisor (course project)"
@@ -197,32 +202,35 @@ def weather_forecast():
     return df, ref
 
 
-def _open_meteo(url, suffix, first_day, last_day):
-    """One column per variable and city, hourly UTC, for the UTC days first_day..last_day (YYYY-MM-DD)."""
+def _open_meteo(url, suffixes, first_day, last_day):
+    """One column per variable, city and Open-Meteo suffix, hourly UTC, for the UTC days first_day..last_day (YYYY-MM-DD).
+    suffixes: {Open-Meteo suffix of the variables: suffix of the column}."""
     frames = []
     for city, (lat, lon) in COVARIATE_CITIES.items():
         for _ in range(5):
             r = get(url, latitude=lat, longitude=lon, timezone="GMT", models=OPEN_METEO_MODEL, start_date=first_day,
-                    end_date=last_day, hourly=",".join(v + suffix for v in COVARIATE_VARIABLES))
+                    end_date=last_day, hourly=",".join(v + s for s in suffixes for v in COVARIATE_VARIABLES))
             if r.status_code != 429:
                 break
             time.sleep(65)  # a multi-year request counts as many calls in the free per-minute limit
         r.raise_for_status()
         hourly = r.json()["hourly"]
         index = pd.to_datetime(hourly["time"], utc=True)
-        frames.append(pd.DataFrame({f"{v}_{city}": hourly[v + suffix] for v in COVARIATE_VARIABLES}, index=index))
+        frames.append(pd.DataFrame({f"{v}_{city}{col}": hourly[v + s] for s, col in suffixes.items()
+                                    for v in COVARIATE_VARIABLES}, index=index))
     return pd.concat(frames, axis=1)
 
 
 def weather_covariates(start_utc, end_utc):
     """Temperature and 100 m wind per city for the hours start_utc <= t < end_utc, each as forecast 72 h before
-    (short-lead forecasts before PREVIOUS_RUNS_START)."""
+    (short-lead forecasts before PREVIOUS_RUNS_START), and as forecast 96 h before (*_96h, empty before
+    PREVIOUS_RUNS_START). Hours a forecast doesn't exist for yet are empty."""
     parts = []
     if start_utc < PREVIOUS_RUNS_START:
-        parts.append(_open_meteo(HISTORICAL_FORECAST_URL, "", f"{start_utc:%Y-%m-%d}",
+        parts.append(_open_meteo(HISTORICAL_FORECAST_URL, {"": ""}, f"{start_utc:%Y-%m-%d}",
                                  f"{min(end_utc, PREVIOUS_RUNS_START) - pd.Timedelta(hours=1):%Y-%m-%d}"))
     if end_utc > PREVIOUS_RUNS_START:
-        parts.append(_open_meteo(PREVIOUS_RUNS_URL, "_previous_day3", f"{max(start_utc, PREVIOUS_RUNS_START):%Y-%m-%d}",
+        parts.append(_open_meteo(PREVIOUS_RUNS_URL, PREVIOUS_RUNS, f"{max(start_utc, PREVIOUS_RUNS_START):%Y-%m-%d}",
                                  f"{end_utc - pd.Timedelta(hours=1):%Y-%m-%d}"))
     df = pd.concat(parts)
     return df[(df.index >= start_utc) & (df.index < end_utc) & ~df.index.duplicated()]

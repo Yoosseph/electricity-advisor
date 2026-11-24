@@ -1,0 +1,56 @@
+name: ci
+
+# Fast checks on every pull request (about a minute, no secrets, nothing deployed). deploy.yml runs the same checks
+# before it deploys (workflow_call), so a release can only ship what passes here.
+#   worker:  unit tests (pre-filter, /health and /version, setup checks), static config check, Worker bundle builds
+#   python:  every Python file compiles, scope gate tests (standard library only)
+# block_release is only set by deploy.yml's "Run workflow" form, to demonstrate a blocked release.
+on:
+  pull_request:
+  workflow_call:
+    inputs:
+      block_release:
+        type: boolean
+        default: false
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  WRANGLER: wrangler@4.50.0
+
+jobs:
+  worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: worker
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Unit tests
+        run: npm test
+        env:
+          BLOCK_RELEASE: ${{ inputs.block_release && '1' || '' }}
+      - name: Config check (bindings, vars, secrets list, crons, bundled JSON)
+        run: node scripts/check-config.mjs
+      - name: Worker bundles (wrangler deploy --dry-run)
+        run: npx --yes "$WRANGLER" deploy --dry-run --outdir dist
+
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Every Python file compiles
+        run: python -m compileall -q pipeline models evidence tests
+      - name: Scope gate tests
+        run: python -m unittest discover -s tests -v
