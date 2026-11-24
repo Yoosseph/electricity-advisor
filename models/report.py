@@ -1,13 +1,41 @@
 """Send model runs (shown on /models) and forecasts (served by /mcp) to the site. Used by every model script.
 
 Needs SITE_URL and INGEST_TOKEN to upload; without them the run is only printed.
+
+Every model script runs for one bidding zone: --zone SE4 (or ZONE=SE4), default SE3. Its data, runs and forecasts are
+that zone's, and the release gate compares with that zone's baseline. The zones are in pipeline/bidding_zones.json.
 """
 import json
 import os
+import sys
+from pathlib import Path
 
 import pandas as pd
 import requests
 from sklearn.metrics import mean_absolute_error, r2_score, root_mean_squared_error
+
+BIDDING_ZONES = json.loads((Path(__file__).resolve().parents[1] / "pipeline" / "bidding_zones.json").read_text(encoding="utf-8"))
+DEFAULT_ZONE = BIDDING_ZONES["default"]
+
+
+def _zone():
+    """--zone SE4 / --zone=SE4 on the command line, else the ZONE environment variable, else SE3."""
+    args = sys.argv[1:]
+    zone = next((a.split("=", 1)[1] for a in args if a.startswith("--zone=")), None)
+    if zone is None and "--zone" in args and args.index("--zone") + 1 < len(args):
+        zone = args[args.index("--zone") + 1]
+    zone = (zone or os.environ.get("ZONE") or DEFAULT_ZONE).upper()
+    if zone not in BIDDING_ZONES["zones"]:
+        raise SystemExit(f"unknown bidding zone {zone}; covered: {', '.join(BIDDING_ZONES['zones'])}")
+    return zone
+
+
+ZONE = _zone()
+
+
+def zone_param(sep="&"):
+    """The ?zone= part of a site URL for ZONE ("" for SE3, whose tables are the original ones)."""
+    return "" if ZONE == DEFAULT_ZONE else f"{sep}zone={ZONE}"
 
 
 def raise_for_site(r):
@@ -26,6 +54,7 @@ def report(model, params, split, evaluated_on, metrics, seconds):
     env = os.environ
     run = {
         "model": model,
+        "zone": ZONE,
         "params": params,
         "split": split,
         "evaluated_on": evaluated_on,
@@ -101,14 +130,14 @@ def day2_metrics(actual, pred, low=None, high=None):
 
 
 def upload_forecast(model, forecast, interval=None, ahead=None):
-    """Release a forecast (SEK/kWh series indexed by UTC hour) to the site, where /mcp serves it.
+    """Release a forecast (SEK/kWh series indexed by UTC hour) of ZONE to the site, where /mcp serves it.
 
     interval: optional DataFrame with columns low and high on the same hours (the calibrated 80% interval).
     ahead: days_ahead of every hour (1 or 2); without it every hour counts as day 1.
 
     Gate: any model other than the baseline is only released if its latest validation MAE on /models is at least as
-    good as the baseline's, for each day separately: day 1 by MAE, day 2 by MAE_day2. A day the latest validation run
-    has no score for is not released, and neither is any day after a day that isn't.
+    good as the baseline's in the same zone, for each day separately: day 1 by MAE, day 2 by MAE_day2. A day the latest
+    validation run has no score for is not released, and neither is any day after a day that isn't.
     """
     env = os.environ
     ahead = pd.Series(1, index=forecast.index) if ahead is None else ahead.reindex(forecast.index)
@@ -118,27 +147,28 @@ def upload_forecast(model, forecast, interval=None, ahead=None):
         for row, (low, high) in zip(rows, interval[["low", "high"]].itertuples(index=False)):
             row.update(low=round(float(low), 5), high=round(float(high), 5))
     if not rows or not (env.get("SITE_URL") and env.get("INGEST_TOKEN")):
-        print(f"{model} forecast: {len(rows)} hours" + (f", {rows[0]['time_utc']} to {rows[-1]['time_utc']}" if rows else ""))
+        print(f"{model} {ZONE} forecast: {len(rows)} hours" + (f", {rows[0]['time_utc']} to {rows[-1]['time_utc']}" if rows else ""))
         return
     site = env["SITE_URL"].rstrip("/")
     if model != BASELINE:
         latest = {}
-        for run in requests.get(site + "/api/results", timeout=30).json():  # newest first; the gate uses validation only
-            if run.get("evaluated_on") == "val":
+        for run in requests.get(site + "/api/results" + zone_param("?"), timeout=30).json():  # newest first; validation only
+            if run.get("evaluated_on") == "val" and run.get("zone", DEFAULT_ZONE) == ZONE:
                 latest.setdefault(run["model"], run["metrics"])
         mine, base = latest.get(model, {}), latest.get(BASELINE, {})
         for day in sorted({r["days_ahead"] for r in rows}):
             metric = "MAE" if day == 1 else f"MAE_day{day}"
             if metric in mine and mine[metric] <= base.get(metric, float("inf")):
                 continue
-            print(f"gate: day {day} and later not released (validation {metric} {mine.get(metric)} vs baseline {base.get(metric)})")
+            print(f"gate: day {day} and later not released (validation {metric} {mine.get(metric)} vs baseline "
+                  f"{base.get(metric)} in {ZONE})")
             rows = [r for r in rows if r["days_ahead"] < day]  # never a later day without the one before it
             break
         if not rows:
             return
-    print(f"{model} forecast: {len(rows)} hours, {rows[0]['time_utc']} to {rows[-1]['time_utc']}, "
+    print(f"{model} {ZONE} forecast: {len(rows)} hours, {rows[0]['time_utc']} to {rows[-1]['time_utc']}, "
           f"days ahead {sorted({r['days_ahead'] for r in rows})}")
-    r = requests.post(site + "/api/forecasts", json={"model": model, "version": env.get("GITHUB_SHA", "")[:7], "forecast": rows},
+    r = requests.post(site + "/api/forecasts" + zone_param("?"), json={"model": model, "version": env.get("GITHUB_SHA", "")[:7], "forecast": rows},
                       headers={"Authorization": f"Bearer {env['INGEST_TOKEN']}"}, timeout=30)
     raise_for_site(r)
     print("released, served through", site + "/mcp")

@@ -5,7 +5,8 @@ results on /models compare directly. Two differences: weights/chronos2-weather i
 on the data before VAL_START only, and the model also gets COVARIATES (temperature in Stockholm, Göteborg and Örebro and
 their average 100 m wind, each hour as forecast 72 h before, from GET /api/covariates) for the context and for the day it
 predicts. The covariates and settings were chosen in the experiments on the branch forecast-improvement-experiments.
-Loading the adapter needs `peft`.
+Loading the adapter needs `peft`. SE3 only: the adapter was fine-tuned on SE3's prices and covariate cities (--zone other than SE3 exits). Other zones'
+covariates are stored too (GET /api/covariates?zone=SE4), for an adapter of their own.
 
 Day 2 (the day after that, forecast at lead 2 like chronos2.py) needs the weather of day 2 too. Its 72 h old weather
 comes from forecast runs of the release day itself, partly made after the release (13:45 UTC), so scoring with it would
@@ -32,7 +33,10 @@ from chronos.chronos2.preprocess import from_list_of_dicts
 from baseline import TEST_END, TEST_START, TZ, VAL_END, VAL_START, load, load_covariates
 from chronos2 import (CONTEXT_DAYS, DEVICE, INTERVAL_PARAMS, MODEL_ID, TARGET, forecast_interval, local_start, release, scores,
                       scores_day2, with_calibration_days)
-from report import DAYS, period, report
+from report import DAYS, DEFAULT_ZONE, ZONE, period, report
+
+if ZONE != DEFAULT_ZONE:
+    raise SystemExit(f"{__file__}: Chronos-2 V3 is fine-tuned on {DEFAULT_ZONE} only, not {ZONE}")
 
 MODEL = "Chronos-2 V3"  # v1 is "Chronos-2" (chronos2.py, zero-shot), which keeps running for comparison
 ADAPTER = Path(__file__).parent / "weights" / "chronos2-weather"  # LoRA adapter on top of MODEL_ID

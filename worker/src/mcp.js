@@ -1,6 +1,9 @@
 // Minimal MCP server for LLM clients: Streamable HTTP, JSON responses, no sessions.
 // Connect to <site>/mcp with the header "Authorization: Bearer <API key>" (keys are made with POST /api/keys).
+// Every tool takes an optional zone (bidding_zones.json; default SE3) and reads that zone's tables (zones.js).
 import { MAX_WINDOW, addDays } from "./summaries.js";
+import { DEFAULT_ZONE, ZONE_IDS, ZONE_INFO, ensureZone, runZone, stationName, table, zoneOf } from "./zones.js";
+
 import COMMON from "../../pipeline/common_questions.json";
 
 // The common questions pipeline/answers.py answers every hour (the ones without skip), served by get_common_answer.
@@ -9,19 +12,27 @@ export const SKIPPED = COMMON.questions.filter((q) => q.skip);  // listed as "no
 const STALE_HOURS = 3;  // an older answer comes with a note that it may be out of date
 
 const TZ = "Europe/Stockholm";
-const UNIT = "SEK/kWh, SE3 spot price excl. VAT and fees, times in Swedish time";
+const unit = (zone) => `SEK/kWh, ${zone} spot price excl. VAT and fees, times in Swedish time`;
 const local = (t) => new Date(t).toLocaleString("sv-SE", { timeZone: TZ }).slice(0, 16);
 
-// Hourly measurements in D1 that get_history can read: column, unit, where the values come from.
-const MEASURES = {
-  price: ["SEK_per_kWh", "SEK/kWh", "SE3 spot price excl. VAT and fees (elprisetjustnu.se)"],
-  temperature: ["Temperature", "°C", "SMHI observation at Visingsö A"],
-  wind_speed: ["Wind Speed", "m/s", "SMHI observation at Växjö A"],
-  cloud_cover: ["Cloud Coverage", "%", "SMHI observation at Falsterbo A"],
-  radiation: ["Radiation", "W/m²", "SMHI observation at Växjö Sol, mean over the hour"],
-  sunshine: ["Sunshine", "seconds of sun per hour", "SMHI observation at Växjö Sol"],
-  demand: ["Demand_MW", "MW", "ENTSO-E day-ahead load forecast for SE3"],
-};
+// Hourly measurements in D1 that get_history can read: column, unit, where the values come from (in this zone).
+const MEASURE_COLUMNS = { price: "SEK_per_kWh", temperature: "Temperature", wind_speed: "Wind Speed", cloud_cover: "Cloud Coverage",
+  radiation: "Radiation", sunshine: "Sunshine", demand: "Demand_MW" };
+const measures = (zone) => ({
+  price: ["SEK_per_kWh", "SEK/kWh", `${zone} spot price excl. VAT and fees (elprisetjustnu.se)`],
+  temperature: ["Temperature", "°C", "SMHI observation at " + ZONE_INFO[zone].stations.Temperature.name],
+  wind_speed: ["Wind Speed", "m/s", "SMHI observation at " + ZONE_INFO[zone].stations["Wind Speed"].name],
+  cloud_cover: ["Cloud Coverage", "%", "SMHI observation at " + ZONE_INFO[zone].stations["Cloud Coverage"].name],
+  radiation: ["Radiation", "W/m²", `SMHI observation at ${ZONE_INFO[zone].stations.Radiation.name}, mean over the hour`],
+  sunshine: ["Sunshine", "seconds of sun per hour", "SMHI observation at " + ZONE_INFO[zone].stations.Sunshine.name],
+  demand: ["Demand_MW", "MW", `ENTSO-E day-ahead load forecast for ${zone}`],
+});
+
+// The zone argument every tool takes.
+const ZONES_TEXT = ZONE_IDS.map((z) => `${z} (${ZONE_INFO[z].name}: ${ZONE_INFO[z].places})`).join(", ");
+const ZONE_PROPERTY = { type: "string", enum: ZONE_IDS,
+  description: `Swedish bidding zone: ${ZONES_TEXT}. Default ${DEFAULT_ZONE}. Use the zone of the user's place.` };
+const withZone = (schema) => ({ ...schema, properties: { ...schema.properties, zone: ZONE_PROPERTY } });
 
 // Shared by the six tools that serve the price summaries computed at release time (summaries.js).
 const SUMMARY_NOTE = "Uses the confirmed prices once they are released (tomorrow's around 13:00), otherwise the released forecast, and " +
@@ -32,7 +43,7 @@ const SUMMARY_PROPERTIES = {
     "Default: the confirmed prices, or else the released model with the lowest validation MAE." },
 };
 
-export const TOOLS = [
+const TOOL_LIST = [
   {
     name: "get_common_answer",
     description: "The ready answer to one of these common questions, computed every hour from the confirmed prices, the released " +
@@ -49,7 +60,7 @@ export const TOOLS = [
   },
   {
     name: "get_prices",
-    description: "Confirmed SE3 electricity spot prices for one Swedish calendar day, one value per hour. " +
+    description: "Confirmed electricity spot prices of one bidding zone for one Swedish calendar day, one value per hour. " +
       "Tomorrow's prices are published around 13:00 Swedish time.",
     inputSchema: {
       type: "object",
@@ -58,7 +69,7 @@ export const TOOLS = [
   },
   {
     name: "forecast_prices",
-    description: "Forecast SE3 electricity spot prices for the hours after the last confirmed price, up to last_forecast_hour " +
+    description: "Forecast electricity spot prices of one bidding zone for the hours after the last confirmed price, up to last_forecast_hour " +
       "in the result. Nothing is forecast after it, so never say the forecasts reach further, and when asked how far ahead " +
       "you can forecast, give last_forecast_hour. Each hour has days_ahead: 1 for the day after the last confirmed price, " +
       "2 for the day after that. Forecasts further ahead are less accurate: days gives each day's validation MAE, and " +
@@ -77,8 +88,8 @@ export const TOOLS = [
     name: "get_weather_forecast",
     description: "Latest SMHI weather forecast: air temperature (°C), wind speed (m/s) and total cloud cover (%), " +
       "with a summary per Swedish day. Hourly for about 2.5 days ahead, then every 3-12 hours up to 10 days. " +
-      "Each value is for the weather station the price models are trained on (temperature Visingsö, wind Växjö, " +
-      "clouds Falsterbo), not for the user's own location. Use it for questions like what the weather will be tomorrow.",
+      "Each value is for the weather station of the zone the price models are trained on (listed in locations), " +
+      "not for the user's own location. Use it for questions like what the weather will be tomorrow.",
     inputSchema: {
       type: "object",
       properties: {
@@ -89,8 +100,8 @@ export const TOOLS = [
   },
   {
     name: "get_history",
-    description: "Past hourly data from 2022-11-01 on, with the statistics already computed: SE3 spot price, temperature, wind speed, " +
-      "cloud cover, solar radiation, sunshine and the SE3 load forecast. Returns the mean, the minimum and maximum with the hour they " +
+    description: "Past hourly data from 2022-11-01 on, with the statistics already computed: the zone's spot price, temperature, wind speed, " +
+      "cloud cover, solar radiation, sunshine and the zone's load forecast. Returns the mean, the minimum and maximum with the hour they " +
       "occurred, and one row per hour, day or month. Use it for any question about the past, like the temperature yesterday, the average " +
       "price last month or the coldest day this year, and quote its numbers instead of computing your own. Weather is measured at fixed " +
       "SMHI stations, not at the user's location.",
@@ -100,7 +111,7 @@ export const TOOLS = [
       properties: {
         from: { type: "string", description: "First Swedish date, YYYY-MM-DD." },
         to: { type: "string", description: "Last Swedish date, YYYY-MM-DD, included. Default: the same as from." },
-        measures: { type: "array", items: { type: "string", enum: Object.keys(MEASURES) }, description: 'Default: ["price"].' },
+        measures: { type: "array", items: { type: "string", enum: Object.keys(MEASURE_COLUMNS) }, description: 'Default: ["price"].' },
         group: { type: "string", enum: ["hour", "day", "month"],
           description: "One row per hour, day or month. Default: hour for up to 2 days, day for up to 62 days, otherwise month." },
       },
@@ -108,18 +119,18 @@ export const TOOLS = [
   },
   {
     name: "get_average_price",
-    description: "The average SE3 spot price of one Swedish calendar day. Use it for questions like the average price tomorrow. " + SUMMARY_NOTE,
+    description: "The average spot price of one Swedish calendar day. Use it for questions like the average price tomorrow. " + SUMMARY_NOTE,
     inputSchema: { type: "object", properties: SUMMARY_PROPERTIES },
   },
   {
     name: "get_max_price",
-    description: "The highest SE3 spot price of one Swedish calendar day and the hour it occurs. Use it for questions like how expensive " +
+    description: "The highest spot price of one Swedish calendar day and the hour it occurs. Use it for questions like how expensive " +
       "it gets today. " + SUMMARY_NOTE,
     inputSchema: { type: "object", properties: SUMMARY_PROPERTIES },
   },
   {
     name: "get_min_price",
-    description: "The lowest SE3 spot price of one Swedish calendar day and the hour it occurs. Use it for questions like how low the " +
+    description: "The lowest spot price of one Swedish calendar day and the hour it occurs. Use it for questions like how low the " +
       "price goes tomorrow. " + SUMMARY_NOTE,
     inputSchema: { type: "object", properties: SUMMARY_PROPERTIES },
   },
@@ -156,12 +167,14 @@ export const TOOLS = [
   },
 ];
 
-// Where each forecast value is taken (the training stations, see pipeline/sources.py).
-export const WEATHER_LOCATIONS = {
-  temperature: "Visingsö A (SMHI station 84050), °C at 2 m",
-  wind_speed: "Växjö A (SMHI station 64510), m/s at 10 m",
-  cloud_cover: "Falsterbo A (SMHI station 52240), % of sky (converted from octas)",
-};
+export const TOOLS = TOOL_LIST.map((t) => ({ ...t, inputSchema: withZone(t.inputSchema) }));
+
+// Where each forecast value of a zone is taken (the training stations, pipeline/bidding_zones.json).
+export const weatherLocations = (zone) => ({
+  temperature: stationName(zone, "Temperature") + ", °C at 2 m",
+  wind_speed: stationName(zone, "Wind Speed") + ", m/s at 10 m",
+  cloud_cover: stationName(zone, "Cloud Coverage") + ", % of sky (converted from octas)",
+});
 
 export async function sha256(text) {
   const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
@@ -209,12 +222,16 @@ export async function handleMcp(req, env) {
 const TOOL_FUNCTIONS = { get_common_answer: commonAnswer, get_prices: getPrices, forecast_prices: forecastPrices, get_weather_forecast: getWeatherForecast, get_history: getHistory,
   get_average_price: averagePrice, get_max_price: maxPrice, get_min_price: minPrice, get_cheapest_window: cheapestWindow, get_cheapest_hours: cheapestHours, compare_to_recent_days: compareToRecent };
 
-export function callTool(env, name, args) {
-  return TOOL_FUNCTIONS[name](env, args);
+// args.zone is checked here (an unknown zone is an error) and every tool gets it as a zone id.
+export async function callTool(env, name, args = {}) {
+  const zone = zoneOf(args.zone);
+  await ensureZone(env, zone);
+  return TOOL_FUNCTIONS[name](env, { ...args, zone });
 }
 
 // The stored answer to a common question (table common_answers, written by POST /api/answers).
-async function commonAnswer(env, { question_id }) {
+async function commonAnswer(env, { question_id, zone = DEFAULT_ZONE }) {
+  if (zone !== DEFAULT_ZONE) throw new Error(`The common answers are for ${DEFAULT_ZONE} only. Use the other tools for ${zone}.`);
   const q = ANSWERED.find((x) => x.id === question_id);
   if (!q) throw new Error("Unknown question_id. Use one of: " + ANSWERED.map((x) => x.id).join(", "));
   let row = null;
@@ -240,17 +257,17 @@ async function commonAnswer(env, { question_id }) {
   return out;
 }
 
-async function getPrices(env, { date }) {
+async function getPrices(env, { date, zone }) {
   const day = date || new Date().toLocaleDateString("sv-SE", { timeZone: TZ });
   if (!/^\d{4}-\d\d-\d\d$/.test(day)) throw new Error("date must be YYYY-MM-DD");
   // A Swedish day starts 1-2 hours before UTC midnight: read a wider UTC window, then keep that day.
   const from = new Date(Date.parse(day + "T00:00:00Z") - 3 * 36e5).toISOString().slice(0, 19) + "Z";
   const { results } = await env.DB.prepare(
-    `SELECT "Time", "SEK_per_kWh" FROM hourly WHERE time_utc >= ?1 AND time_utc <= ?2 AND "SEK_per_kWh" IS NOT NULL ORDER BY time_utc`
+    `SELECT "Time", "SEK_per_kWh" FROM ${table("hourly", zone)} WHERE time_utc >= ?1 AND time_utc <= ?2 AND "SEK_per_kWh" IS NOT NULL ORDER BY time_utc`
   ).bind(from, day + "T23:00:00Z").all();
   const prices = results.filter((r) => r.Time.startsWith(day)).map((r) => ({ time: r.Time.replace("T", " ").slice(0, 16), price: r.SEK_per_kWh }));
   return {
-    kind: "confirmed", unit: UNIT, date: day, source: "elprisetjustnu.se (Nord Pool day-ahead)", prices,
+    kind: "confirmed", zone, unit: unit(zone), date: day, source: "elprisetjustnu.se (Nord Pool day-ahead)", prices,
     ...(prices.length ? {} : { note: "No prices for this day. Tomorrow's prices are published around 13:00." }),
   };
 }
@@ -287,17 +304,18 @@ export function accuracyWarning(days) {
 
 const MAX_FORECAST_HOURS = 72;  // a cap on rows read; the released forecasts are shorter (2 days)
 
-async function forecastPrices(env, { hours = 24, model }) {
+async function forecastPrices(env, { hours = 24, model, zone }) {
   hours = Math.max(parseInt(hours) || 24, 1);
   const last = await env.DB.prepare(
-    `SELECT time_utc FROM hourly WHERE "SEK_per_kWh" IS NOT NULL ORDER BY time_utc DESC LIMIT 1`
+    `SELECT time_utc FROM ${table("hourly", zone)} WHERE "SEK_per_kWh" IS NOT NULL ORDER BY time_utc DESC LIMIT 1`
   ).first("time_utc");
+  if (!last) throw new Error(`No ${zone} prices have been stored yet.`);
   const { results: released } = await env.DB.prepare(
-    "SELECT model, version, MAX(created_at) AS created_at, MAX(time_utc) AS until FROM forecasts WHERE time_utc > ?1 GROUP BY model"
+    `SELECT model, version, MAX(created_at) AS created_at, MAX(time_utc) AS until FROM ${table("forecasts", zone)} WHERE time_utc > ?1 GROUP BY model`
   ).bind(last).all();
-  if (!released.length) throw new Error("No forecast has been released yet.");
+  if (!released.length) throw new Error(`No ${zone} forecast has been released yet.`);
 
-  const metrics = await validationMetrics(env);
+  const metrics = await validationMetrics(env, zone);
   const mae = (m) => metrics[m]?.MAE;
   const pick = model
     ? released.find((r) => r.model === model)
@@ -305,7 +323,7 @@ async function forecastPrices(env, { hours = 24, model }) {
   if (!pick) throw new Error("No released forecast for model " + model + ". Released: " + released.map((r) => r.model).join(", "));
 
   const { results: all } = await env.DB.prepare(
-    `SELECT * FROM forecasts WHERE model = ?1 AND time_utc > ?2 ORDER BY time_utc LIMIT ?3`  // * : low, high, days_ahead may not exist yet
+    `SELECT * FROM ${table("forecasts", zone)} WHERE model = ?1 AND time_utc > ?2 ORDER BY time_utc LIMIT ?3`  // * : low, high, days_ahead may not exist yet
   ).bind(pick.model, last, MAX_FORECAST_HOURS).all();
   const results = all.slice(0, hours);
   const days = dayParts(all, metrics[pick.model]);
@@ -317,7 +335,7 @@ async function forecastPrices(env, { hours = 24, model }) {
   ];
   const interval = results.some((r) => r.low != null);
   return {
-    kind: "forecast", unit: UNIT, model: pick.model, model_version: pick.version, validation_MAE: mae(pick.model) ?? null,
+    kind: "forecast", zone, unit: unit(zone), model: pick.model, model_version: pick.version, validation_MAE: mae(pick.model) ?? null,
     created: local(pick.created_at), last_confirmed_hour: local(last), last_forecast_hour: local(pick.until), days,
     ...(warning ? { warning } : {}), ...(notes.length ? { note: notes.join(" ") } : {}),
     other_models: released.map((r) => r.model).filter((m) => m !== pick.model),
@@ -327,29 +345,29 @@ async function forecastPrices(env, { hours = 24, model }) {
   };
 }
 
-// Latest validation metrics per model, from the runs on /models (newest first; test runs are ignored).
-async function validationMetrics(env) {
+// Latest validation metrics per model in this zone, from the runs on /models (newest first; test runs are ignored).
+async function validationMetrics(env, zone) {
   const metrics = {};
   for (const r of (await env.DB.prepare("SELECT run FROM model_runs ORDER BY created_at DESC, id DESC").all()).results) {
     const run = JSON.parse(r.run);
-    if (run.evaluated_on === "val" && !(run.model in metrics)) metrics[run.model] = run.metrics || {};
+    if (run.evaluated_on === "val" && runZone(run) === zone && !(run.model in metrics)) metrics[run.model] = run.metrics || {};
   }
   return metrics;
 }
 
-// Latest validation MAE per model (day 1).
-async function validationMae(env) {
-  return Object.fromEntries(Object.entries(await validationMetrics(env)).map(([m, x]) => [m, x.MAE]));
+// Latest validation MAE per model in this zone (day 1).
+async function validationMae(env, zone) {
+  return Object.fromEntries(Object.entries(await validationMetrics(env, zone)).map(([m, x]) => [m, x.MAE]));
 }
 
 // The summary stored for a Swedish day at release time (summaries.js): the confirmed prices once released, otherwise
 // the forecast of `model`, or of the released model with the lowest validation MAE. Returns [common fields, summary].
-async function storedSummary(env, { date, model }) {
+async function storedSummary(env, { date, model, zone }) {
   const day = date || new Date().toLocaleDateString("sv-SE", { timeZone: TZ });
   if (!/^\d{4}-\d\d-\d\d$/.test(day)) throw new Error("date must be YYYY-MM-DD");
   let rows = [];
   try {
-    ({ results: rows } = await env.DB.prepare("SELECT kind, model, summary, created_at FROM price_summaries WHERE date = ?1").bind(day).all());
+    ({ results: rows } = await env.DB.prepare(`SELECT kind, model, summary, created_at FROM ${table("price_summaries", zone)} WHERE date = ?1`).bind(day).all());
   } catch (e) {
     if (!/no such table/.test(e.message)) throw e;
   }
@@ -358,14 +376,14 @@ async function storedSummary(env, { date, model }) {
   if (model && !row)
     throw new Error(`No released forecast of ${model} for ${day}.` + (forecasts.length ? " Released: " + forecasts.map((r) => r.model).join(", ") : ""));
   if (!row && forecasts.length) {
-    const mae = await validationMae(env);
+    const mae = await validationMae(env, zone);
     row = forecasts.reduce((a, b) => ((mae[b.model] ?? Infinity) < (mae[a.model] ?? Infinity) ? b : a));
   }
   if (!row) throw new Error(`No released prices or forecast for ${day}. Tomorrow's prices are published around 13:00, forecasts around 13:45.`);
   const s = JSON.parse(row.summary);
   return [{
-    kind: row.kind, date: day, unit: UNIT,
-    ...(row.kind === "forecast" ? { model: row.model, note: "Model estimate, not market prices.", ...await forecastLead(env, row.model, day) }
+    kind: row.kind, zone, date: day, unit: unit(zone),
+    ...(row.kind === "forecast" ? { model: row.model, note: "Model estimate, not market prices.", ...await forecastLead(env, row.model, day, zone) }
       : { source: "elprisetjustnu.se (Nord Pool day-ahead)" }),
     computed: local(row.created_at), hours: s.hours, ...(s.complete ? {} : { incomplete: `Covers only ${s.hours} hours of this day.` }),
   }, s];
@@ -373,15 +391,15 @@ async function storedSummary(env, { date, model }) {
 
 // How many days ahead a model's stored forecast of a Swedish day was made (as forecast_prices gives it), and the warning
 // that it is less accurate when that is more than 1.
-async function forecastLead(env, model, day) {
+async function forecastLead(env, model, day, zone) {
   const from = new Date(Date.parse(day + "T00:00:00Z") - 3 * 36e5).toISOString().slice(0, 19) + "Z";  // as summaries.js
-  const { results } = await env.DB.prepare("SELECT * FROM forecasts WHERE model = ?1 AND time_utc >= ?2 AND time_utc <= ?3")
+  const { results } = await env.DB.prepare(`SELECT * FROM ${table("forecasts", zone)} WHERE model = ?1 AND time_utc >= ?2 AND time_utc <= ?3`)
     .bind(model, from, day + "T23:00:00Z").all();  // * : days_ahead may not exist yet
   const hours = results.filter((r) => local(r.time_utc).startsWith(day));
   if (!hours.length) return {};
   const n = Math.max(...hours.map(daysAhead));
   if (n === 1) return { days_ahead: 1 };
-  const metrics = (await validationMetrics(env))[model];
+  const metrics = (await validationMetrics(env, zone))[model];
   const warning = accuracyWarning([{ days_ahead: 1, date: addDays(day, 1 - n), validation_MAE: dayMae(metrics, 1) },
     { days_ahead: n, date: day, validation_MAE: dayMae(metrics, n) }]);
   return { days_ahead: n, warning };
@@ -427,7 +445,7 @@ async function compareToRecent(env, args) {
   return { ...head, mean: s.mean, ...s.compared_with };
 }
 
-async function getWeatherForecast(env, { date, hours = 48 }) {
+async function getWeatherForecast(env, { date, hours = 48, zone }) {
   let from, to;
   if (date) {
     if (!/^\d{4}-\d\d-\d\d$/.test(date)) throw new Error("date must be YYYY-MM-DD");
@@ -442,7 +460,7 @@ async function getWeatherForecast(env, { date, hours = 48 }) {
   let results;
   try {
     ({ results } = await env.DB.prepare(
-      `SELECT time_utc, "Time", "Temperature", "Wind Speed", "Cloud Coverage", reference_time FROM weather_forecast ` +
+      `SELECT time_utc, "Time", "Temperature", "Wind Speed", "Cloud Coverage", reference_time FROM ${table("weather_forecast", zone)} ` +
         `WHERE time_utc >= ?1 AND time_utc <= ?2 ORDER BY time_utc`
     ).bind(from, to).all());
   } catch (e) {
@@ -467,18 +485,19 @@ async function getWeatherForecast(env, { date, hours = 48 }) {
   }));
   const made = results.map((r) => r.reference_time).sort().at(-1);
   return {
-    kind: "weather forecast", source: "SMHI open data, snow1g point forecast", made: made ? local(made) : null,
-    units: { temperature: "°C", wind_speed: "m/s", cloud_cover: "% of sky" }, locations: WEATHER_LOCATIONS,
+    kind: "weather forecast", zone, source: "SMHI open data, snow1g point forecast", made: made ? local(made) : null,
+    units: { temperature: "°C", wind_speed: "m/s", cloud_cover: "% of sky" }, locations: weatherLocations(zone),
     times: "Swedish time", daily, forecast,
     ...(forecast.length ? {} : { note: "No forecast for this period. SMHI forecasts reach about 10 days ahead." }),
   };
 }
 
 // Past values with their statistics computed here, so the model never does the arithmetic itself.
-async function getHistory(env, { from, to = from, measures = ["price"], group }) {
+async function getHistory(env, { from, to = from, measures: picked = ["price"], group, zone }) {
   if (![from, to].every((d) => /^\d{4}-\d\d-\d\d$/.test(d || ""))) throw new Error("from and to must be YYYY-MM-DD");
   if (to < from) [from, to] = [to, from];
-  const unknown = measures.filter((m) => !(m in MEASURES));
+  const MEASURES = measures(zone);
+  const unknown = picked.filter((m) => !(m in MEASURES));
   if (unknown.length) throw new Error("Unknown measures: " + unknown.join(", ") + ". Use: " + Object.keys(MEASURES).join(", "));
   const days = (Date.parse(to) - Date.parse(from)) / 864e5 + 1;
   group ||= days <= 2 ? "hour" : days <= 62 ? "day" : "month";
@@ -487,11 +506,11 @@ async function getHistory(env, { from, to = from, measures = ["price"], group })
   if (group === "hour" && days > 7) throw new Error("Use group day or month for more than 7 days.");
   // Same wide UTC window as getPrices; the Swedish days are picked out below.
   const { results } = await env.DB.prepare(
-    `SELECT "Time", ${measures.map((m) => `"${MEASURES[m][0]}"`).join(", ")} FROM hourly WHERE time_utc >= ?1 AND time_utc <= ?2 ORDER BY time_utc`
+    `SELECT "Time", ${picked.map((m) => `"${MEASURES[m][0]}"`).join(", ")} FROM ${table("hourly", zone)} WHERE time_utc >= ?1 AND time_utc <= ?2 ORDER BY time_utc`
   ).bind(new Date(Date.parse(from + "T00:00:00Z") - 3 * 36e5).toISOString().slice(0, 19) + "Z", to + "T23:00:00Z").all();
   const rows = results.filter((r) => r.Time.slice(0, 10) >= from && r.Time.slice(0, 10) <= to);
-  const out = { from, to, group, times: "Swedish time" };
-  for (const m of measures) {
+  const out = { zone, from, to, group, times: "Swedish time" };
+  for (const m of picked) {
     const [col, unit, source] = MEASURES[m];
     const points = rows.filter((r) => r[col] != null).map((r) => ({ time: r.Time.replace("T", " ").slice(0, 16), value: r[col] }));
     const groups = {};

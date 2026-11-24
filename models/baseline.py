@@ -1,9 +1,9 @@
-"""Naive baseline for hourly SE3 prices: same hour yesterday, scored on validation.
+"""Naive baseline for hourly prices: same hour yesterday, scored on validation.
 
 Day 2 (two days after the last known price) can't use yesterday, which is not known yet: it is the same hour two days
 before, i.e. the last known day repeated. Scored on validation too, as MAE_day2 etc.
 
-Run from the project root:
+Run from the project root (every model script takes --zone SE4 for another bidding zone; default SE3):
     python models/baseline.py              # evaluate on validation, result shown on /models
     python models/baseline.py --test       # evaluate on the test period instead (use once, at the end)
     python models/baseline.py --forecast   # release a forecast for the hours after the last known price (/mcp)
@@ -15,14 +15,14 @@ import time
 import pandas as pd
 from sklearn.metrics import mean_absolute_error, root_mean_squared_error, r2_score
 
-from report import DAYS, day2_metrics, days_ahead, period, report, upload_forecast, window_metrics
+from report import DAYS, DEFAULT_ZONE, ZONE, day2_metrics, days_ahead, period, report, upload_forecast, window_metrics, zone_param
 
 # The site the pipeline uploads to. SITE_URL (set in the workflows) wins, so moving the site only needs that secret changed.
 SITE_URL = os.environ.get("SITE_URL") or "https://electricity-advisor.electroadvisor.workers.dev"
 URL = SITE_URL.rstrip("/") + "/api/hourly"
 HEADERS = {"User-Agent": "electricity-advisor-course-project/0.1"}  # the API rejects Python's default
 
-# Time-based split in Swedish local time, both ends included
+# Time-based split in Swedish local time, both ends included (the same for every zone)
 TZ = "Europe/Stockholm"
 VAL_START = pd.Timestamp("2025-10-03 22:00", tz=TZ)
 VAL_END = pd.Timestamp("2026-02-15 16:00", tz=TZ)
@@ -33,7 +33,7 @@ TEST_END = pd.Timestamp("2026-06-28 11:00", tz=TZ)
 def load():
     # from is in UTC, and the first Swedish hour is 2022-10-31 23:00 UTC
     return pd.read_csv(
-        f"{URL}?format=csv&from=2022-10-31",
+        f"{URL}?format=csv&from=2022-10-31" + zone_param(),
         parse_dates=["time_utc"],
         index_col="time_utc",
         storage_options=HEADERS,
@@ -41,8 +41,9 @@ def load():
 
 
 def load_covariates():
-    """Weather covariates (GET /api/covariates, see weather_covariates in pipeline/sources.py) on an hourly UTC index."""
-    df = pd.read_json(SITE_URL.rstrip("/") + "/api/covariates?from=2022-10-30", storage_options=HEADERS)
+    """Weather covariates (GET /api/covariates, see weather_covariates in pipeline/sources.py) on an hourly UTC index.
+    Of ZONE: the columns are its covariate cities (pipeline/bidding_zones.json), e.g. temperature_2m_sthlm for SE3."""
+    df = pd.read_json(SITE_URL.rstrip("/") + "/api/covariates?from=2022-10-30" + zone_param(), storage_options=HEADERS)
     return df.set_index(pd.to_datetime(df.pop("time_utc"), utc=True))
 
 

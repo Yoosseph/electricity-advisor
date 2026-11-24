@@ -3,6 +3,7 @@ name: model-chronos
 # With Run workflow (manual, task "evaluate"): scores Chronos-2 zero-shot and Chronos-2 V3 (posted to /models)
 # and releases a forecast from each. The Cloudflare Worker's cron starts it daily after tomorrow's prices with task
 # "forecast". Chronos-2 V3 is only released once a validation run of it is on /models (gate in report.py).
+# Chronos-2 runs for every bidding zone (input zone: only one); Chronos-2 V3 only for SE3, whose prices and weather it was tuned on.
 on:
   workflow_dispatch:
     inputs:
@@ -16,11 +17,17 @@ on:
         type: choice
         options: [val, test]
         default: val
+      zone:
+        description: "Bidding zone: all, or one zone (pipeline/bidding_zones.json). Chronos-2 V3 runs for SE3 only."
+        type: choice
+        options: [all, SE1, SE2, SE3, SE4]
+        default: all
 
 jobs:
   chronos:
     runs-on: ubuntu-latest
     env:
+      ZONE: ${{ inputs.zone }}
       SITE_URL: ${{ secrets.SITE_URL }}
       INGEST_TOKEN: ${{ secrets.INGEST_TOKEN }}
     steps:
@@ -39,11 +46,23 @@ jobs:
       - run: pip install -r models/requirements.txt "chronos-forecasting>=2.1"
       - name: Evaluate
         if: inputs.task != 'forecast'
-        run: python models/chronos2.py ${{ inputs.split == 'test' && '--test' || '' }}
+        run: |
+          # The zones to run: the input, or every zone in pipeline/bidding_zones.json. Each zone runs even if another fails.
+          zones() { if [ -z "$ZONE" ] || [ "$ZONE" = all ]; then python -c "import json; print(' '.join(json.load(open('pipeline/bidding_zones.json'))['zones']))"; else echo "$ZONE"; fi; }
+          fail=0
+          for z in $(zones); do python models/chronos2.py --zone $z ${{ inputs.split == 'test' && '--test' || '' }} || fail=1; done
+          exit $fail
       - name: Forecast
-        run: python models/chronos2.py --forecast
+        if: ${{ !cancelled() }}
+        run: |
+          # The zones to run: the input, or every zone in pipeline/bidding_zones.json. Each zone runs even if another fails.
+          zones() { if [ -z "$ZONE" ] || [ "$ZONE" = all ]; then python -c "import json; print(' '.join(json.load(open('pipeline/bidding_zones.json'))['zones']))"; else echo "$ZONE"; fi; }
+          fail=0
+          for z in $(zones); do python models/chronos2.py --forecast --zone $z || fail=1; done
+          exit $fail
       - name: Evaluate Chronos-2 V3
-        if: inputs.task != 'forecast'
-        run: python models/chronos2_tuned.py ${{ inputs.split == 'test' && '--test' || '' }}
+        if: ${{ !cancelled() && inputs.task != 'forecast' && (inputs.zone == '' || inputs.zone == 'all' || inputs.zone == 'SE3') }}
+        run: python models/chronos2_tuned.py --zone SE3 ${{ inputs.split == 'test' && '--test' || '' }}
       - name: Forecast Chronos-2 V3
-        run: python models/chronos2_tuned.py --forecast
+        if: ${{ !cancelled() && (inputs.zone == '' || inputs.zone == 'all' || inputs.zone == 'SE3') }}
+        run: python models/chronos2_tuned.py --zone SE3 --forecast

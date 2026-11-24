@@ -1,4 +1,4 @@
-"""Chronos-2 (amazon/chronos-2) for hourly SE3 prices, zero-shot, scored on validation.
+"""Chronos-2 (amazon/chronos-2) for hourly prices (SE3, or --zone SE4), zero-shot, scored on validation.
 
 Uses the same API data and train/val/test split as baseline.py, so the results on /models compare directly.
 No training: the pretrained model reads the last CONTEXT_DAYS of prices and forecasts ahead.

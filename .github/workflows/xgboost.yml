@@ -16,11 +16,17 @@ on:
         type: choice
         options: [val, test]
         default: val
+      zone:
+        description: "Bidding zone: all, or one zone (pipeline/bidding_zones.json)"
+        type: choice
+        options: [all, SE1, SE2, SE3, SE4]
+        default: all
 
 jobs:
   xgboost:
     runs-on: ubuntu-latest
     env:
+      ZONE: ${{ inputs.zone }}
       SITE_URL: ${{ secrets.SITE_URL }}
       INGEST_TOKEN: ${{ secrets.INGEST_TOKEN }}
     steps:
@@ -33,6 +39,17 @@ jobs:
       - run: pip install -r models/requirements.txt
       - name: Evaluate
         if: inputs.task != 'forecast'
-        run: python models/xgboost_hourly_price.py ${{ inputs.split == 'test' && '--test' || '' }}
+        run: |
+          # The zones to run: the input, or every zone in pipeline/bidding_zones.json. Each zone runs even if another fails.
+          zones() { if [ -z "$ZONE" ] || [ "$ZONE" = all ]; then python -c "import json; print(' '.join(json.load(open('pipeline/bidding_zones.json'))['zones']))"; else echo "$ZONE"; fi; }
+          fail=0
+          for z in $(zones); do python models/xgboost_hourly_price.py --zone $z ${{ inputs.split == 'test' && '--test' || '' }} || fail=1; done
+          exit $fail
       - name: Forecast
-        run: python models/xgboost_hourly_price.py --forecast
+        if: ${{ !cancelled() }}
+        run: |
+          # The zones to run: the input, or every zone in pipeline/bidding_zones.json. Each zone runs even if another fails.
+          zones() { if [ -z "$ZONE" ] || [ "$ZONE" = all ]; then python -c "import json; print(' '.join(json.load(open('pipeline/bidding_zones.json'))['zones']))"; else echo "$ZONE"; fi; }
+          fail=0
+          for z in $(zones); do python models/xgboost_hourly_price.py --forecast --zone $z || fail=1; done
+          exit $fail

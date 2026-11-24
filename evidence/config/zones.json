@@ -2,6 +2,7 @@
   "source": "https://boio.se/el/elomrade (based on Svenska kraftnät's bidding zones and SCB's municipalities)",
   "retrieved": "2026-11-12",
   "zone": "SE3",
+  "zone_note": "zone is the default zone; the covered zones are in pipeline/bidding_zones.json",
   "municipalities": {
     "Arjeplog": "SE1",
     "Arvidsjaur": "SE1",

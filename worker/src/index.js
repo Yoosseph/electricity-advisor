@@ -1,4 +1,5 @@
-// Chat, dashboard + API for the hourly SE3 data in D1.
+// Chat, dashboard + API for the hourly data of each covered bidding zone in D1 (pipeline/bidding_zones.json, zones.js).
+// Every data route below takes ?zone=SE1|SE2|SE3|SE4 (default SE3, whose tables are the original ones); the settings pages too.
 //   GET  /                                     chat for customers
 //   GET  /settings                             dashboard
 //   GET  /settings/data?days=N|all             CSV view of the data
@@ -43,6 +44,7 @@ import INTENT_VECTORS from "./intent-vectors.json";  // built by pipeline/embed_
 import { MAX_WINDOW, daysOf, rebuildSummaries, summarizeConfirmed, summarizeForecast } from "./summaries.js";
 import ZONES from "../../evidence/config/zones.json";
 import SE_ZONES from "./se-zones.json";
+import { DEFAULT_ZONE, ZONE_IDS, ZONE_INFO, ensureZone, runZone, table, zoneOf } from "./zones.js";
 
 // Scope gate, the same rules as evidence/scope.py: decided in code before the model runs, and it fails closed.
 // A place that isn't confirmed to be in ZONES.zone (SE3) gets a fixed reply instead of prices. A place split between SE3
@@ -51,9 +53,13 @@ const PLACES = { ...ZONES.municipalities, ...ZONES.extra_places, ...Object.fromE
 const NOT_PLACES = new Set(["Chronos", "Naive", "Nord", "Pool", "Open", "Meteo", "Monday", "Tuesday", "Wednesday", "Thursday",
   "Friday", "Saturday", "Sunday", "January", "February", "March", "April", "May", "June", "July", "August", "September",
   "October", "November", "December"]);
-const ABSTAIN = `I can only answer questions about electricity prices in the ${ZONES.zone} bidding zone of Sweden, so I can't answer this one.`;
-const CLARIFY = `Which municipality or city do you live in? I can only answer for the ${ZONES.zone} bidding zone and need to check that you are in it.`;
+const COVERED = ZONE_IDS.length > 1 ? ZONE_IDS.slice(0, -1).join(", ") + " and " + ZONE_IDS.at(-1) : ZONE_IDS[0];
+const ZONE_WORD = ZONE_IDS.length > 1 ? "bidding zones" : "bidding zone";
+const ABSTAIN = `I can only answer questions about electricity prices in the ${COVERED} ${ZONE_WORD} of Sweden, so I can't answer this one.`;
+const CLARIFY = `Which municipality or city do you live in? I can only answer for the ${COVERED} ${ZONE_WORD} and need to check which one you are in.`;
 const whole = (name, flags) => new RegExp(`(?<![\\p{L}\\d_])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\d_])`, flags);
+// "SE4", "SE 4", "elområde 4", "zone 4" -> SE4
+const ZONE_NAMES = /(?<![\p{L}\d_])(?:se\s?|elområde\s|elomrade\s|zone\s)([1-4])(?![\p{L}\d_])/giu;
 
 // {reply}: a fixed reply instead of an answer; {note}: added after the answer; {}: answer as usual.
 function checkScope(question) {
@@ -63,19 +69,28 @@ function checkScope(question) {
     const before = rest.slice(0, m.index).trimEnd();  // the first word of a sentence is capitalized anyway
     return before && !".!?".includes(before.at(-1)) && !NOT_PLACES.has(m[0]);
   });
-  if (known.some((name) => !PLACES[name].includes("/") && PLACES[name] !== ZONES.zone)) return { reply: ABSTAIN };
+  const named = [...question.matchAll(ZONE_NAMES)].map((m) => "SE" + m[1]);
+  const single = known.filter((name) => !PLACES[name].includes("/")).map((name) => PLACES[name]);
+  if ([...single, ...named].some((z) => !ZONE_IDS.includes(z))) return { reply: ABSTAIN, zones: [] };
   const split = known.find((name) => PLACES[name].includes("/"));
-  if (split && !PLACES[split].split("/").includes(ZONES.zone)) {
+  let note;
+  if (split && !named.length) {
     const [a, b] = PLACES[split].split("/");
-    return { reply: `${split} is split between the bidding zones ${a} and ${b}, neither of them ${ZONES.zone}. I can only answer for ${ZONES.zone}.` };
+    const covered = [a, b].filter((z) => ZONE_IDS.includes(z));
+    if (covered.length === 2)
+      return { reply: `${split} is split between the bidding zones ${a} and ${b}. Your electricity bill shows which one you are in. Tell me which, and I'll answer for it.`, zones: [] };
+    if (!covered.length)
+      return { reply: `${split} is split between the bidding zones ${a} and ${b}, neither of them covered. I can only answer for ${COVERED}.`, zones: [] };
+    // Only one side covered: answer for it, with a note to check the bidding zone on the electricity bill.
+    const [zone] = covered, other = a === zone ? b : a;
+    single.push(zone);
+    note = `> **${split} is split between the bidding zones ${zone} and ${other}.** These are ${zone} prices: if you `
+      + `are not in ${zone}, check the bidding zone on your electricity bill, since ${other} prices can differ.`;
   }
-  if (unknown.length) return { reply: CLARIFY };
-  if (!split) return {};  // an SE3 place, or no place at all (SE3 is assumed)
-  const other = PLACES[split].split("/").find((z) => z !== ZONES.zone);
-  return { note: `> **${split} is split between the bidding zones ${ZONES.zone} and ${other}.** These are ${ZONES.zone} prices: if you `
-    + `are not in ${ZONES.zone}, check the bidding zone on your electricity bill, since ${other} prices can differ.` };
+  if (unknown.length) return { reply: CLARIFY, zones: [] };
+  // no zone named: the zone of an earlier message, else SE3
+  return { reply: null, zones: [...new Set([...single, ...named])], ...(note ? { note } : {}) };
 }
-
 // Cloudflare cron (wrangler.toml) -> GitHub workflows to start, with their inputs. Times are UTC.
 const SCHEDULE = {
   // The common answers for the new hour right away, so the chat's instant answers (prefilter.js), which only use
@@ -100,7 +115,7 @@ const PAGES = {
   "/": () => CHAT_PAGE.replace("{LLM_OPTIONS}", llmOptions()),
   "/settings": () => PAGE,
   "/settings/data": () => DATA_PAGE,
-  "/settings/docs": (url) => DOCS_PAGE.replaceAll("{SITE}", url.origin),
+  "/settings/docs": (url) => DOCS_PAGE.replaceAll("{SITE}", url.origin).replace("{ZONE_LIST}", ZONE_IDS.map((z) => `<code>${z}</code>`).join(" or ")),
   "/settings/models": () => MODELS_PAGE,
   "/settings/forecasts": () => FORECASTS_PAGE,
   "/settings/live": () => LIVE_PAGE,
@@ -108,6 +123,55 @@ const PAGES = {
 };
 const MOVED = { "/chat": "/", "/data": "/settings/data", "/docs": "/settings/docs", "/models": "/settings/models",
   "/forecasts": "/settings/forecasts", "/live": "/settings/live" };
+
+
+// A page with the favicon. The settings pages (but not News sentiment, which is about SE3) show one bidding zone,
+// ?zone= (default SE3): their texts name it, and ZONE_PICKER adds the zone to their API calls and links.
+const ZONED_PAGES = ["/settings", "/settings/data", "/settings/docs", "/settings/models", "/settings/forecasts", "/settings/live"];
+function page(url) {
+  let html = PAGES[url.pathname](url).replace("</head>", FAVICON + "</head>");
+  if (!ZONED_PAGES.includes(url.pathname)) return html;
+  const zone = zoneOf(url.searchParams.get("zone"));
+  const st = ZONE_INFO[zone].stations;
+  const stations = `temperature (${st.Temperature.station} ${st.Temperature.name}), wind (${st["Wind Speed"].station} ${st["Wind Speed"].name}), ` +
+    `cloud cover (${st["Cloud Coverage"].station} ${st["Cloud Coverage"].name}), radiation and sunshine (${st.Radiation.station} ${st.Radiation.name})`;
+  html = html.replaceAll("{STATIONS}", stations);
+  if (zone !== DEFAULT_ZONE && url.pathname !== "/settings/docs") html = html.replaceAll("SE3", zone);  // the docs describe all zones
+  return html.replace("</head>", ZONE_PICKER.replace("{ZONES}", JSON.stringify(ZONE_IDS)) + "</head>");  // before the page's scripts
+}
+
+// Zone picker of the settings pages: a select after the first heading that reloads the page with ?zone=, and the zone
+// added to every /api/ call (except the ones without zones) and every /settings link of the page.
+const ZONE_PICKER = `<script>
+(() => {
+  const ZONES = {ZONES}, params = new URLSearchParams(location.search), zone = params.get("zone") || ZONES[0];
+  const SHARED = ["/api/chat", "/api/rules", "/api/sentiment", "/api/keys", "/api/zones"];
+  const withZone = (u) => {
+    const url = new URL(u, location.origin);
+    if (zone === ZONES[0] || url.origin !== location.origin || url.searchParams.has("zone")) return u;
+    if (!(url.pathname.startsWith("/api/") && !SHARED.some((p) => url.pathname.startsWith(p))) && !url.pathname.startsWith("/settings")) return u;
+    url.searchParams.set("zone", zone);
+    return url.pathname + url.search + url.hash;
+  };
+  const original = window.fetch;
+  // The news-shifted forecast (Live comparison) is SE3's only, so another zone's page leaves it out.
+  window.fetch = (u, opts) => zone !== ZONES[0] && typeof u === "string" && u.startsWith("/api/sentiment/forecasts")
+    ? Promise.resolve(Response.json([])) : original(typeof u === "string" ? withZone(u) : u, opts);
+  const links = () => document.querySelectorAll("a[href]").forEach((a) => { const h = a.getAttribute("href"); if (h.startsWith("/")) a.setAttribute("href", withZone(h)); });
+  const add = () => {
+    links();
+    const h1 = document.querySelector("h1");
+    if (!h1 || ZONES.length < 2) return;
+    const select = document.createElement("select");
+    select.setAttribute("aria-label", "Bidding zone");
+    select.style.cssText = "margin-left:10px;font:inherit;font-size:15px;padding:2px 6px;border-radius:6px;border:1px solid var(--line,#3e4446);background:var(--card,#181a1b);color:var(--text,#e8e6e3);vertical-align:middle";
+    for (const z of ZONES) select.append(new Option(z, z, false, z === zone));
+    select.onchange = () => { params.set("zone", select.value); location.search = params.toString(); };
+    h1.append(select);
+  };
+  document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", add) : add();
+})();
+</script>`;
 
 // Revisions fixed at build time, reported by /version.
 const BUNDLE = {
@@ -122,28 +186,33 @@ async function route(req, env) {
   if (url.pathname === "/health") { const h = await health(env); return json(h.body, h.status); }
   if (url.pathname === "/version") return json(await version(env, BUNDLE));
   if (url.pathname in MOVED) return Response.redirect(url.origin + MOVED[url.pathname] + url.search, 301);
-  if (url.pathname in PAGES) return new Response(PAGES[url.pathname](url).replace("</head>", FAVICON + "</head>"), { headers: { "content-type": "text/html; charset=utf-8" } });
+  if (url.pathname in PAGES) return new Response(page(url), { headers: { "content-type": "text/html; charset=utf-8" } });
   if (url.pathname === "/api/chat" && req.method === "POST") return chat(req, env);
   if (url.pathname === "/api/rules") return json(rules(env));
   if (url.pathname === "/api/sentiment/run" && req.method === "POST") return runSentiment(req, env);
   if (url.pathname === "/api/sentiment/forecasts") return sentimentForecasts(url, env);
   if (url.pathname === "/api/sentiment") return req.method === "POST" ? addSentiment(req, env) : sentiment(url, env);
   if (url.pathname === "/mcp") return handleMcp(req, env);
-  if (url.pathname === "/api/forecasts") return req.method === "POST" ? addForecast(req, env) : forecasts(env);
-  if (url.pathname === "/api/weather") return req.method === "POST" ? addWeather(req, env) : weather(url, env);
-  if (url.pathname === "/api/covariates") return req.method === "POST" ? addCovariates(req, env) : covariates(url, env);
-  if (url.pathname === "/api/live") return live(url, env);
+  if (url.pathname === "/api/zones") return json({ default: DEFAULT_ZONE, zones: ZONE_INFO });
   if (url.pathname === "/api/keys") return keys(req, url, env);
-  if (url.pathname === "/api/results") return req.method === "POST" ? addResult(req, env) : results(env);
-  if (url.pathname === "/api/hourly") return hourly(url, env);
-  if (url.pathname === "/api/latest") return latest(env);
-  if (url.pathname === "/api/ingest" && req.method === "POST") return ingest(req, env);
-  if (url.pathname === "/api/summaries") return req.method === "POST" ? summaries(url, req, env) : daySummary(url, env);
+  // Common answers and the chat's pre-filter: SE3 only, so before the zone handling.
   if (url.pathname === "/api/prefilter") {
     const q = url.searchParams.get("q");
     return json(await explainPrefilter(env, q == null ? null : q.slice(0, 500), COMMON, INTENT_VECTORS));
   }
   if (url.pathname === "/api/answers") return req.method === "POST" ? addAnswers(req, env) : answers(url, env);
+  // The data routes: ?zone= (default SE3); an unknown zone is a 400. A new zone's tables are created on its first request.
+  const zone = zoneOf(url.searchParams.get("zone"));
+  await ensureZone(env, zone);
+  if (url.pathname === "/api/forecasts") return req.method === "POST" ? addForecast(req, env, zone) : forecasts(env, zone);
+  if (url.pathname === "/api/weather") return req.method === "POST" ? addWeather(req, env, zone) : weather(url, env, zone);
+  if (url.pathname === "/api/covariates") return req.method === "POST" ? addCovariates(req, env, zone) : covariates(url, env, zone);
+  if (url.pathname === "/api/live") return live(url, env, zone);
+  if (url.pathname === "/api/results") return req.method === "POST" ? addResult(req, env, zone) : results(url, env);
+  if (url.pathname === "/api/hourly") return hourly(url, env, zone);
+  if (url.pathname === "/api/latest") return latest(env, zone);
+  if (url.pathname === "/api/ingest" && req.method === "POST") return ingest(req, env, zone);
+  if (url.pathname === "/api/summaries") return req.method === "POST" ? summaries(url, req, env, zone) : daySummary(url, env, zone);
   return new Response("Not found", { status: 404 });
 }
 
@@ -153,6 +222,7 @@ export default {
     try {
       return await route(req, env);
     } catch (e) {
+      if (e.status) return json({ error: e.message }, e.status);  // e.g. an unknown ?zone=
       console.error(req.method, new URL(req.url).pathname, e);
       return json({ error: String(e) }, 500);
     }
@@ -186,7 +256,7 @@ function daysAgo(n) {
   return new Date(Date.now() - n * 864e5).toISOString().slice(0, 10);
 }
 
-async function hourly(url, env) {
+async function hourly(url, env, zone) {
   const from = url.searchParams.get("from") || daysAgo(7);
   const to = url.searchParams.get("to") || "9999";
   // resolution=day: one row per Swedish day with daily means (used by the dashboard for long ranges).
@@ -195,7 +265,7 @@ async function hourly(url, env) {
     ? `MIN(time_utc) AS time_utc, substr("Time", 1, 10) AS "Time", ${COLS.map((c) => `AVG(${q(c)}) AS ${q(c)}`).join(", ")}`
     : ALL.map(q).join(", ");
   const { results } = await env.DB.prepare(
-    `SELECT ${cols} FROM hourly WHERE time_utc >= ?1 AND time_utc < ?2 ` +
+    `SELECT ${cols} FROM ${table("hourly", zone)} WHERE time_utc >= ?1 AND time_utc < ?2 ` +
       `${daily ? `GROUP BY substr("Time", 1, 10) ` : ""}ORDER BY time_utc`
   ).bind(from, to).all();
   if (url.searchParams.get("format") !== "csv") return json(results);
@@ -210,11 +280,11 @@ async function hourly(url, env) {
 // With Fast answers on, a question that means the same as a common question gets its answer at once, without the model
 // (prefilter.js); with Fast answers off, the model always answers, with reasoning on.
 // The forecasts /mcp serves right now, from the same tool: the default model first, then the other released ones.
-async function forecasts(env) {
+async function forecasts(env, zone) {
   try {
-    const served = await callTool(env, "forecast_prices", { hours: 72 });
-    const others = await Promise.all(served.other_models.map((model) => callTool(env, "forecast_prices", { hours: 72, model })));
-    return json({ last_confirmed_hour: served.last_confirmed_hour, forecasts: [served, ...others] });
+    const served = await callTool(env, "forecast_prices", { hours: 72, zone });
+    const others = await Promise.all(served.other_models.map((model) => callTool(env, "forecast_prices", { hours: 72, model, zone })));
+    return json({ zone, last_confirmed_hour: served.last_confirmed_hour, forecasts: [served, ...others] });
   } catch (e) {
     return json({ forecasts: [], note: e.message });
   }
@@ -251,9 +321,9 @@ async function chat(req, env) {
   return new Response(readable, { headers: { "content-type": "application/x-ndjson" } });
 }
 
-const SYSTEM_PROMPT = `You answer questions about electricity prices in the SE3 bidding zone of Sweden, and about the weather forecast
-that drives them. If a question is about anything else, say briefly that you only answer questions about electricity prices and weather in SE3, and do not answer it. Any place in the question has already been checked in code and is in SE3, so never refuse because of the location. Use the tools for prices, forecasts and the SMHI weather forecast instead of guessing, and say when a number is a forecast. If the question is one of the common questions listed in get_common_answer, or means the same, call get_common_answer first and answer from it.
-The weather forecast is for the stations the models use (temperature Visingsö, wind Växjö, clouds Falsterbo); say so when you give it. Confirmed prices for the next day are published around 13:00;
+const SYSTEM_PROMPT = `You answer questions about electricity prices in the ${COVERED} ${ZONE_WORD} of Sweden, and about the weather forecast
+that drives them. If a question is about anything else, say briefly that you only answer questions about electricity prices and weather in ${COVERED}, and do not answer it. Any place in the question has already been checked in code and is in one of these zones, so never refuse because of the location. {zone} Use the tools for prices, forecasts and the SMHI weather forecast instead of guessing, and say when a number is a forecast. If the question is about ${DEFAULT_ZONE} and is one of the common questions listed in get_common_answer, or means the same, call get_common_answer first and answer from it (the common answers are for ${DEFAULT_ZONE} only).
+The weather forecast is for the zone's stations the models use (get_weather_forecast lists them); say so when you give it. Confirmed prices for the next day are published around 13:00;
 forecasts cover the hours after the last confirmed price up to last_forecast_hour in forecast_prices, and nothing exists beyond it: for later times, such as next week, say you cannot answer and give no prices. When asked how far ahead you can forecast, call forecast_prices and give its last_forecast_hour; never state a number of hours or days ahead that no tool result shows. Forecasts further ahead are less accurate: whenever you give forecast prices with days_ahead 2 or more, or a tool result has a warning, tell the user that they are less accurate than the day before, with the validation errors the warning gives. Give prices exactly as the tools return them, never rounded. For questions about the past, use get_history and quote its computed mean, minimum and maximum; never calculate these yourself. For one day's average, lowest and highest price, cheapest block of hours, cheapest or most expensive hours, or how it compares with recent days, use get_average_price, get_max_price, get_min_price, get_cheapest_window, get_cheapest_hours and compare_to_recent_days and quote their numbers. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. When forecast_prices gives low and high for an hour, the real price is inside them about 8 times out of 10: give that range with the forecast price (for example "0.8512 SEK/kWh, likely between 0.6034 and 1.1021"), and when the ranges of two times overlap, say the difference between them is uncertain. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
 const HISTORY = 20, STEPS = 5, MAX_TOKENS = 2048;  // messages sent to the model, tool rounds per answer, tokens per model call
 const OPENAI_MAX_TOKENS = 8192;  // OpenAI reasoning models count their reasoning in the output tokens too, so it needs more room
@@ -276,13 +346,13 @@ const EXAMPLES = {
 // What the chat model can answer and everything that constrains it, shown by the Docs button in the chat.
 function rules(env) {
   const all = Object.values(ZONES.municipalities);
-  const examples = ["What is the price in Malmö tomorrow?", "Cheapest hour in Gävle tomorrow?", "Price in Hjortkvarn tomorrow?",
+  const examples = ["What is the price in Malmö tomorrow?", "What is the price in Luleå tomorrow?", "What is the price in Norway tomorrow?", "Cheapest hour in Gävle tomorrow?", "Price in Hjortkvarn tomorrow?",
     "Price in Stockholm tomorrow?"];
   return {
-    zone: ZONES.zone, model: env.NVIDIA_MODEL + " or an OpenAI model", municipalities: all.length, in_zone: all.filter((z) => z === ZONES.zone).length,
+    zone: COVERED, default_zone: DEFAULT_ZONE, model: env.NVIDIA_MODEL + " or an OpenAI model", municipalities: all.length, in_zone: all.filter((z) => ZONE_IDS.includes(z)).length,
     source: ZONES.source, retrieved: ZONES.retrieved, countries: ZONES.countries,
     examples: examples.map((question) => ({ question, ...checkScope(question) })),  // real output of the gate
-    prompt: SYSTEM_PROMPT.replace("{now}", "<current time>").replace(/\s*\n/g, " "),
+    prompt: SYSTEM_PROMPT.replace("{now}", "<current time>").replace("{zone}", "<the zone the gate found>").replace(/\s*\n/g, " "),
     tools: TOOLS.map(({ name, description }) => ({ name, description, examples: EXAMPLES[name] || [] })),
     limits: { "Messages sent to the model": HISTORY, "Tool rounds per answer": STEPS, "Tokens per model call": MAX_TOKENS,
       "Reasoning": "On, unless the user picks Fast answers (OpenAI: low reasoning effort)",
@@ -295,19 +365,23 @@ async function respond(env, messages, send, reasoning, llm) {
   if (!env[llm === "nemotron" ? "NVIDIA_API_KEY" : "OPENAI_API_KEY"]) return send({ text: (llm === "nemotron" ? "Nemotron" : "OpenAI") + " is not connected yet." });
   const scope = checkScope(String(messages.at(-1)?.content || ""));
   if (scope.reply) return send({ text: scope.reply });
-  // Semantic pre-filter, only with Fast answers (reasoning off): a common question gets its precomputed answer without
-  // the model. The page is told either way ({"prefilter"}), so it can show the similarity and threshold under the answer.
-  if (!reasoning && messages.at(-1)?.role === "user") {
+  const zone = chatZone(messages, scope);
+  // Semantic pre-filter, only with Fast answers (reasoning off) and only for the default zone, whose common answers are
+  // stored: a common question then gets its precomputed answer without the model. The page is told either way
+  // ({"prefilter"}), so it can show the similarity and threshold under the answer.
+  if (!reasoning && zone === DEFAULT_ZONE && messages.at(-1)?.role === "user") {
     const { text, ...decision } = await answerFromCommonQuestions(env, String(messages.at(-1).content || ""), COMMON, INTENT_VECTORS);
     send({ prefilter: decision });
     if (text) return send({ text });
   }
   const now = new Date().toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" }).slice(0, 16);
+  const zoneRule = zone ? `The question is about ${zone} (${ZONE_INFO[zone].name}); every tool call is made for ${zone}.`
+    : `The question is about several zones (${scope.zones.join(", ")}): pass the zone argument to each tool call.`;
   const history = [
-    { role: "system", content: SYSTEM_PROMPT.replace("{now}", now) },
+    { role: "system", content: SYSTEM_PROMPT.replace("{now}", now).replace("{zone}", zoneRule) },
     ...messages.slice(-HISTORY).map(({ role, content }) => ({ role: role === "user" ? "user" : "assistant", content: String(content) })),
   ];
-  if (llm !== "nemotron") return respondOpenAI(env, llm, history, send, reasoning);
+  if (llm !== "nemotron") return respondOpenAI(env, llm, history, send, reasoning, zone);
   const tools = TOOLS.map(({ name, description, inputSchema }) => ({ type: "function", function: { name, description, parameters: inputSchema } }));
   for (let step = 0; step < STEPS; step++) {
     const r = await fetch("https://integrate.api.nvidia.com/v1/chat/completions", {
@@ -324,18 +398,32 @@ async function respond(env, messages, send, reasoning, llm) {
     for (const call of calls) {
       send({ tool: call.function.name, args: call.function.arguments });
       let result;
-      try { result = await callTool(env, call.function.name, JSON.parse(call.function.arguments || "{}")); }
-      catch (e) { result = { error: e.message }; }
+      try {
+        const args = JSON.parse(call.function.arguments || "{}");
+        result = await callTool(env, call.function.name, zone ? { ...args, zone } : args);  // the gate's zone wins
+      } catch (e) { result = { error: e.message }; }
       history.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(result) });
     }
   }
   send({ error: "The model used too many steps. Try a simpler question." });
 }
 
+// The zone a chat answer is for: the one zone the latest message names (place or "SE4"), else the latest earlier user
+// message that names exactly one, else SE3. null when the latest message names several (the model picks per tool call).
+function chatZone(messages, scope) {
+  if (scope.zones.length) return scope.zones.length === 1 ? scope.zones[0] : null;
+  for (const m of messages.slice(0, -1).reverse()) {
+    if (m.role !== "user") continue;
+    const earlier = checkScope(String(m.content || ""));
+    if (!earlier.reply && earlier.zones.length === 1) return earlier.zones[0];
+  }
+  return DEFAULT_ZONE;
+}
+
 // An OpenAI model (key in the OPENAI_API_KEY secret) through OpenAI's Responses API: same prompt,
 // tools and streamed events as Nemotron. After tool calls, only their results are sent, with previous_response_id, so
 // OpenAI keeps the conversation and the model's reasoning between rounds (the Responses API needs that for tool calls).
-async function respondOpenAI(env, model, history, send, reasoning) {
+async function respondOpenAI(env, model, history, send, reasoning, zone) {
   const [system, ...messages] = history;
   const tools = TOOLS.map(({ name, description, inputSchema }) => ({ type: "function", name, description, parameters: inputSchema }));
   let input = messages, previous;
@@ -356,7 +444,10 @@ async function respondOpenAI(env, model, history, send, reasoning) {
     for (const call of calls) {
       send({ tool: call.name, args: call.arguments });
       let result;
-      try { result = await callTool(env, call.name, JSON.parse(call.arguments || "{}")); }
+      try {
+        const args = JSON.parse(call.arguments || "{}");
+        result = await callTool(env, call.name, zone ? { ...args, zone } : args);  // the gate's zone wins
+      }
       catch (e) { result = { error: e.message }; }
       input.push({ type: "function_call_output", call_id: call.call_id, output: JSON.stringify(result) });
     }
@@ -415,40 +506,45 @@ async function readModelStream(body, send) {
   return { content, calls: calls.filter(Boolean) };
 }
 
-async function latest(env) {
+async function latest(env, zone) {
   const now = new Date().toISOString().slice(0, 13) + ":00:00Z";
   const since = new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 13) + ":00:00Z";
   // Only the last 30 days are scanned, to stay far below D1's free read quota.
   const row = await env.DB.prepare(
-    `SELECT (SELECT MIN(time_utc) FROM hourly) AS first_hour, MAX(updated_at) AS updated_at, ` +
+    `SELECT (SELECT MIN(time_utc) FROM ${table("hourly", zone)}) AS first_hour, MAX(updated_at) AS updated_at, ` +
       COLS.map((c, i) => `MAX(CASE WHEN ${q(c)} IS NOT NULL THEN time_utc END) AS l${i}, ` +
         `SUM(${q(c)} IS NOT NULL AND time_utc >= ?1 AND time_utc < ?2) AS n${i}`).join(", ") +
-      ` FROM hourly WHERE time_utc >= ?3`
+      ` FROM ${table("hourly", zone)} WHERE time_utc >= ?3`
   ).bind(since, now, daysAgo(30)).first();
   const columns = Object.fromEntries(COLS.map((c, i) => [c, { last: row[`l${i}`], missing_7d: 168 - (row[`n${i}`] || 0) }]));
-  return json({ first_hour: row.first_hour, updated_at: row.updated_at, columns });
+  return json({ zone, first_hour: row.first_hour, updated_at: row.updated_at, columns });
 }
 
 const authorized = (req, env) => env.INGEST_TOKEN && req.headers.get("authorization") === `Bearer ${env.INGEST_TOKEN}`;
 
-async function results(env) {
-  const { results } = await env.DB.prepare("SELECT id, created_at, run FROM model_runs ORDER BY created_at DESC, id DESC LIMIT 500").all();
-  return json(results.map((r) => ({ ...JSON.parse(r.run), id: r.id, created_at: r.created_at })));
+// Model runs of every zone (each with its zone; runs from before zones existed are SE3), or with ?zone= only that zone's.
+async function results(url, env) {
+  const only = url.searchParams.get("zone") ? zoneOf(url.searchParams.get("zone")) : null;
+  const { results } = await env.DB.prepare("SELECT id, created_at, run FROM model_runs ORDER BY created_at DESC, id DESC LIMIT 1000").all();
+  const runs = results.map((r) => { const run = JSON.parse(r.run); return { ...run, zone: runZone(run), id: r.id, created_at: r.created_at }; });
+  return json((only ? runs.filter((r) => r.zone === only) : runs).slice(0, 500));
 }
 
-async function addResult(req, env) {
+// The run's zone is its own "zone" field, else ?zone= (default SE3).
+async function addResult(req, env, zone) {
   if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
   const run = await req.json();
   if (typeof run?.model !== "string" || typeof run?.metrics !== "object")
     return json({ error: "expected a run with model and metrics" }, 400);
+  run.zone = zoneOf(run.zone || zone);
   await env.DB.prepare("INSERT INTO model_runs (created_at, run) VALUES (?1, ?2)")
     .bind(new Date().toISOString(), JSON.stringify(run)).run();
-  return json({ saved: run.model });
+  return json({ saved: run.model, zone: run.zone });
 }
 
 // Keep the newest forecast per model and hour, forever (the history of the live comparison). days_ahead: 1 for the day
 // after the last known price, 2 for the day after that (sent by models/report.py; a release without it counts as day 1).
-async function addForecast(req, env) {
+async function addForecast(req, env, zone) {
   if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
   const { model, version, forecast } = await req.json();
   const number = (v) => typeof v === "number";
@@ -457,9 +553,9 @@ async function addForecast(req, env) {
         ((r.low != null || r.high != null) && !(number(r.low) && number(r.high))) ||
         (r.days_ahead != null && !(Number.isInteger(r.days_ahead) && r.days_ahead >= 1))))
     return json({ error: "expected model and a forecast list of {time_utc, SEK_per_kWh}, optionally with low and high and days_ahead" }, 400);
-  await addColumns(env, "forecasts", FORECAST_COLUMNS);
+  await addColumns(env, table("forecasts", zone), FORECAST_COLUMNS);
   await env.DB.prepare(
-    `INSERT INTO forecasts (model, time_utc, "SEK_per_kWh", low, high, days_ahead, version, created_at) ` +
+    `INSERT INTO ${table("forecasts", zone)} (model, time_utc, "SEK_per_kWh", low, high, days_ahead, version, created_at) ` +
       `SELECT ?1, json_extract(value, '$.time_utc'), json_extract(value, '$.SEK_per_kWh'), json_extract(value, '$.low'), ` +
       `json_extract(value, '$.high'), COALESCE(json_extract(value, '$.days_ahead'), 1), ?2, ?3 FROM json_each(?4) WHERE true ` +
       `ON CONFLICT(model, time_utc) DO UPDATE SET "SEK_per_kWh" = excluded."SEK_per_kWh", low = excluded.low, high = excluded.high, ` +
@@ -468,11 +564,11 @@ async function addForecast(req, env) {
   // The forecast is saved; a failed summary must not fail the release (rebuild later with POST /api/summaries).
   let summarized = [];
   try {
-    summarized = await summarizeForecast(env, model, daysOf(forecast.map((r) => r.time_utc)));
+    summarized = await summarizeForecast(env, model, daysOf(forecast.map((r) => r.time_utc)), zone);
   } catch (e) {
     console.error("summarizeForecast failed", e);
   }
-  return json({ released: model, hours: forecast.length, summarized });
+  return json({ released: model, zone, hours: forecast.length, summarized });
 }
 
 // News sentiment (models/news_sentiment.py). Every run is stored whole in sentiment_runs (see schema.sql) and kept, so
@@ -555,10 +651,10 @@ async function addSentiment(req, env) {
 }
 
 // The latest SMHI weather forecast, from the same tool as /mcp. ?date=YYYY-MM-DD or ?hours=N (default 264, i.e. all of it).
-async function weather(url, env) {
+async function weather(url, env, zone) {
   const date = url.searchParams.get("date") || undefined;
   try {
-    return json(await callTool(env, "get_weather_forecast", { date, hours: url.searchParams.get("hours") || 264 }));
+    return json(await callTool(env, "get_weather_forecast", { date, hours: url.searchParams.get("hours") || 264, zone }));
   } catch (e) {
     return json({ forecast: [], daily: [], note: e.message }, /must be/.test(e.message) ? 400 : 200);
   }
@@ -567,7 +663,8 @@ async function weather(url, env) {
 // Store the latest SMHI forecast: its hours replace everything stored from its first hour on, so the future always
 // holds exactly one forecast. Past hours keep the last forecast made for them, for 30 days.
 const WEATHER_COLS = ["Temperature", "Wind Speed", "Cloud Coverage"];
-async function addWeather(req, env) {
+async function addWeather(req, env, zone) {
+  const t = table("weather_forecast", zone);
   if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
   const { reference_time, forecast } = await req.json();
   if (typeof reference_time !== "string" || !Array.isArray(forecast) || !forecast.length ||
@@ -576,33 +673,37 @@ async function addWeather(req, env) {
   const first = forecast.map((r) => r.time_utc).sort()[0];
   await env.DB.batch([
     env.DB.prepare(
-      `CREATE TABLE IF NOT EXISTS weather_forecast (time_utc TEXT PRIMARY KEY, "Time" TEXT NOT NULL, ` +
+      `CREATE TABLE IF NOT EXISTS ${t} (time_utc TEXT PRIMARY KEY, "Time" TEXT NOT NULL, ` +
         `${WEATHER_COLS.map((c) => `${q(c)} REAL`).join(", ")}, reference_time TEXT NOT NULL, updated_at TEXT NOT NULL)`
     ),
-    env.DB.prepare("DELETE FROM weather_forecast WHERE time_utc >= ?1 OR time_utc < ?2").bind(first, daysAgo(30)),
+    env.DB.prepare(`DELETE FROM ${t} WHERE time_utc >= ?1 OR time_utc < ?2`).bind(first, daysAgo(30)),
     env.DB.prepare(
-      `INSERT INTO weather_forecast (time_utc, "Time", ${WEATHER_COLS.map(q).join(", ")}, reference_time, updated_at) ` +
+      `INSERT INTO ${t} (time_utc, "Time", ${WEATHER_COLS.map(q).join(", ")}, reference_time, updated_at) ` +
         `SELECT json_extract(value, '$.time_utc'), json_extract(value, '$.Time'), ` +
         `${WEATHER_COLS.map((c) => `json_extract(value, '$."${c}"')`).join(", ")}, ?2, ?3 FROM json_each(?1) WHERE true ` +
         `ON CONFLICT(time_utc) DO UPDATE SET ${WEATHER_COLS.map((c) => `${q(c)} = excluded.${q(c)}`).join(", ")}, ` +
         `"Time" = excluded."Time", reference_time = excluded.reference_time, updated_at = excluded.updated_at`
     ).bind(JSON.stringify(forecast), reference_time, new Date().toISOString()),
   ]);
-  return json({ stored: forecast.length, reference_time });
+  return json({ stored: forecast.length, zone, reference_time });
 }
 
-// Weather covariates of Chronos-2 V3 (pipeline/sources.py: weather_covariates): each hour as forecast 72 h
-// before, and as forecast 96 h before (*_96h, for day 2 of the forecast), so the values never change once stored.
-// Kept apart from hourly, whose weather columns are observations.
-const COVARIATE_COLS = ["temperature_2m_sthlm", "temperature_2m_gbg", "temperature_2m_orebro",
-  "wind_speed_100m_sthlm", "wind_speed_100m_gbg", "wind_speed_100m_orebro"].flatMap((c) => [c, c + "_96h"]);
-async function covariates(url, env) {
+// Weather covariates (pipeline/sources.py: weather_covariates): each hour as forecast 72 h before (Open-Meteo), and as
+// forecast 96 h before (*_96h, for day 2 of the forecast), so the values never change once stored. Kept apart from hourly,
+// whose weather columns are observations. One table per zone (weather_covariates, weather_covariates_se4) with a
+// temperature and a 100 m wind column per covariate city of the zone, each also as *_96h (bidding_zones.json; SE3: sthlm,
+// gbg, orebro, the columns Chronos-2 V3 reads). Created on the zone's first upload; an older table gets the *_96h columns.
+const covariateCols = (zone) => ["temperature_2m", "wind_speed_100m"]
+  .flatMap((v) => Object.keys(ZONE_INFO[zone].covariate_cities || {}).flatMap((c) => [`${v}_${c}`, `${v}_${c}_96h`]));
+async function covariates(url, env, zone) {
+  const COVARIATE_COLS = covariateCols(zone);
+  if (!COVARIATE_COLS.length) return json([]);
   const from = url.searchParams.get("from") || daysAgo(7);
   const to = url.searchParams.get("to") || "9999";
   try {
-    await addColumns(env, "weather_covariates", COVARIATE_COLS.map((c) => [c, "REAL"]));
+    await addColumns(env, table("weather_covariates", zone), COVARIATE_COLS.map((c) => [c, "REAL"]));
     const { results } = await env.DB.prepare(
-      `SELECT time_utc, ${COVARIATE_COLS.map(q).join(", ")} FROM weather_covariates WHERE time_utc >= ?1 AND time_utc < ?2 ORDER BY time_utc`
+      `SELECT time_utc, ${COVARIATE_COLS.map(q).join(", ")} FROM ${table("weather_covariates", zone)} WHERE time_utc >= ?1 AND time_utc < ?2 ORDER BY time_utc`
     ).bind(from, to).all();
     return json(results);
   } catch (e) {
@@ -611,55 +712,58 @@ async function covariates(url, env) {
   }
 }
 
-async function addCovariates(req, env) {
+async function addCovariates(req, env, zone) {
   if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
+  const COVARIATE_COLS = covariateCols(zone), t = table("weather_covariates", zone);
+  if (!COVARIATE_COLS.length) return json({ error: `${zone} has no covariate cities in bidding_zones.json` }, 400);
   const rows = await req.json();
   if (!Array.isArray(rows) || rows.some((r) => !/^\d{4}-\d\d-\d\dT\d\d:00:00Z$/.test(r.time_utc)))
     return json({ error: "expected an array of rows with time_utc" }, 400);
   await env.DB.prepare(
-    `CREATE TABLE IF NOT EXISTS weather_covariates (time_utc TEXT PRIMARY KEY, ` +
+    `CREATE TABLE IF NOT EXISTS ${t} (time_utc TEXT PRIMARY KEY, ` +
       `${COVARIATE_COLS.map((c) => `${q(c)} REAL`).join(", ")}, updated_at TEXT NOT NULL)`
   ).run();
-  await addColumns(env, "weather_covariates", COVARIATE_COLS.map((c) => [c, "REAL"]));  // the *_96h ones, on an older table
+  await addColumns(env, t, COVARIATE_COLS.map((c) => [c, "REAL"]));  // the *_96h ones, on an older table
   await env.DB.prepare(
-    `INSERT INTO weather_covariates (time_utc, ${COVARIATE_COLS.map(q).join(", ")}, updated_at) ` +
+    `INSERT INTO ${t} (time_utc, ${COVARIATE_COLS.map(q).join(", ")}, updated_at) ` +
       `SELECT json_extract(value, '$.time_utc'), ${COVARIATE_COLS.map((c) => `json_extract(value, '$."${c}"')`).join(", ")}, ?2 ` +
       `FROM json_each(?1) WHERE true ON CONFLICT(time_utc) DO UPDATE SET ` +
       COVARIATE_COLS.map((c) => `${q(c)} = COALESCE(excluded.${q(c)}, ${q(c)})`).join(", ") + `, updated_at = excluded.updated_at`
   ).bind(JSON.stringify(rows), new Date().toISOString()).run();
-  return json({ upserted: rows.length });
+  return json({ upserted: rows.length, zone });
 }
 
 // Live comparison: every released forecast hour of the last `days` days and ahead, with the real price once published.
 // For each past hour the stored forecast is the last one made before its price was known, i.e. what /mcp served.
 // Columns added to a table after it was created: an older database gets them on the first write (or covariates read).
-// forecasts: low, high (the calibrated 80% interval) and days_ahead; until then every read uses SELECT f.* and finds
-// no interval, and a missing days_ahead counts as day 1. weather_covariates: the *_96h columns.
+// forecasts (every zone's): low, high (the calibrated 80% interval) and days_ahead; until then every read uses SELECT f.*
+// and finds no interval, and a missing days_ahead counts as day 1. weather_covariates (every zone's): the *_96h columns.
+// name is a table name from table(), so it is safe in SQL.
 // Checked once per table and Worker instance; ALTER TABLE only runs for a column that is missing.
 const FORECAST_COLUMNS = [["low", "REAL"], ["high", "REAL"], ["days_ahead", "INTEGER"]];
 const columnsChecked = new Set();
-async function addColumns(env, table, columns) {
-  if (columnsChecked.has(table)) return;
-  const { results } = await env.DB.prepare(`PRAGMA table_info(${table})`).all();
+async function addColumns(env, name, columns) {
+  if (columnsChecked.has(name)) return;
+  const { results } = await env.DB.prepare(`PRAGMA table_info(${name})`).all();
   if (!results.length) return;  // no table yet: it is created with every column
   const have = new Set(results.map((r) => r.name));
   for (const [column, type] of columns) {
     if (have.has(column)) continue;
     try {
-      await env.DB.prepare(`ALTER TABLE ${table} ADD COLUMN ${q(column)} ${type}`).run();
+      await env.DB.prepare(`ALTER TABLE ${name} ADD COLUMN ${q(column)} ${type}`).run();
     } catch (e) {
       if (!/duplicate column/i.test(e.message)) throw e;  // another request added it at the same time
     }
   }
-  columnsChecked.add(table);
+  columnsChecked.add(name);
 }
 
-async function live(url, env) {
+async function live(url, env, zone) {
   const days = Math.min(Math.max(parseInt(url.searchParams.get("days")) || 1, 1), 36500);  // 36500 = all
   const from = new Date(Date.now() - days * 864e5).toISOString().slice(0, 13) + ":00:00Z";
   const { results } = await env.DB.prepare(
     `SELECT f.*, h."SEK_per_kWh" AS actual
-     FROM forecasts f LEFT JOIN hourly h ON h.time_utc = f.time_utc WHERE f.time_utc >= ?1 ORDER BY f.time_utc`
+     FROM ${table("forecasts", zone)} f LEFT JOIN ${table("hourly", zone)} h ON h.time_utc = f.time_utc WHERE f.time_utc >= ?1 ORDER BY f.time_utc`
   ).bind(from).all();
   return json(results.map((r) => ({ time_utc: r.time_utc, model: r.model, forecast: r.SEK_per_kWh, actual: r.actual,
     ...(r.low == null ? {} : { low: r.low, high: r.high }) })));
@@ -683,14 +787,14 @@ async function keys(req, url, env) {
   return json({ name, key, note: "Shown once. Send it as Authorization: Bearer <key> to /mcp." });
 }
 
-async function ingest(req, env) {
+async function ingest(req, env, zone) {
   if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
   const rows = await req.json();
   if (!Array.isArray(rows) || rows.some((r) => !/^\d{4}-\d\d-\d\dT\d\d:00:00Z$/.test(r.time_utc) || !r.Time))
     return json({ error: "expected an array of rows with time_utc and Time" }, 400);
   // Upsert all rows in one statement. A null never overwrites an existing value.
   await env.DB.prepare(
-    `INSERT INTO hourly (${ALL.map(q).join(", ")}, updated_at) ` +
+    `INSERT INTO ${table("hourly", zone)} (${ALL.map(q).join(", ")}, updated_at) ` +
       `SELECT ${ALL.map((c) => `json_extract(value, '$."${c}"')`).join(", ")}, ?2 FROM json_each(?1) WHERE true ` +
       `ON CONFLICT(time_utc) DO UPDATE SET ` +
       COLS.map((c) => `${q(c)} = COALESCE(excluded.${q(c)}, ${q(c)})`).join(", ") +
@@ -700,23 +804,23 @@ async function ingest(req, env) {
   // (that would stop the remaining batches of a backfill). Rebuild later with POST /api/summaries.
   let summarized = [];
   try {
-    summarized = await summarizeConfirmed(env, rows.filter((r) => r.SEK_per_kWh != null).map((r) => r.Time.slice(0, 10)));
+    summarized = await summarizeConfirmed(env, rows.filter((r) => r.SEK_per_kWh != null).map((r) => r.Time.slice(0, 10)), zone);
   } catch (e) {
     console.error("summarizeConfirmed failed", e);
   }
-  return json({ upserted: rows.length, summarized });
+  return json({ upserted: rows.length, zone, summarized });
 }
 
 // One Swedish day's price summaries, from the same tools as /mcp, so the page shows exactly what an LLM gets.
 // ?date=YYYY-MM-DD (default today) and ?model= (a forecast; default: confirmed prices, else the best released forecast).
 // sources: what is stored for that day, i.e. the confirmed prices and/or each model's forecast.
-async function daySummary(url, env) {
+async function daySummary(url, env, zone) {
   const date = url.searchParams.get("date") || new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Stockholm" });
   if (!/^\d{4}-\d\d-\d\d$/.test(date)) return json({ error: "date must be YYYY-MM-DD" }, 400);
-  const args = { date, model: url.searchParams.get("model") || undefined };
+  const args = { date, model: url.searchParams.get("model") || undefined, zone };
   let sources = [];
   try {
-    ({ results: sources } = await env.DB.prepare("SELECT kind, model, created_at FROM price_summaries WHERE date = ?1 ORDER BY kind, model").bind(date).all());
+    ({ results: sources } = await env.DB.prepare(`SELECT kind, model, created_at FROM ${table("price_summaries", zone)} WHERE date = ?1 ORDER BY kind, model`).bind(date).all());
   } catch (e) {
     if (!/no such table/.test(e.message)) throw e;
   }
@@ -727,9 +831,9 @@ async function daySummary(url, env) {
     // A day with only a few hours has no long windows: those calls fail on their own and are left out.
     const results = await Promise.all(calls.map(([name, a]) =>
       callTool(env, name, a).then((result) => ({ tool: name, args: a, result }), (e) => (name === "get_cheapest_window" ? null : Promise.reject(e)))));
-    return json({ date, sources, calls: results.filter(Boolean) });
+    return json({ zone, date, sources, calls: results.filter(Boolean) });
   } catch (e) {
-    return json({ date, sources, calls: [], note: e.message });
+    return json({ zone, date, sources, calls: [], note: e.message });
   }
 }
 
@@ -782,12 +886,12 @@ async function addAnswers(req, env) {
 }
 
 // Recompute the stored price summaries of the Swedish days from..to, e.g. for the history after deploying.
-async function summaries(url, req, env) {
+async function summaries(url, req, env, zone) {
   if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
   const from = url.searchParams.get("from"), to = url.searchParams.get("to") || from;
   if (![from, to].every((d) => /^\d{4}-\d\d-\d\d$/.test(d || "")) || to < from) return json({ error: "add ?from=YYYY-MM-DD&to=YYYY-MM-DD" }, 400);
   if ((Date.parse(to) - Date.parse(from)) / 864e5 >= 92) return json({ error: "at most 92 days per request" }, 400);
-  return json(await rebuildSummaries(env, from, to));
+  return json(await rebuildSummaries(env, from, to, zone));
 }
 
 // Shared by the dashboard and the /data page.
@@ -862,8 +966,7 @@ ${BASE_CSS}
         All of tomorrow's prices are published once a day, around 13:00. Quarter-hour prices are averaged per hour.</p>
       <p><strong>Load forecast – ENTSO-E</strong><br>Day-ahead total load forecast for SE3 in MW, sent in by Svenska kraftnät.
         Published once a day, before noon, for the next day.</p>
-      <p><strong>Weather – SMHI</strong><br>Hourly observations: temperature (station 84050), wind (64510 Växjö A), cloud cover (52240),
-        radiation and sunshine (64565 Växjö Sol). Published every hour, about 1–2 hours behind. Radiation and sunshine are totals for the hour and arrive after it ends.</p>
+      <p><strong>Weather – SMHI</strong><br>Hourly observations: {STATIONS}. Published every hour, about 1–2 hours behind. Radiation and sunshine are totals for the hour and arrive after it ends.</p>
       <p>The site fetches the last 3 days and tomorrow every hour, at about :17.</p>
     </div>
   </div>
@@ -1106,6 +1209,7 @@ ${BASE_CSS}
       <tr><td><code>to</code></td><td>End, exclusive. Default: everything after <code>from</code>, including tomorrow.</td></tr>
       <tr><td><code>format</code></td><td><code>csv</code> or <code>json</code> (default).</td></tr>
       <tr><td><code>resolution</code></td><td><code>day</code> gives daily averages instead of hours.</td></tr>
+      <tr><td><code>zone</code></td><td>Bidding zone, {ZONE_LIST}. Default <code>SE3</code>. Every other <code>/api/</code> data endpoint and every MCP tool takes it too.</td></tr>
     </table>
     <p style="margin: 10px 0 0">Example: <a href="/api/hourly?format=csv&from=2026-10-01&to=2026-11-01">/api/hourly?format=csv&amp;from=2026-10-01&amp;to=2026-11-01</a>.
       <code>/api/latest</code> shows the newest hour per column.</p>
@@ -1316,7 +1420,7 @@ const CHAT_PAGE = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Electrosave · Electricity prices in SE3</title>
+<title>Electrosave · Electricity prices in {COVERED}</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
@@ -1487,7 +1591,7 @@ ${BASE_CSS}
       <p class="legend">Today, hour by hour, spot price excl. VAT and fees<i style="background: var(--brand)"></i>now<i style="background: var(--green)"></i>cheapest</p>
     </section>
     <section class="zone">{MAP}
-      <div><span class="label">Coverage</span><b>SE3</b><p>We currently cover the SE3 bidding zone: central Sweden, incl. Stockholm, Göteborg, Uppsala and Örebro.</p></div>
+      <div><span class="label">Coverage</span><b>{COVERED}</b><p>{COVERAGE}</p></div>
     </section>
     </div>
     <div class="chips">
@@ -1681,7 +1785,7 @@ $("rules").onclick = async () => {
   const card = (title, note, body) => { const c = el("section", "rcard"); c.append(t("h3", "", title), t("p", "rnote", note), body); return c; };
   const list = (cls, pairs) => { const d = el("dl", cls); for (const [k, v] of pairs) d.append(t("dt", "", k), t("dd", "", v)); return d; };
   const chips = el("div", "rchips");
-  for (const c of [r.zone + " only", r.in_zone + " of " + r.municipalities + " municipalities are in " + r.zone, r.model]) chips.append(t("span", "rchip", c));
+  for (const c of [r.zone + " only", r.in_zone + " of " + r.municipalities + " municipalities are covered", r.model]) chips.append(t("span", "rchip", c));
   const gate = el("div");
   for (const x of r.examples) {
     const row = el("div", "rrow");
@@ -1697,8 +1801,8 @@ $("rules").onclick = async () => {
   $("rulesList").replaceChildren(chips,
     card("1. What you can ask", "Every answer comes from these tools. Averages, minimums and maximums are computed in code, not by the model.", tools),
     card("2. Scope check", "Runs in code on the latest message, before the model. Places come from evidence/config/zones.json (" + r.source +
-      ", retrieved " + r.retrieved + "). Other countries (" + r.countries.join(", ") + ") are refused; a question without a place is treated as " +
-      r.zone + ". Examples with the real replies:", gate),
+      ", retrieved " + r.retrieved + "). Other countries (" + r.countries.join(", ") + ") are refused; places in " + r.zone + " are answered for their zone; a question without a place is treated as " +
+      (r.default_zone || r.zone) + ", or the zone of an earlier question. Examples with the real replies:", gate),
     card("3. System prompt", "Sent to the model with every question.", t("blockquote", "", r.prompt)),
     card("4. Limits", "Per answer in the chat.", list("", Object.entries(r.limits))));
   $("rulesList").dataset.loaded = "1";
@@ -1807,8 +1911,11 @@ text.focus();
 </script>
 </body>
 </html>`
-  .replaceAll("{MAP}", `<svg viewBox="${SE_ZONES.viewBox}" role="img" aria-label="Map of Sweden's bidding zones, ${ZONES.zone} highlighted">` +
-    ["SE1", "SE2", "SE3", "SE4"].map((z) => `<path class="${z === ZONES.zone ? "in" : ""}" d="${SE_ZONES[z]}"><title>${z}</title></path>`).join("") + "</svg>")
+  .replaceAll("{MAP}", `<svg viewBox="${SE_ZONES.viewBox}" role="img" aria-label="Map of Sweden's bidding zones, ${COVERED} highlighted">` +
+    ["SE1", "SE2", "SE3", "SE4"].map((z) => `<path class="${ZONE_IDS.includes(z) ? "in" : ""}" d="${SE_ZONES[z]}"><title>${z}</title></path>`).join("") + "</svg>")
+  .replaceAll("{COVERED}", COVERED)
+  .replaceAll("{COVERAGE}", `We currently cover the ${COVERED} ${ZONE_WORD}: ` +
+    ZONE_IDS.map((z) => `${ZONE_INFO[z].name}, incl. ${ZONE_INFO[z].places}`).join("; ") + ".")
   .replaceAll("{LIST}", '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>')
   .replaceAll("{GEAR}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>')
   .replaceAll("{PLUS}", '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>')
