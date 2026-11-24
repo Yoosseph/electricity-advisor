@@ -1,43 +1,115 @@
 name: deploy
 
-# Deploys the Cloudflare Worker (worker/) on every push to main that changes it, or manually with Run workflow.
-# zones.json (the chat's scope gate) and common_questions.json (the get_common_answer tool and the chat's pre-filter)
-# are bundled into the Worker, so a change there deploys too.
-# Before deploying it runs the pre-filter's unit tests and embeds the common questions' example phrasings with Workers
-# AI (python -m pipeline.embed_intents -> worker/src/intent-vectors.json), so the bundled vectors always match
-# common_questions.json. No API calls are made when the committed intent-vectors.json is already up to date.
-# Needs the repository secrets CLOUDFLARE_API_TOKEN (template "Edit Cloudflare Workers", plus the permission
-# Account > Workers AI for the embeddings) and CLOUDFLARE_ACCOUNT_ID.
+# Gated release of the Cloudflare Worker (worker/): one commit -> checked -> deployed -> verified, or rolled back.
+#   1. checks   the CI checks (ci.yml): unit tests, config check, Worker bundle, Python tests. Any failure stops here
+#               and production is not touched.
+#   2. deploy   preflight: the Worker has every required secret (worker/deploy-requirements.json, names only);
+#               records the version serving now; embeds the common questions (pipeline/embed_intents.py); deploys with
+#               the commit as GIT_SHA; verifies the live site (scripts/verify.mjs: /health, /version reports this
+#               commit, a smoke question through the pre-filter, the chat page). If verification fails, it rolls back
+#               to the previous Worker version automatically (wrangler rollback) and the run fails.
+# Runs on every push to main that changes the Worker or what is bundled into it, or manually with Run workflow.
+# Run workflow with "block_release" ticked to demonstrate a blocked release: a check fails on purpose, exit 1, no deploy.
+# Needs the repository secrets CLOUDFLARE_API_TOKEN (template "Edit Cloudflare Workers", plus Account > Workers AI for
+# the embeddings), CLOUDFLARE_ACCOUNT_ID and SITE_URL (the Worker's public URL, also used by ingest.yml).
 on:
   push:
     branches: [main]
-    paths: [worker/**, evidence/config/zones.json, pipeline/common_questions.json, pipeline/embed_intents.py]
+    paths: [worker/**, evidence/config/zones.json, evidence/scope.py, pipeline/common_questions.json,
+            pipeline/embed_intents.py, tests/**, .github/workflows/deploy.yml, .github/workflows/ci.yml]
   workflow_dispatch:
+    inputs:
+      block_release:
+        description: "Demo: make a check fail on purpose, so the release is blocked and production is untouched"
+        type: boolean
+        default: false
 
-concurrency: deploy
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+env:
+  WRANGLER: wrangler@4.50.0
 
 jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+    with:
+      block_release: ${{ inputs.block_release == true }}
+
   deploy:
+    needs: checks
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      SITE_URL: ${{ secrets.SITE_URL }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Pre-filter unit tests
+
+      - name: "Preflight: deploy settings are present"
+        run: |
+          missing=""
+          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID SITE_URL; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then echo "::error::Release blocked: repository secrets missing:$missing"; exit 1; fi
+
+      - name: "Preflight: the Worker has its required secrets"
         working-directory: worker
-        run: node --test test/*.test.mjs
+        run: |
+          npx --yes "$WRANGLER" secret list --format json > "$RUNNER_TEMP/secrets.json"
+          node scripts/check-secrets.mjs "$RUNNER_TEMP/secrets.json"
+
+      - name: Record the version serving now (rollback target)
+        id: previous
+        run: |
+          live=$(curl -fsS --max-time 15 "$SITE_URL/version" || echo '{}')
+          prev=$(echo "$live" | jq -r '.worker_version.id // empty')
+          commit=$(echo "$live" | jq -r '.commit // empty')
+          echo "version_id=$prev" >> "$GITHUB_OUTPUT"
+          echo "Serving before deploy: Worker version ${prev:-unknown}, commit ${commit:-unknown}"
+
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - run: pip install "requests>=2.31"
       - name: Embed the common questions (chat pre-filter)
         run: python -m pipeline.embed_intents
+
+      - name: Deploy
+        id: deploy
+        working-directory: worker
+        run: npx --yes "$WRANGLER" deploy --var "GIT_SHA:$GITHUB_SHA"
+
+      - name: Verify the live release
+        working-directory: worker
+        run: node scripts/verify.mjs "$SITE_URL" "$GITHUB_SHA"
+
+      - name: Roll back to the previous version (verification failed)
+        if: failure() && steps.deploy.outcome == 'success'
+        working-directory: worker
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      - uses: cloudflare/wrangler-action@v4
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          workingDirectory: worker
+          PREVIOUS: ${{ steps.previous.outputs.version_id }}
+        run: |
+          echo "::error::Verification of $GITHUB_SHA failed, rolling back to ${PREVIOUS:-the previous version}"
+          npx --yes "$WRANGLER" rollback $PREVIOUS --yes --message "verify failed for ${GITHUB_SHA::7}"
+          node scripts/verify.mjs "$SITE_URL"
+
+      - name: Release summary
+        if: always()
+        run: |
+          {
+            echo "### Release ${GITHUB_SHA::7}"
+            echo "- checks: ${{ needs.checks.result }}"
+            echo "- deploy: ${{ steps.deploy.outcome || 'skipped' }}"
+            echo "- previous Worker version: ${{ steps.previous.outputs.version_id || 'unknown' }}"
+            echo '```json'
+            curl -fsS --max-time 15 "$SITE_URL/version" | jq '{commit, worker_version, data, models}' || echo "{}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
