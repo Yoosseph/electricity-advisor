@@ -2,30 +2,29 @@
 .env
 *.env
 !.env.example
+.dev.vars
 
 # Python / tooling
 __pycache__/
 *.pyc
-.venv/
+.venv
 venv/
 .pytest_cache/
 .ipynb_checkpoints/
 mlflow.db
 mlruns/
 
-# Model workflow outputs (re-created by python -m workflow.run); only the data contract is committed
-model_workflow/data/*
-!model_workflow/data/manifest.json
-model_workflow/reports/
+# Worker
 .wrangler/
 node_modules/
-.dev.vars
-<<<<<<< HEAD
-=======
-.env
-.venv
+
+# Generated data
 experiments/checkpoints/
 evidence/data/
 models/predictions/
 experiments/data/
->>>>>>> 5ad94856ee1498ef048ab917e4092f79181e4577
+
+# Model workflow outputs (re-created by python -m workflow.run); only the data contract is committed
+model_workflow/data/*
+!model_workflow/data/manifest.json
+model_workflow/reports/

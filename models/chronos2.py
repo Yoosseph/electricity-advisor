@@ -38,26 +38,6 @@ ALPHA = 0.2  # share of hours allowed outside the calibrated interval (80% inter
 INTERVAL_PARAMS = {"quantiles": [INTERVAL[0], INTERVAL[-1]], "calibration": "CQR, rolling", "calibration_days": CAL_DAYS, "target_coverage": 1 - ALPHA}
 
 
-<<<<<<< HEAD
-def forecast_days(pipeline, price, days, h=1):
-    """Median forecast for every hour of each local day D, from the prices up to the end of day D-h only."""
-    contexts, targets, lengths = [], [], []
-    for day in days:
-        start, end = day.tz_localize(TZ), (day + pd.Timedelta(days=1)).tz_localize(TZ)
-        cutoff = (day - pd.Timedelta(days=h - 1)).tz_localize(TZ)
-        history = price[price.index < cutoff].tail(24 * CONTEXT_DAYS)  # nothing after day D-h
-        contexts.append(history.to_numpy(dtype="float32"))
-        targets.append(pd.date_range(start, end, freq="h", inclusive="left").tz_convert("UTC"))
-        lengths.append(len(pd.date_range(cutoff, end, freq="h", inclusive="left")))
-
-    horizon = max(lengths)  # hours from the cutoff to the end of day D (DST days differ by one)
-    preds = []
-    for i in range(0, len(contexts), BATCH_SIZE):
-        quantiles, _ = pipeline.predict_quantiles(contexts[i:i + BATCH_SIZE], prediction_length=horizon,
-                                                  quantile_levels=[0.5])
-        preds += [q[0, :, 0].cpu().numpy() for q in quantiles]
-    return pd.concat([pd.Series(p[n - len(t):n], index=t) for p, t, n in zip(preds, targets, lengths)])
-=======
 def forecast_days(pipeline, price, days, covariates=None, future=()):
     """Median forecast for every hour of each local day (see forecast_quantiles)."""
     return forecast_quantiles(pipeline, price, days, covariates, future)[0.5]
@@ -125,7 +105,6 @@ def calibrate(q, price, days):
 def with_calibration_days(days):
     """days, preceded by the CAL_DAYS days before the first one (forecast too, to calibrate the first day)."""
     return pd.date_range(days[0] - pd.Timedelta(days=CAL_DAYS), periods=CAL_DAYS).append(pd.DatetimeIndex(days))
->>>>>>> 5ad94856ee1498ef048ab917e4092f79181e4577
 
 
 def main():

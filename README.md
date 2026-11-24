@@ -24,8 +24,9 @@ elprisetjustnu.se, ENTSO-E, SMHI
 |---|---|
 | `pipeline/` | `sources.py` fetches the three sources, `build.py` builds the hourly dataset, `upload.py` sends it to the site, `answers.py` answers the common questions in `common_questions.json` |
 | `models/` | `baseline.py`, `xgboost_hourly_price.py`, `chronos2.py`, `chronos2_tuned.py` (adapter in `weights/chronos2-weather`), and `report.py` (posts results and forecasts to the site) |
+| `model_workflow/` | One evaluation workflow for the naive baseline, XGBoost forecaster and Chronos-2: data contract (`data/manifest.json`), validation, split by day, forecasts at 1, 2 and 7 days ahead, MAE/RMSE/R² and MLflow tracking. See `model_workflow/README.md` |
 | `worker/` | Cloudflare Worker: `src/index.js` (site and API), `src/mcp.js` (MCP server), `schema.sql` (D1 tables) |
-| `.github/workflows/` | `ingest`, `answers`, `model-baseline`, `model-xgboost`, `model-chronos`, `model-news` |
+| `.github/workflows/` | `ingest`, `answers`, `model-baseline`, `model-xgboost`, `model-chronos`, `model-news`, `model-workflow` (manual) |
 
 ## Models and results
 
@@ -38,6 +39,8 @@ elprisetjustnu.se, ENTSO-E, SMHI
 | `model-news` | `models/news_sentiment.py` | Proof of concept on the last two days of Swedish energy headlines (Google News). The script groups headlines about the same story, an LLM only picks a letter per story (more or less power, more or less demand in the next two days, or other), and the script turns the letters into a direction and a score from -1 to +1 (stories up minus down, over relevant stories). The Chronos-2 V3 forecast would shift by score × 20 % of each hour's price. Each run is posted to `/api/sentiment`, kept, and shown on `/settings/sentiment`: headlines, prompt, the LLM's reply, scores, the shift, the hourly forecast and any error, for the latest run or any day picked in the calendar, with Chronos-2 V3 shown without and with the news shift next to the real price (the change in error per hour and a better/worse verdict), plus a graph of the shifted forecast against the real price and the other models. Live comparison shows it as `Chronos-2 V3 + news`. **Run now** starts a run. The score and the shifted forecast don't reach the chat or `/mcp` until they are calibrated; only the story titles and their categories do, in the common answer `news` |
 
 Every model uses the same train/validation/test split (defined in `models/baseline.py`). Running a workflow with task `evaluate` scores the model on validation (or on `test`, once, at the end) and posts its parameters, split, runtime and MAE/RMSE/R² to `/settings/models`.
+
+`model-workflow` (manual, `model_workflow/`) scores the naive baseline, XGBoost forecaster and Chronos-2 with the same code at 1, 2 and 7 days ahead and posts their 1-day results to `/settings/models` as `<model> (workflow)`. It never releases a forecast, so `/mcp` and the release gate are not affected.
 
 A model other than the baseline is only released if its latest validation MAE is at least as good as the baseline's (`models/report.py`). `/settings/live` compares every released forecast with the real price once it is published.
 

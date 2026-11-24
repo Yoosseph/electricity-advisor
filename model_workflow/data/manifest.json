@@ -2,19 +2,20 @@
   "_about": "Data contract for the hourly SE3 dataset the team's pipeline (pipeline/build.py) uploads to the site and serves at /api/hourly. Edit by hand and bump contract.version when you do. `python -m workflow.data` checks every input against this file and logs its sha256 with each MLflow run.",
   "contract": {
     "name": "hourly_SE3",
-    "version": "2.0.0",
+    "version": "2.0.1",
     "status": "agreed",
     "owner": "Zakariya",
-    "last_updated": "2026-11-05",
+    "last_updated": "2026-11-24",
     "purpose": "Train and evaluate hourly SE3 spot-price forecasts beyond the published day-ahead prices, for a household electricity advisor (course project, Building Advanced AI Systems, Jönköping University).",
     "personal_data": "none",
     "changes": {
+      "2.0.1": "Source given as a path on the site (SITE_URL), since the site's address moved. Columns and rules unchanged.",
       "2.0.0": "Describes the site dataset from pipeline/ (KNIME column names) instead of the old chronos_impl/dataprep file. Build section removed; the workflow logs the hash of the exact file it used instead.",
       "1.0.0": "First version, for chronos_impl/dataprep."
     }
   },
   "dataset": {
-    "source": "https://electricity-advisor.electricityadvisor.workers.dev/api/hourly?format=csv&from=2022-10-31",
+    "source": "<SITE_URL>/api/hourly?format=csv&from=2022-10-31 (SITE_URL as in the model scripts, default in models/baseline.py)",
     "access": "open; send a User-Agent header (the API rejects Python's default)",
     "producer": "pipeline/build.py (hourly GitHub Action: last 3 local days + tomorrow, upserted; backfill with --start)",
     "format": "csv, UTF-8, comma separated, header row",

@@ -17,9 +17,10 @@ publication_hour_local: 13
 
 data:
   # Where the hourly data comes from. Default: the team's dataset on the site (built by
-  # pipeline/), downloaded fresh every run to data/input/SE3.csv and hashed. A local CSV
-  # path (relative to model_workflow/) works too, e.g. data/my_export.csv.
-  source: https://electricity-advisor.electricityadvisor.workers.dev/api/hourly?format=csv&from=2022-10-31
+  # pipeline/), downloaded fresh every run to data/input/SE3.csv and hashed. A path that
+  # starts with /api/ is on the site: SITE_URL, else the default in models/baseline.py. A full
+  # URL or a local CSV path (relative to model_workflow/) works too, e.g. data/my_export.csv.
+  source: /api/hourly?format=csv&from=2022-10-31
   manifest: data/manifest.json   # data contract: columns, units, ranges, roles; the input is
                                  # checked against it and its sha256 is logged with every run
   start_date: "2022-11-01"       # first local delivery day used (inclusive)

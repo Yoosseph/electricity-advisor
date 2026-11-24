@@ -5,7 +5,8 @@ Usage:
     python -m workflow.data
 
 Input: `data.source` in workflow.yaml. By default that is the team's hourly SE3 dataset
-from the site API (built by pipeline/), downloaded and saved as data/input/<ZONE>.csv so
+from the site API (built by pipeline/; the site's address is SITE_URL, as for the model
+scripts), downloaded and saved as data/input/<ZONE>.csv so
 the run can record exactly which file it used. A local CSV path works too.
 
 Data contract: data/manifest.json names every column, its unit, range, allowed missing
@@ -75,8 +76,22 @@ def load_contract(cfg: dict) -> dict:
             "local_column": local[0] if local else None}
 
 
+SITE_PATH = "/api/"   # a source starting with this is on the team's site
+
+
 def is_url(source: str) -> bool:
-    return str(source).startswith(("http://", "https://"))
+    return str(source).startswith(("http://", "https://", SITE_PATH))
+
+
+def source_url(cfg: dict) -> str:
+    """data.source, with a site path (starting with /api/) put after the site's address: SITE_URL
+    if set (as in the GitHub Actions), else the same default as models/baseline.py."""
+    src = str(cfg["data"]["source"])
+    if not src.startswith(SITE_PATH):
+        return src
+    sys.path.insert(0, str(ROOT.parent / "models"))
+    from baseline import SITE_URL  # noqa: E402  (reads SITE_URL from the environment)
+    return SITE_URL.rstrip("/") + src
 
 
 def input_path(cfg: dict) -> Path:
@@ -92,6 +107,7 @@ def fetch_input(cfg: dict) -> Path:
     """Download a URL source to data/input/ (a fresh copy every run); return the file to read."""
     src, path = str(cfg["data"]["source"]), input_path(cfg)
     if is_url(src):
+        src = source_url(cfg)
         print(f"download {src}")
         df = pd.read_csv(src, dtype=str, keep_default_na=False,
                          storage_options={"User-Agent": USER_AGENT})

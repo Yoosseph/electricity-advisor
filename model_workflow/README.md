@@ -43,7 +43,7 @@ All settings are in `workflow.yaml`, which is logged with every run.
 |---|---|---|---|
 | `naive` | Naive baseline | `workflow/models/naive.py` | same hour on day T-h, the last published day (h=1 = same hour yesterday, as `models/baseline.py`) |
 | `xgboost` | XGBoost forecaster | `workflow/models/xgb.py` | one model per horizon, with the parameters, seeds and calendar features imported from `models/xgboost_hourly_price.py`; lagged prices counted from day T-h. Trained on train days, early stopping on validation |
-| `chronos2` | Chronos-2 | `workflow/models/chronos2.py` | zero-shot, with the model, context and forecast code imported from `models/chronos2.py`; the last 56 days of prices up to the end of day T-h |
+| `chronos2` | Chronos-2 | `workflow/models/chronos2.py` | zero-shot, with the model id, context and batch size imported from `models/chronos2.py` (the multi-day horizon is handled in the workflow, so that script is unchanged); the last 56 days of prices up to the end of day T-h |
 
 The XGBoost script's other variant (same-hour weather and demand) is left out: those values
 are not known when the forecast is made.
