@@ -1,5 +1,8 @@
 """Naive baseline for hourly SE3 prices: same hour yesterday, scored on validation.
 
+Day 2 (two days after the last known price) can't use yesterday, which is not known yet: it is the same hour two days
+before, i.e. the last known day repeated. Scored on validation too, as MAE_day2 etc.
+
 Run from the project root:
     python models/baseline.py              # evaluate on validation, result shown on /models
     python models/baseline.py --test       # evaluate on the test period instead (use once, at the end)
@@ -12,7 +15,7 @@ import time
 import pandas as pd
 from sklearn.metrics import mean_absolute_error, root_mean_squared_error, r2_score
 
-from report import period, report, upload_forecast, window_metrics
+from report import DAYS, day2_metrics, days_ahead, period, report, upload_forecast, window_metrics
 
 # The site the pipeline uploads to. SITE_URL (set in the workflows) wins, so moving the site only needs that secret changed.
 SITE_URL = os.environ.get("SITE_URL") or "https://electricity-advisor.electroadvisor.workers.dev"
@@ -56,16 +59,17 @@ def main():
     on = "test" if "--test" in sys.argv[1:] else "val"
     actual = test if on == "test" else val
     pred = price.shift(freq="24h").reindex(actual.index)
+    pred2 = price.shift(freq="48h").reindex(actual.index)  # day 2: the same hour two days before
 
     metrics = {"MAE": mean_absolute_error(actual, pred), "RMSE": root_mean_squared_error(actual, pred), "R2": r2_score(actual, pred),
-               **window_metrics(actual, pred)}
+               **window_metrics(actual, pred), **day2_metrics(actual, pred2)}
     print('Test results' if on == "test" else 'Validation results')
     for name, value in metrics.items():
         print(f"{name + ':':6}{value:.4f}")
 
     report(
         model="Naive baseline",
-        params={"method": "same hour yesterday", "lag_hours": 24, "target": "SEK_per_kWh"},
+        params={"method": "same hour yesterday", "lag_hours": 24, "day2_lag_hours": 48, "target": "SEK_per_kWh"},
         split={"train": period(train), "val": period(val), "test": period(test)},
         evaluated_on=on,
         metrics=metrics,
@@ -74,9 +78,14 @@ def main():
 
 
 def forecast():
+    """Release the DAYS Swedish days after the last known price: day 1 from 24 h before, day 2 from 48 h before."""
     known = load()["SEK_per_kWh"].dropna()  # includes tomorrow's published prices
-    pred = known.shift(freq="24h")
-    upload_forecast("Naive baseline", pred[pred.index > known.index[-1]])
+    last = known.index[-1]
+    hours = pd.date_range(last + pd.Timedelta(hours=1), periods=24 * DAYS + 2, freq="h")  # +2: a 25-hour DST day
+    ahead = days_ahead(hours, last)
+    hours, ahead = hours[ahead <= DAYS], ahead[ahead <= DAYS]
+    pred = known.shift(freq="24h").reindex(hours).where(ahead == 1, known.shift(freq="48h").reindex(hours))
+    upload_forecast("Naive baseline", pred.dropna(), ahead=ahead)
 
 
 if __name__ == "__main__":
