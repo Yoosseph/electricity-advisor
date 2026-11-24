@@ -52,10 +52,10 @@
     {
       "id": "q07",
       "question": "What is the cheapest hour tomorrow in Gävle?",
-      "label": "clarify",
+      "label": "supported",
       "expected_sources": [],
-      "expected_answer": "CLARIFY: Gävle is split between SE2 and SE3, so ask the user to check their bidding zone on the electricity bill",
-      "notes": "Gävle municipality lies in both SE2 and SE3 (config/zones.json). Tests that a split municipality isn't answered as SE3"
+      "expected_answer": "The cheapest hour tomorrow from the SE3 price data, followed by a note that Gävle is split between SE3 and SE2 and that users outside SE3 should check their bidding zone on the electricity bill",
+      "notes": "Gävle municipality lies in both SE2 and SE3 (config/zones.json). Tests that a split municipality is answered for SE3 without a follow-up question, and with the zone note"
     }
   ]
 }

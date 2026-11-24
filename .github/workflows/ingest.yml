@@ -1,8 +1,9 @@
 name: ingest
 
 # Started every hour by the Cloudflare Worker's cron (worker/wrangler.toml), or manually with Run workflow.
-# Every run covers each bidding zone in pipeline/bidding_zones.json (input zone: only one, e.g. to backfill a new zone).
-# Each run also sends the latest SMHI weather forecast to /api/weather (see pipeline/build.py).
+# Each run also sends the latest SMHI weather forecast to /api/weather (see pipeline/build.py), then answers the common
+# questions with the new data (pipeline/answers.py). That step lives here rather than in answers.yml so the hourly answers
+# reuse this job's Python setup instead of starting a second job every hour.
 on:
   workflow_dispatch:
     inputs:
@@ -18,6 +19,7 @@ on:
 jobs:
   ingest:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -31,5 +33,9 @@ jobs:
           START: ${{ inputs.start }}
           ZONE: ${{ inputs.zone }}
           ENTSOE_API_KEY: ${{ secrets.ENTSOE_API_KEY }}
+          SITE_URL: ${{ secrets.SITE_URL }}
+          INGEST_TOKEN: ${{ secrets.INGEST_TOKEN }}
+      - run: python -m pipeline.answers
+        env:
           SITE_URL: ${{ secrets.SITE_URL }}
           INGEST_TOKEN: ${{ secrets.INGEST_TOKEN }}

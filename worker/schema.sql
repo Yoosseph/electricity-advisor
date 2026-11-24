@@ -26,11 +26,14 @@ CREATE TABLE IF NOT EXISTS model_runs (
   run        TEXT NOT NULL
 );
 
--- Newest released forecast per model and hour (sent by models/report.py, served by /mcp).
+-- Newest released forecast per model and hour (sent by models/report.py, served by /mcp). low and high: the calibrated
+-- 80% interval (Chronos models only, NULL otherwise); the worker adds them to an older table on the next release.
 CREATE TABLE IF NOT EXISTS forecasts (
   model         TEXT NOT NULL,
   time_utc      TEXT NOT NULL,
   "SEK_per_kWh" REAL NOT NULL,
+  low           REAL,
+  high          REAL,
   version       TEXT NOT NULL,
   created_at    TEXT NOT NULL,
   PRIMARY KEY (model, time_utc)
@@ -93,4 +96,18 @@ CREATE TABLE IF NOT EXISTS sentiment_runs (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   created_at TEXT NOT NULL,
   run        TEXT NOT NULL
+);
+
+-- Answers to the common questions in pipeline/common_questions.json (sent by pipeline/answers.py every hour, served by the
+-- get_common_answer MCP tool and GET /api/answers). One row per question; every upload replaces all of them in one
+-- transaction, so a failed run keeps the previous answers. answer is the text, data the JSON it was computed from, hour the
+-- UTC hour "now" referred to. The worker also creates this table on the first upload, so an existing database needs no migration.
+CREATE TABLE IF NOT EXISTS common_answers (
+  id          TEXT PRIMARY KEY,
+  question    TEXT NOT NULL,
+  answer      TEXT NOT NULL,
+  data        TEXT,
+  hour        TEXT NOT NULL,
+  computed_at TEXT NOT NULL,
+  updated_at  TEXT NOT NULL
 );

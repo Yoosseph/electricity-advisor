@@ -1,0 +1,450 @@
+{
+  "version": 2,
+  "note": "Common questions answered every hour by pipeline/answers.py and served by the get_common_answer MCP tool. A question with skip is not answered yet. examples, templates, polarity and times are for the chat's semantic pre-filter (worker/src/prefilter.js): after any change here, run python -m pipeline.embed_intents to rebuild worker/src/intent-vectors.json (deploy.yml does it before every deploy).",
+  "prefilter_note": "examples: other phrasings, English and Swedish (the question itself is embedded too). templates: the instant answer per language; a placeholder like {price_now} is filled at request time from the current hour's price or from this hour's stored answer, and if any can't be filled the question goes to the LLM. A language without a template goes to the LLM. polarity: cheap, expensive or neutral (keyword guard). times: the time references the answer covers, \"\" = none, \"a+b\" = both. allow_numbers: digits allowed in the question. llm_anchors: look-alike questions that must go to the LLM.",
+  "questions": [
+    {
+      "id": "cheapest_tomorrow",
+      "question": "When is electricity cheapest tomorrow?",
+      "examples": [
+        "What's the cheapest time to use electricity tomorrow?",
+        "Which hour has the lowest electricity price tomorrow?",
+        "When will power be cheapest tomorrow?",
+        "Cheapest hours tomorrow?",
+        "When should I use electricity tomorrow to save money?",
+        "What will be the cheapest hour tomorrow?",
+        "When does electricity cost the least tomorrow?",
+        "När är elen billigast imorgon?",
+        "Vilken timme är billigast imorgon?",
+        "När är elpriset lägst i morgon?",
+        "Billigaste timmarna imorgon?",
+        "När är det billigast att använda el imorgon?",
+        "Vilken tid är strömmen billigast imorgon?",
+        "Lägsta elpriset imorgon, vilken tid?"
+      ],
+      "polarity": "cheap",
+      "times": ["tomorrow"],
+      "templates": {
+        "en": "Tomorrow ({tomorrow_date}) electricity is cheapest at **{cheapest_hour}**, **{cheapest_hour_price} SEK/kWh** (day average {tomorrow_mean}). The cheapest 3-hour block is **{cheapest_3h}**, averaging {cheapest_3h_mean} SEK/kWh.{tomorrow_coverage}\n\n*{source_note}*",
+        "sv": "Imorgon ({tomorrow_date}) är elen billigast **{cheapest_hour}**, **{cheapest_hour_price} kr/kWh** (dygnsmedel {tomorrow_mean}). Det billigaste blocket på 3 timmar är **{cheapest_3h}**, i snitt {cheapest_3h_mean} kr/kWh.{tomorrow_coverage}\n\n*{source_note}*"
+      }
+    },
+    {
+      "id": "price_now",
+      "question": "What does electricity cost right now?",
+      "examples": [
+        "What is the electricity price now?",
+        "How much is electricity at the moment?",
+        "Current electricity price?",
+        "What's the spot price this hour?",
+        "How expensive is electricity right now?",
+        "What am I paying per kWh right now?",
+        "Spot price right now?",
+        "Vad kostar elen just nu?",
+        "Vad är elpriset nu?",
+        "Hur mycket kostar strömmen just nu?",
+        "Vad är spotpriset den här timmen?",
+        "Vad är aktuellt elpris?",
+        "Hur dyr är elen nu?",
+        "Vad ligger elpriset på nu?"
+      ],
+      "polarity": "neutral",
+      "times": ["now"],
+      "templates": {
+        "en": "Right now ({now_window}) electricity costs **{price_now} SEK/kWh**, the confirmed SE3 spot price excl. VAT and fees.",
+        "sv": "Just nu ({now_window}) kostar elen **{price_now} kr/kWh**, det bekräftade spotpriset i SE3 exkl. moms och avgifter."
+      }
+    },
+    {
+      "id": "forecast_24h",
+      "question": "What is the price forecast for the next 24 hours?",
+      "examples": [
+        "How will electricity prices develop over the next 24 hours?",
+        "Price forecast for the coming day?",
+        "What will electricity cost over the next day?",
+        "Show me the prices for the next 24 hours",
+        "Show me the prices for the next 24 hours",
+        "How do prices look for the next 24 hours?",
+        "What will electricity cost over the next 24 hours?",
+        "Vad är prisprognosen för de kommande 24 timmarna?",
+        "Hur blir elpriset det närmaste dygnet?",
+        "Prognos för elpriset nästa 24 timmar?",
+        "Vad kommer elen att kosta det kommande dygnet?",
+        "Visa elpriserna för de närmaste 24 timmarna",
+        "Hur ser elpriset ut kommande dygn?",
+        "Visa priserna för de kommande 24 timmarna"
+      ],
+      "polarity": "neutral",
+      "times": [""],
+      "allow_numbers": ["24"],
+      "templates": {
+        "en": "Over the next {next24_hours} hours ({next24_from} to {next24_to}) the price averages **{next24_mean} SEK/kWh**, lowest {next24_min} at {next24_min_time} and highest {next24_max} at {next24_max_time}.{next24_coverage}\n\n*{source_note}*",
+        "sv": "De kommande {next24_hours} timmarna ({next24_from} till {next24_to}) är priset i snitt **{next24_mean} kr/kWh**, lägst {next24_min} kl. {next24_min_time} och högst {next24_max} kl. {next24_max_time}.{next24_coverage}\n\n*{source_note}*"
+      }
+    },
+    {
+      "id": "charge_tonight",
+      "question": "When should I charge my car tonight?",
+      "examples": [
+        "What's the best time to charge my EV tonight?",
+        "Which hours tonight are best for charging the car?",
+        "When is it cheapest to charge the electric car tonight?",
+        "Best time to charge my electric car this evening?",
+        "What time should I plug in my car tonight?",
+        "What time tonight should I plug in my electric car?",
+        "When is the best time to charge the EV tonight?",
+        "När ska jag ladda bilen ikväll?",
+        "När är det bäst att ladda elbilen i kväll?",
+        "Vilka timmar inatt är bäst för att ladda bilen?",
+        "När är det billigast att ladda bilen inatt?",
+        "Vilken tid ska jag ladda min elbil ikväll?",
+        "När bör jag sätta bilen på laddning i natt?",
+        "När ska jag sätta elbilen på laddning ikväll?"
+      ],
+      "polarity": "cheap",
+      "times": ["", "tonight"],
+      "templates": {
+        "en": "Tonight the cheapest {charge_hours} hours to charge are **{cheapest_window}** (starting {cheapest_window_start}), averaging **{cheapest_window_mean} SEK/kWh**, against {tonight_mean} on average between {tonight_from} and {tonight_to}.\n\n*{source_note}*",
+        "sv": "Ikväll är de billigaste {charge_hours} timmarna att ladda **{cheapest_window}** (från {cheapest_window_start}), i snitt **{cheapest_window_mean} kr/kWh**, jämfört med {tonight_mean} i snitt mellan {tonight_from} och {tonight_to}.\n\n*{source_note}*"
+      }
+    },
+    {
+      "id": "most_expensive",
+      "question": "When is the electricity price most expensive?",
+      "examples": [
+        "When is electricity most expensive?",
+        "Which hours have the highest electricity price?",
+        "When is the price peak?",
+        "What are the priciest hours ahead?",
+        "When will power cost the most?",
+        "Which hour has the peak price?",
+        "When does electricity cost the most?",
+        "När är elen dyrast?",
+        "När är elpriset som högst?",
+        "Vilka timmar är dyrast?",
+        "När kostar elen mest?",
+        "När är det dyrast att använda el?",
+        "Vilka är de dyraste timmarna framöver?",
+        "Vilken timme är elen dyrast?"
+      ],
+      "polarity": "expensive",
+      "times": ["", "today", "tomorrow", "today+tomorrow"],
+      "templates": {
+        "en": "The most expensive hour {expensive_scope} is **{expensive_hour}** at **{expensive_price} SEK/kWh**, and the priciest 3 hours are **{expensive_3h}** (average {expensive_3h_mean} SEK/kWh).\n\n*{expensive_source_note}*",
+        "sv": "Den dyraste timmen {expensive_scope} är **{expensive_hour}**, **{expensive_price} kr/kWh**, och de dyraste 3 timmarna är **{expensive_3h}** (i snitt {expensive_3h_mean} kr/kWh).\n\n*{expensive_source_note}*"
+      }
+    },
+    {
+      "id": "charge_tonight_or_tomorrow",
+      "question": "Should I charge my car tonight or wait until tomorrow?",
+      "examples": [
+        "Is it cheaper to charge my EV tonight or tomorrow?",
+        "Charge the car tonight or tomorrow?",
+        "Would it be better to charge tonight or tomorrow?",
+        "Should I wait until tomorrow to charge my car?",
+        "Tonight or tomorrow, when is charging cheaper?",
+        "Ska jag ladda bilen ikväll eller vänta till imorgon?",
+        "Är det billigare att ladda elbilen ikväll eller imorgon?",
+        "Ladda bilen inatt eller imorgon?",
+        "Är det bättre att ladda ikväll eller i morgon?",
+        "Ska jag vänta med att ladda bilen till imorgon?",
+        "Ikväll eller imorgon, när är det billigare att ladda?"
+      ],
+      "polarity": "cheap",
+      "times": ["", "tonight+tomorrow", "tomorrow"],
+      "templates": { "en": "{answer}" }
+    },
+    {
+      "id": "forecast_outlook",
+      "question": "How does the energy forecast look?",
+      "examples": [
+        "What's the outlook for electricity prices?",
+        "How do electricity prices look in the coming days?",
+        "What is the price trend ahead?",
+        "Are prices going up or down?",
+        "Give me an overview of the forecast",
+        "Hur ser energiprognosen ut?",
+        "Hur ser elpriserna ut de närmaste dagarna?",
+        "Vad är trenden för elpriset framöver?",
+        "Kommer elpriset att gå upp eller ner?",
+        "Ge mig en överblick av prognosen",
+        "Hur ser prognosen ut för elen?"
+      ],
+      "polarity": "neutral",
+      "times": [""],
+      "templates": { "en": "{answer}" }
+    },
+    {
+      "id": "news",
+      "question": "Any news that may be affecting energy prices?",
+      "examples": [
+        "Is there any news about the electricity market?",
+        "What's happening in the energy news?",
+        "Are there any events affecting electricity prices?",
+        "Latest energy news?",
+        "What does the news say about electricity prices?",
+        "Finns det några nyheter som påverkar elpriset?",
+        "Vad händer i energinyheterna?",
+        "Några nyheter om elmarknaden?",
+        "Vilka är de senaste energinyheterna?",
+        "Finns det händelser som påverkar elpriserna?",
+        "Vad säger nyheterna om elpriset?"
+      ],
+      "polarity": "neutral",
+      "times": ["", "today", "now"],
+      "templates": { "en": "{answer}" }
+    },
+    {
+      "id": "cheapest_today",
+      "question": "When is electricity cheapest today?",
+      "examples": [
+        "What's the cheapest time to use electricity today?",
+        "Which hour is cheapest for the rest of the day?",
+        "When will power be cheapest later today?",
+        "Cheapest hours left today?",
+        "When can I use electricity cheaply today?",
+        "Billigaste timmarna idag?",
+        "När är elen billigast idag?",
+        "Vilken timme är billigast resten av dagen?",
+        "När är elpriset lägst i dag?",
+        "När är det billigast att använda el idag?"
+      ],
+      "polarity": "cheap",
+      "times": ["today"],
+      "templates": { "en": "{answer}" }
+    },
+    {
+      "id": "cheapest_tonight",
+      "question": "When is electricity cheapest tonight?",
+      "examples": [
+        "Which hour tonight has the lowest price?",
+        "What's the cheapest time to use electricity this evening?",
+        "When will power be cheapest overnight?",
+        "Cheapest hours tonight?",
+        "When is the price lowest during the night tonight?",
+        "När är elen billigast ikväll?",
+        "Vilken timme inatt är billigast?",
+        "När är elpriset lägst i natt?",
+        "Billigaste timmarna ikväll?",
+        "När är strömmen billigast under natten?"
+      ],
+      "polarity": "cheap",
+      "times": ["tonight"],
+      "templates": { "en": "{answer}" }
+    },
+    {
+      "id": "price_today",
+      "question": "What does electricity cost today?",
+      "examples": [
+        "What is the average electricity price today?",
+        "How much does power cost today?",
+        "What are today's electricity prices?",
+        "Give me today's price overview",
+        "How expensive is electricity today on average?",
+        "Vad kostar elen idag?",
+        "Vad är dagens elpris?",
+        "Vad är medelpriset på el i dag?",
+        "Hur mycket kostar strömmen idag?",
+        "Vilka är dagens elpriser?"
+      ],
+      "polarity": "neutral",
+      "times": ["today"],
+      "templates": { "en": "{answer}" }
+    },
+    {
+      "id": "price_tomorrow",
+      "question": "What will electricity cost tomorrow?",
+      "examples": [
+        "What is the average electricity price tomorrow?",
+        "How much will power cost tomorrow?",
+        "What are tomorrow's electricity prices?",
+        "Give me tomorrow's price overview",
+        "How expensive will electricity be tomorrow on average?",
+        "Vad kostar elen imorgon?",
+        "Vad blir elpriset i morgon?",
+        "Vad är medelpriset på el imorgon?",
+        "Hur mycket kostar strömmen imorgon?",
+        "Vilka är morgondagens elpriser?"
+      ],
+      "polarity": "neutral",
+      "times": ["tomorrow"],
+      "templates": { "en": "{answer}" }
+    },
+    {
+      "id": "tomorrow_vs_today",
+      "question": "Will electricity be cheaper tomorrow than today?",
+      "examples": [
+        "Is electricity cheaper tomorrow?",
+        "Will power be cheaper tomorrow compared to today?",
+        "Are prices lower tomorrow than today?",
+        "Is it cheaper to use electricity tomorrow rather than today?",
+        "Will the electricity price be lower tomorrow?",
+        "Blir elen billigare imorgon?",
+        "Är elen billigare i morgon än idag?",
+        "Blir elpriset lägre imorgon?",
+        "Är strömmen billigare imorgon jämfört med idag?",
+        "Blir det billigare el imorgon än i dag?"
+      ],
+      "polarity": "cheap",
+      "times": ["tomorrow", "today+tomorrow"],
+      "templates": { "en": "{answer}" }
+    },
+    {
+      "id": "use_now",
+      "question": "Is now a good time to use electricity?",
+      "examples": [
+        "Is electricity cheap right now?",
+        "Should I use electricity now or wait?",
+        "Is it a good time to run the washing machine now?",
+        "Is now a cheap time to use power?",
+        "Is it smart to use electricity right now?",
+        "Är det ett bra läge att använda el nu?",
+        "Är elen billig just nu?",
+        "Ska jag använda el nu eller vänta?",
+        "Är det smart att tvätta nu?",
+        "Lönar det sig att köra diskmaskinen just nu?"
+      ],
+      "polarity": "cheap",
+      "times": ["now"],
+      "templates": { "en": "{answer}" }
+    },
+    {
+      "id": "run_appliance",
+      "question": "When should I run the dishwasher?",
+      "examples": [
+        "When is the best time to run the washing machine?",
+        "What's the cheapest time to do laundry?",
+        "When should I start the tumble dryer to save money?",
+        "Best time to run my appliances?",
+        "When is it cheapest to run the dishwasher?",
+        "När ska jag köra diskmaskinen?",
+        "När är det billigast att tvätta?",
+        "När ska jag starta tvättmaskinen?",
+        "När är bästa tiden att köra torktumlaren?",
+        "När lönar det sig att köra disken?"
+      ],
+      "polarity": "cheap",
+      "times": [""],
+      "templates": { "en": "{answer}" }
+    },
+    {
+      "id": "tomorrow_published",
+      "question": "Are tomorrow's electricity prices published yet?",
+      "examples": [
+        "Are tomorrow's prices out yet?",
+        "When are tomorrow's prices released?",
+        "Have tomorrow's spot prices been published?",
+        "When do tomorrow's electricity prices come out?",
+        "Is tomorrow's price known yet?",
+        "Har morgondagens elpriser publicerats?",
+        "Finns morgondagens spotpriser ute?",
+        "När kommer morgondagens elpriser?",
+        "Är priserna för imorgon klara?",
+        "När släpps elpriset för i morgon?"
+      ],
+      "polarity": "neutral",
+      "times": ["tomorrow"],
+      "templates": { "en": "{answer}" }
+    },
+    {
+      "id": "weather_tomorrow",
+      "question": "What is the weather forecast for tomorrow?",
+      "examples": [
+        "Will it be windy tomorrow?",
+        "How cold will it be tomorrow?",
+        "What's tomorrow's weather like?",
+        "How warm will it be tomorrow?",
+        "Will it be cloudy tomorrow?",
+        "Blir det molnigt imorgon?",
+        "Hur blir vädret imorgon?",
+        "Kommer det blåsa i morgon?",
+        "Hur varmt blir det imorgon?",
+        "Vad säger väderprognosen för i morgon?"
+      ],
+      "polarity": "neutral",
+      "times": ["tomorrow"],
+      "templates": { "en": "{answer}" }
+    },
+    {
+      "id": "help",
+      "question": "What can you help me with?",
+      "examples": [
+        "What questions can I ask you?",
+        "What can you do?",
+        "What kind of questions do you answer?",
+        "How can you help me?",
+        "What do you know about?",
+        "Vad kan du hjälpa mig med?",
+        "Vad kan jag fråga dig om?",
+        "Vad kan du svara på?",
+        "Vilka frågor kan du svara på?",
+        "Hur kan du hjälpa mig?"
+      ],
+      "polarity": "neutral",
+      "times": [""],
+      "templates": { "en": "{answer}" }
+    },
+    {
+      "id": "price_includes",
+      "question": "Does the price include VAT and fees?",
+      "examples": [
+        "Is VAT included in the price?",
+        "Are taxes included in these prices?",
+        "Is this the price with VAT?",
+        "Does the price include grid fees?",
+        "Is energy tax included in the price?",
+        "Ingår moms i priset?",
+        "Är skatten inräknad i elpriset?",
+        "Är det pris med moms?",
+        "Ingår nätavgiften i priset?",
+        "Ingår energiskatt i elpriset?"
+      ],
+      "polarity": "neutral",
+      "times": [""],
+      "templates": { "en": "{answer}" }
+    },
+    {
+      "id": "cheapest_zone",
+      "question": "What electricity zone in Sweden has the cheapest energy prices?",
+      "skip": "until all bidding zones have been added",
+      "examples": [
+        "Which bidding zone is cheapest?",
+        "Is SE4 cheaper than SE3?",
+        "Which part of Sweden has the lowest electricity price?",
+        "Vilket elområde har billigast el?",
+        "Är det billigare i SE1 än SE3?",
+        "Var i Sverige är elen billigast?"
+      ]
+    },
+    {
+      "id": "forecast_certainty",
+      "question": "How sure are you about your estimations?",
+      "skip": "until uncertainty ranges are fully developed",
+      "examples": [
+        "How accurate is the forecast?",
+        "How reliable are your price predictions?",
+        "What is the uncertainty of the forecast?",
+        "Hur säker är prognosen?",
+        "Hur träffsäkra är era prognoser?",
+        "Hur stor är osäkerheten i prisprognosen?"
+      ]
+    }
+  ],
+  "llm_anchors": [
+    "Which hours tonight have the highest price?",
+    "När är elen dyrast ikväll?",
+    "What was the price yesterday?",
+    "Vad kostade elen igår?",
+    "What is the average price this month?",
+    "How much does it cost to charge my car?",
+    "Vad kostar det att ladda bilen?",
+    "Which hours tomorrow should I avoid?",
+    "Is rain expected tomorrow?",
+    "Kommer det regna imorgon?",
+    "How much rain will fall tomorrow?",
+    "What does the grid fee cost?",
+    "Vad kostar nätavgiften?",
+    "Is electricity expensive right now?",
+    "Är elen dyr just nu?"
+  ]
+}
