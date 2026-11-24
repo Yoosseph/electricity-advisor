@@ -8,8 +8,8 @@ Every run also fetches the latest SMHI weather forecast (Temperature, Wind Speed
 to the site's weather table, or with --csv writes it next to the csv as <name>_weather_forecast.csv. It is kept
 apart from the hourly table, whose weather columns are observations.
 
-Every run also sends the weather covariates of Chronos-2 V3 (sources.weather_covariates) from --start to the
-day after --end, i.e. the day the price models predict, to the site's covariates table (--csv: <name>_weather_covariates.csv).
+Every run also sends the weather covariates of Chronos-2 V3 (sources.weather_covariates) from --start to two days
+after --end, i.e. the two days the price models predict, to the site's covariates table (--csv: <name>_weather_covariates.csv).
     python -m pipeline.build --covariates-only --start 2022-10-31   # backfill only the covariates
 
 Needs ENTSOE_API_KEY, and SITE_URL + INGEST_TOKEN when uploading.
@@ -97,7 +97,7 @@ def main():
 
     # The covariates must not stop the hourly data either (unless they are all this run is for).
     try:
-        last = str((pd.Timestamp(a.end) + pd.Timedelta(days=1)).date())  # the day the price models predict
+        last = str((pd.Timestamp(a.end) + pd.Timedelta(days=2)).date())  # the two days the price models predict
         cov = covariate_rows(a.start, last)
         print(f"weather covariates: {len(cov)} hours, {cov['time_utc'].iloc[0]} .. {cov['time_utc'].iloc[-1]}")
         if a.csv:

@@ -11,6 +11,10 @@ database_id = "4722155a-8373-43ca-8e92-cff013ce3c5b"
 [ai]
 binding = "AI"
 
+# Worker version (id, tag, upload time) for GET /version, so a release can be traced to the exact Cloudflare version.
+[version_metadata]
+binding = "CF_VERSION_METADATA"
+
 # Cloudflare starts the GitHub workflows on time (see SCHEDULE in src/index.js); GitHub's own schedule skips runs when busy.
 [triggers]
 crons = ["0 * * * *", "17 * * * *", "45 13 * * *", "30 14 * * *"]
@@ -25,4 +29,5 @@ SIMILARITY_THRESHOLD = "0.78"  # best cosine similarity needed for an instant an
 MARGIN = "0.02"                # and its lead over the second-best intent
 PREFILTER_TIMEOUT_MS = "300"   # embedding slower than this: the LLM answers
 PREFILTER = "on"               # "off" sends every question to the LLM
+GIT_SHA = "dev"                # the deployed commit, set by deploy.yml (wrangler deploy --var GIT_SHA:<sha>), shown on /version
 # deployed by GitHub Actions (.github/workflows/deploy.yml)

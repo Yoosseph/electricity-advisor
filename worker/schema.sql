@@ -21,13 +21,15 @@ CREATE TABLE IF NOT EXISTS model_runs (
 );
 
 -- Newest released forecast per model and hour (sent by models/report.py, served by /mcp). low and high: the calibrated
--- 80% interval (Chronos models only, NULL otherwise); the worker adds them to an older table on the next release.
+-- 80% interval (Chronos models only, NULL otherwise). days_ahead: 1 for the day after the last known price when it was
+-- released, 2 for the day after that (less accurate). The worker adds these to an older table on the next release.
 CREATE TABLE IF NOT EXISTS forecasts (
   model         TEXT NOT NULL,
   time_utc      TEXT NOT NULL,
   "SEK_per_kWh" REAL NOT NULL,
   low           REAL,
   high          REAL,
+  days_ahead    INTEGER,
   version       TEXT NOT NULL,
   created_at    TEXT NOT NULL,
   PRIMARY KEY (model, time_utc)
@@ -55,17 +57,24 @@ CREATE TABLE IF NOT EXISTS weather_forecast (
 );
 
 -- Weather covariates of Chronos-2 V3 (sent by pipeline/build.py every hour, served by /api/covariates and read
--- by models/chronos2_tuned.py). Each hour as forecast 72 h before (Open-Meteo), so stored values never change; kept
--- forever for training. The worker also creates this table on the first upload, so an existing database needs no migration.
+-- by models/chronos2_tuned.py). Each hour as forecast 72 h before (Open-Meteo), and as forecast 96 h before (*_96h,
+-- for day 2 of the price forecast), so stored values never change; kept forever for training. The worker also creates
+-- this table on the first upload and adds the *_96h columns to an older one, so an existing database needs no migration.
 CREATE TABLE IF NOT EXISTS weather_covariates (
-  time_utc                 TEXT PRIMARY KEY,
-  "temperature_2m_sthlm"   REAL,
-  "temperature_2m_gbg"     REAL,
-  "temperature_2m_orebro"  REAL,
-  "wind_speed_100m_sthlm"  REAL,
-  "wind_speed_100m_gbg"    REAL,
-  "wind_speed_100m_orebro" REAL,
-  updated_at               TEXT NOT NULL
+  time_utc                     TEXT PRIMARY KEY,
+  "temperature_2m_sthlm"       REAL,
+  "temperature_2m_sthlm_96h"   REAL,
+  "temperature_2m_gbg"         REAL,
+  "temperature_2m_gbg_96h"     REAL,
+  "temperature_2m_orebro"      REAL,
+  "temperature_2m_orebro_96h"  REAL,
+  "wind_speed_100m_sthlm"      REAL,
+  "wind_speed_100m_sthlm_96h"  REAL,
+  "wind_speed_100m_gbg"        REAL,
+  "wind_speed_100m_gbg_96h"    REAL,
+  "wind_speed_100m_orebro"     REAL,
+  "wind_speed_100m_orebro_96h" REAL,
+  updated_at                   TEXT NOT NULL
 );
 
 -- Price summaries per Swedish day, computed once when prices are released (worker/src/summaries.js) and served by the

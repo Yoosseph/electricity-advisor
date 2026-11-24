@@ -1,0 +1,8 @@
+{
+  "note": "Checked by .github/workflows/deploy.yml before every deploy (scripts/check-config.mjs and scripts/check-secrets.mjs). A missing item blocks the release; production is not touched.",
+  "worker_name": "electricity-advisor",
+  "bindings": ["DB", "AI", "CF_VERSION_METADATA"],
+  "vars": ["GITHUB_REPO", "NVIDIA_MODEL", "SIMILARITY_THRESHOLD", "MARGIN", "PREFILTER_TIMEOUT_MS", "PREFILTER", "GIT_SHA"],
+  "secrets": ["INGEST_TOKEN", "GITHUB_TOKEN", "NVIDIA_API_KEY"],
+  "optional_secrets": ["OPENAI_API_KEY"]
+}
