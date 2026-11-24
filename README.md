@@ -27,6 +27,9 @@ elprisetjustnu.se, ENTSO-E, SMHI
 | `models/` | `baseline.py`, `xgboost_hourly_price.py`, `chronos2.py`, `chronos2_tuned.py` (adapter in `weights/chronos2-weather`), and `report.py` (posts results and forecasts to the site) |
 | `worker/` | Cloudflare Worker: `src/index.js` (site and API), `src/mcp.js` (MCP server), `src/zones.js` (zone tables), `schema.sql` (D1 tables) |
 | `.github/workflows/` | `ingest`, `answers`, `model-baseline`, `model-xgboost`, `model-chronos`, `model-news` |
+| `model_workflow/` | One evaluation workflow for the naive baseline, XGBoost forecaster and Chronos-2: data contract (`data/manifest.json`), validation, split by day, forecasts at 1, 2 and 7 days ahead, MAE/RMSE/R² and MLflow tracking. See `model_workflow/README.md` |
+| `worker/` | Cloudflare Worker: `src/index.js` (site and API), `src/mcp.js` (MCP server), `schema.sql` (D1 tables) |
+| `.github/workflows/` | `ingest`, `answers`, `model-baseline`, `model-xgboost`, `model-chronos`, `model-news`, `model-workflow` (manual) |
 
 ## Models and results
 
@@ -40,6 +43,9 @@ elprisetjustnu.se, ENTSO-E, SMHI
 
 Every model script takes `--zone SE4` (default SE3) and the workflows run every zone (input `zone` for one). Runs carry their zone, and the release gate compares with the baseline of the same zone. Chronos-2 V3 runs for SE3 only: its adapter and covariates are SE3's. Every model uses the same train/validation/test split (defined in `models/baseline.py`). Running a workflow with task `evaluate` scores the model on validation (or on `test`, once, at the end) and posts its parameters, split, runtime and MAE/RMSE/R² to `/settings/models`.
 
+`model-workflow` (manual, `model_workflow/`) scores the naive baseline, XGBoost forecaster and Chronos-2 with the same code at 1, 2 and 7 days ahead, tracked in MLflow (attached to the Action run). It only reads data from the site, uploads nothing and releases no forecast, so `/settings/models`, `/mcp` and the release gate are not affected.
+
+A model other than the baseline is only released if its latest validation MAE is at least as good as the baseline's (`models/report.py`). `/settings/live` compares every released forecast with the real price once it is published.
 A model other than the baseline is only released if its latest validation MAE is at least as good as the baseline's (`models/report.py`), for each forecast day separately (see below). `/settings/live` compares every released forecast with the real price once it is published.
 
 ### Forecast horizon

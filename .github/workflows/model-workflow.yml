@@ -1,0 +1,55 @@
+name: model-workflow
+
+# Run workflow (manual only, nothing schedules it): runs the model workflow in model_workflow/
+# for the chosen models. Data contract check -> validate -> process -> split -> forecast ->
+# evaluate, every model on the same data, split and hours. It only reads the hourly data from
+# the site (GET /api/hourly) and uploads nothing to the site or Cloudflare: there is no
+# INGEST_TOKEN and no --post. The MLflow store, plots and results table are attached to the
+# run as an artifact.
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: "Comma separated: naive, xgboost, chronos2"
+        default: naive,xgboost,chronos2
+      split:
+        description: "Period to score: val, or test (use once per model, at the end)"
+        type: choice
+        options: [val, test]
+        default: val
+
+jobs:
+  workflow:
+    runs-on: ubuntu-latest
+    env:
+      SITE_URL: ${{ secrets.SITE_URL }}  # where the data is read from
+    defaults:
+      run:
+        working-directory: model_workflow
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: model_workflow/requirements.txt
+      - name: Cache the Chronos-2 weights
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/huggingface
+          key: chronos-2
+      - run: pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -r requirements.txt
+      - name: Run the workflow
+        run: python -m workflow.run --models "$MODELS" ${{ inputs.split == 'test' && '--split test --final-test' || '' }}
+        env:
+          MODELS: ${{ inputs.models }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: model-workflow-${{ inputs.split }}
+          path: |
+            model_workflow/mlflow.db
+            model_workflow/mlruns/
+            model_workflow/reports/
+          if-no-files-found: ignore

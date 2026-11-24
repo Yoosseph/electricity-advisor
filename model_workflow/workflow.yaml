@@ -1,0 +1,52 @@
+# Model workflow: data contract -> validate -> process -> split -> forecast -> evaluate ->
+# present, the same for every model. Everything `python -m workflow.run` does is driven by
+# this file, and the file is logged to MLflow with every run.
+
+zone: SE3
+timezone: Europe/Stockholm
+
+# Models that run (workflow/models/). All get the same data, split, days and horizons and
+# are scored on the same hours. Pick fewer with `--models naive,chronos2`.
+models: [naive, xgboost, chronos2]
+
+# h = days beyond the last published day. h=1 is "the day after the prices we already know".
+horizons_days: [1, 2, 7]
+
+# Day-ahead prices for delivery day D are published about 13:00 local time on D-1.
+publication_hour_local: 13
+
+data:
+  # Where the hourly data comes from. Default: the team's dataset on the site (built by
+  # pipeline/), downloaded fresh every run to data/input/SE3.csv and hashed. A path that
+  # starts with /api/ is on the site: SITE_URL, else the default in models/baseline.py. A full
+  # URL or a local CSV path (relative to model_workflow/) works too, e.g. data/my_export.csv.
+  source: /api/hourly?format=csv&from=2022-10-31
+  manifest: data/manifest.json   # data contract: columns, units, ranges, roles; the input is
+                                 # checked against it and its sha256 is logged with every run
+  start_date: "2022-11-01"       # first local delivery day used (inclusive)
+  end_date: "2026-06-28"         # last local delivery day used (inclusive, end of the test set)
+
+# Time-based split, grouped by delivery day (a day is never split across sets), with the
+# team's periods: train 2022-11-01 .. 2025-10-03, validation 2025-10-04 .. 2026-02-15,
+# test 2026-02-16 .. 2026-06-28. The test set is locked: only `--split test --final-test`
+# reads it, once per model.
+split:
+  version: v2
+  train_end: "2025-10-03"
+  val_end: "2026-02-15"
+
+# ---------------------------------------------------------------- model settings
+# naive: same hour on the last published day (T-h). No settings.
+
+xgboost:
+  # Parameters and features come from models/xgboost_hourly_price.py (the forecaster variant).
+  # Lags: the same hour on days T-h-o for each o, i.e. counted from the last published day.
+  # [0, 1, 6] gives the script's 24/48/168 h lags at h=1.
+  lag_days: [0, 1, 6]
+
+# chronos2: settings (model, context, batch size) come from models/chronos2.py.
+
+# ---------------------------------------------------------------- tracking
+mlflow:
+  tracking_uri: sqlite:///mlflow.db
+  experiment: electricity-advisor-models
