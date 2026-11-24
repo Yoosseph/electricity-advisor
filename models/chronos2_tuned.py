@@ -24,8 +24,8 @@ from chronos.chronos2.preprocess import from_list_of_dicts
 from sklearn.metrics import mean_absolute_error, root_mean_squared_error, r2_score
 
 from baseline import TEST_END, TEST_START, TZ, VAL_END, VAL_START, load, load_covariates
-from chronos2 import CONTEXT_DAYS, DEVICE, MODEL_ID, TARGET, forecast_days
-from report import period, report, upload_forecast, window_metrics
+from chronos2 import CONTEXT_DAYS, DEVICE, INTERVAL, INTERVAL_PARAMS, MODEL_ID, TARGET, calibrate, forecast_quantiles, with_calibration_days
+from report import interval_metrics, period, report, upload_forecast, window_metrics
 
 MODEL = "Chronos-2 V3"  # v1 is "Chronos-2" (chronos2.py, zero-shot), which keeps running for comparison
 ADAPTER = Path(__file__).parent / "weights" / "chronos2-weather"  # LoRA adapter on top of MODEL_ID
@@ -86,10 +86,14 @@ def main():
     actual = test if on == "test" else val
     days = pd.DatetimeIndex(sorted(set(actual.index.tz_convert(TZ).normalize().tz_localize(None))))
     print(f"forecasting {len(days)} days on {DEVICE}")
-    pred = forecast_days(pipeline, price, days, load_weather(), COVARIATES).reindex(actual.index)
+    q = forecast_quantiles(pipeline, price, with_calibration_days(days), load_weather(), COVARIATES, levels=INTERVAL)
+    band = calibrate(q, price, days).reindex(actual.index)
+    q = q.reindex(actual.index)
+    pred = q[0.5]
 
     metrics = {"MAE": mean_absolute_error(actual, pred), "RMSE": root_mean_squared_error(actual, pred), "R2": r2_score(actual, pred),
-               **window_metrics(actual, pred)}
+               **window_metrics(actual, pred), **interval_metrics(actual, q[INTERVAL[0]], q[INTERVAL[-1]], "raw_interval"),
+               **interval_metrics(actual, band["low"], band["high"]), "interval_offset": band["offset"].mean()}
     print("Test results" if on == "test" else "Validation results")
     for name, value in metrics.items():
         print(f"{name + ':':6}{value:.4f}")
@@ -99,7 +103,7 @@ def main():
         params={"model_id": MODEL_ID, "zero_shot": False, "fine_tune": FINE_TUNE, "context_days": CONTEXT_DAYS,
                 "covariates": COVARIATES, "weather": "Open-Meteo gfs_seamless, each hour as forecast 72 h before",
                 "method": "day D forecast from prices up to the end of day D-1 and weather forecasts for D",
-                "point_forecast": "median", "device": DEVICE, "target": TARGET},
+                "point_forecast": "median", "interval": INTERVAL_PARAMS, "device": DEVICE, "target": TARGET},
         split={"train": period(train), "val": period(val), "test": period(test)},
         evaluated_on=on,
         metrics=metrics,
@@ -115,8 +119,10 @@ def forecast():
     hours = pd.date_range(day.tz_localize(TZ), (day + pd.Timedelta(days=1)).tz_localize(TZ), freq="h", inclusive="left")
     if weather.reindex(hours.tz_convert("UTC")).isna().any().any():  # never release a forecast without its weather
         raise SystemExit(f"weather covariates missing for {day:%Y-%m-%d}; nothing released")
-    pred = forecast_days(load_pipeline(), price, [day], weather, COVARIATES)
-    upload_forecast(MODEL, pred[pred.index > price.index[-1]])
+    q = forecast_quantiles(load_pipeline(), price, with_calibration_days([day]), weather, COVARIATES, levels=INTERVAL)
+    band = calibrate(q, price, [day])
+    new = band.index > price.index[-1]
+    upload_forecast(MODEL, q.loc[band.index[new], 0.5], band[new])
 
 
 if __name__ == "__main__":
