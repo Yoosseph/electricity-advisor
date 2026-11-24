@@ -1,0 +1,231 @@
+{
+  "_about": "Data contract for the hourly SE3 dataset the team's pipeline (pipeline/build.py) uploads to the site and serves at /api/hourly. Edit by hand and bump contract.version when you do. `python -m workflow.data` checks every input against this file and logs its sha256 with each MLflow run.",
+  "contract": {
+    "name": "hourly_SE3",
+    "version": "2.0.1",
+    "status": "agreed",
+    "owner": "Zakariya",
+    "last_updated": "2026-11-24",
+    "purpose": "Train and evaluate hourly SE3 spot-price forecasts beyond the published day-ahead prices, for a household electricity advisor (course project, Building Advanced AI Systems, Jönköping University).",
+    "personal_data": "none",
+    "changes": {
+      "2.0.1": "Source given as a path on the site (SITE_URL), since the site's address moved. Columns and rules unchanged.",
+      "2.0.0": "Describes the site dataset from pipeline/ (KNIME column names) instead of the old chronos_impl/dataprep file. Build section removed; the workflow logs the hash of the exact file it used instead.",
+      "1.0.0": "First version, for chronos_impl/dataprep."
+    }
+  },
+  "dataset": {
+    "source": "<SITE_URL>/api/hourly?format=csv&from=2022-10-31 (SITE_URL as in the model scripts, default in models/baseline.py)",
+    "access": "open; send a User-Agent header (the API rejects Python's default)",
+    "producer": "pipeline/build.py (hourly GitHub Action: last 3 local days + tomorrow, upserted; backfill with --start)",
+    "format": "csv, UTF-8, comma separated, header row",
+    "grain": "one row per hour (UTC)",
+    "primary_key": "time_utc",
+    "frequency": "1h, no gaps, no duplicates",
+    "time_reference": "Each row is the hour that STARTS at time_utc. Prices and load are hourly means, temperature, wind and cloud are readings at the hour, sunshine and radiation cover the hour.",
+    "timezone_for_display": "Europe/Stockholm",
+    "zone": "SE3",
+    "coverage_start_local": "2022-11-01",
+    "coverage_end": "rolling: tomorrow once its prices are published (about 13:00); rows after the last published price have an empty target",
+    "version_tracking": "The dataset changes every hour, so each workflow run saves the downloaded file and logs its sha256 (input_sha256) together with this contract's sha256 (manifest_sha256)."
+  },
+  "sources": {
+    "elprisetjustnu": {
+      "provider": "Elpriset just nu (elprisetjustnu.se)",
+      "endpoint": "https://www.elprisetjustnu.se/api/v1/prices/{YYYY}/{MM-DD}_SE3.json",
+      "upstream": "Nord Pool day-ahead auction (SDAC)",
+      "access": "open, no key",
+      "terms": "Free to use with credit (\"Elpriser tillhandahålls av Elpriset just nu.se\"). Underlying prices are Nord Pool market data; fine for a non-commercial course project.",
+      "native_resolution": "60 min until 2025-09-30, 15 min from 2025-10-01 (averaged per hour)"
+    },
+    "entsoe": {
+      "provider": "ENTSO-E Transparency Platform",
+      "endpoint": "https://web-api.tp.entsoe.eu/api",
+      "request": "documentType=A65, processType=A01, outBiddingZone_Domain=10Y1001A1001A46L",
+      "access": "personal API token (ENTSOE_API_KEY secret of the ingest job)",
+      "terms": "Free reuse with attribution to ENTSO-E under the Transparency Platform terms."
+    },
+    "smhi": {
+      "provider": "SMHI Open Data, meteorological observations (metobs)",
+      "endpoint": "https://opendata-download-metobs.smhi.se/api/version/latest",
+      "access": "open, no key",
+      "terms": "Creative Commons Attribution 4.0 (credit \"SMHI\").",
+      "stations": {
+        "Temperature": "84050 (param 1)",
+        "Wind Speed": "64510 (param 4)",
+        "Cloud Coverage": "52240 (param 16)",
+        "Sunshine": "64565 (param 10)",
+        "Radiation": "64565 (param 11)"
+      },
+      "periods": "corrected-archive for history older than ~3 months, latest-months for the rest; the archive wins on overlap",
+      "known_issues": [
+        "Cloud cover code 113 (sky not visible) is stored as 100.",
+        "Sunshine and radiation are stamped by SMHI at the end of the hour they cover; the pipeline moves them to the hour start."
+      ]
+    }
+  },
+  "fields": {
+    "time_utc": {
+      "type": "string (ISO 8601, UTC, \"YYYY-MM-DDTHH:MM:SSZ\")",
+      "description": "Start of the hour in UTC. Primary key and time index.",
+      "nullable": false
+    },
+    "Time": {
+      "type": "string (ISO 8601 local time with offset)",
+      "description": "The same hour in Swedish local time, e.g. 2025-10-26T02:00+01:00.",
+      "nullable": false
+    },
+    "SEK_per_kWh": {
+      "type": "float",
+      "unit": "SEK/kWh",
+      "role": "target",
+      "source": "elprisetjustnu",
+      "description": "SE3 day-ahead spot price, excl. VAT, energy tax, grid fee and supplier margin. Mean of the four 15-min prices from 2025-10-01.",
+      "available_at": "about 13:00 on the day before delivery (all hours of day D are published together on D-1)",
+      "range": [
+        -2.0,
+        20.0
+      ],
+      "max_missing_share": 0.0,
+      "fill": "never filled"
+    },
+    "Temperature": {
+      "type": "float",
+      "unit": "°C",
+      "role": "past_covariate",
+      "source": "smhi (param 1, station 84050)",
+      "description": "Air temperature, reading at the hour.",
+      "available_at": "after the hour (observation)",
+      "range": [
+        -40,
+        40
+      ],
+      "max_missing_share": 0.01,
+      "fill": "never filled"
+    },
+    "Wind Speed": {
+      "type": "float",
+      "unit": "m/s",
+      "role": "past_covariate",
+      "source": "smhi (param 4, station 64510)",
+      "description": "10-minute mean wind speed at the hour.",
+      "available_at": "after the hour (observation)",
+      "range": [
+        0,
+        40
+      ],
+      "max_missing_share": 0.01,
+      "fill": "never filled"
+    },
+    "Cloud Coverage": {
+      "type": "float",
+      "unit": "%",
+      "role": "past_covariate",
+      "source": "smhi (param 16, station 52240)",
+      "description": "Total cloud cover at the hour.",
+      "available_at": "after the hour (observation)",
+      "range": [
+        0,
+        100
+      ],
+      "max_missing_share": 0.03,
+      "fill": "never filled"
+    },
+    "Demand_MW": {
+      "type": "float",
+      "unit": "MW",
+      "role": "known_future_covariate",
+      "source": "entsoe",
+      "description": "Day-ahead forecast of total load in SE3, hourly mean.",
+      "available_at": "published on D-1 before the day-ahead auction closes (12:00 CET)",
+      "range": [
+        2000,
+        30000
+      ],
+      "max_missing_share": 0.01,
+      "fill": "never filled"
+    },
+    "Radiation": {
+      "type": "float",
+      "unit": "W/m²",
+      "role": "past_covariate",
+      "source": "smhi (param 11, station 64565)",
+      "description": "Global irradiance, mean over the hour.",
+      "available_at": "after the hour (observation)",
+      "range": [
+        0,
+        1400
+      ],
+      "max_missing_share": 0.01,
+      "fill": "never filled"
+    },
+    "Sunshine": {
+      "type": "float",
+      "unit": "seconds",
+      "role": "past_covariate",
+      "source": "smhi (param 10, station 64565)",
+      "description": "Seconds of sunshine in the hour.",
+      "available_at": "after the hour (observation)",
+      "range": [
+        0,
+        3600
+      ],
+      "max_missing_share": 0.01,
+      "fill": "never filled"
+    }
+  },
+  "checks": [
+    {
+      "id": "columns_match_contract",
+      "blocking": true,
+      "rule": "every field is present (extra columns are reported, not refused)"
+    },
+    {
+      "id": "timestamps_parse",
+      "blocking": true,
+      "rule": "time_utc parses as UTC"
+    },
+    {
+      "id": "primary_key_unique",
+      "blocking": true,
+      "rule": "time_utc has no duplicates"
+    },
+    {
+      "id": "regular_hourly_grid",
+      "blocking": true,
+      "rule": "consecutive rows are exactly 1 hour apart"
+    },
+    {
+      "id": "hours_per_local_day",
+      "blocking": true,
+      "rule": "24 hours per local day, 23 on the spring DST day, 25 on the autumn DST day (first and last day may be partial)"
+    },
+    {
+      "id": "local_matches_utc",
+      "blocking": true,
+      "rule": "Time is time_utc converted to Europe/Stockholm"
+    },
+    {
+      "id": "target_complete",
+      "blocking": true,
+      "rule": "SEK_per_kWh has no empty hours up to the last published hour"
+    },
+    {
+      "id": "values_in_range",
+      "blocking": false,
+      "rule": "every non-empty value is within its field's range"
+    },
+    {
+      "id": "missing_within_limits",
+      "blocking": "only for the columns a run uses",
+      "rule": "share of empty values per column <= max_missing_share, measured over the days the run uses"
+    }
+  ],
+  "usage_rules": [
+    "Split by time only. The final test period is chosen once and not used for tuning.",
+    "Past covariates (all SMHI columns) must not be read for hours after the forecast time. Use them as history only, or swap in weather forecasts.",
+    "Demand_MW may be used for future hours only up to the end of the day already published.",
+    "Log the input file's sha256 and this contract's sha256 with every model result (the workflow does this)."
+  ],
+  "change_policy": "Any change to columns, units, sources, stations, time labelling or fill rules bumps the version (major for breaking changes such as renamed columns or a different station, minor for additions) and is agreed with the team first."
+}
