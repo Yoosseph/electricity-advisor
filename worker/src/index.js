@@ -1601,8 +1601,7 @@ ${BASE_CSS}
   #mic { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border: 0; border-radius: 12px; background: none; color: var(--muted); cursor: pointer; }
   #mic:hover { color: var(--text); }
   #mic.rec { background: var(--brand); color: #1a1406; } #mic.listen { animation: pulse 1.2s infinite; }
-  #side { position: fixed; inset: 16px auto 16px 16px; z-index: 20; display: flex; flex-direction: column; gap: 8px; width: 260px; padding: 14px 10px;
-    box-sizing: border-box; background: var(--card); border: 1px solid var(--line); border-radius: 16px; }
+  #side { position: fixed; inset: 12px auto 12px 12px; z-index: 20; display: flex; flex-direction: column; gap: 8px; width: 260px; box-sizing: border-box; }
   #side .ghost { justify-content: center; } #clear { color: var(--muted); }
   #chats { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 2px; overflow-y: auto; }
   .chat { display: flex; align-items: center; border-radius: 8px; }
@@ -1613,8 +1612,10 @@ ${BASE_CSS}
   .chat small { font-size: 12px; color: var(--muted); }
   .chat .del { padding: 6px 10px; font-size: 18px; color: var(--muted); } .chat .del:hover { color: #f87171; }
   #sideBtn { display: none; }
-  @media (min-width: 1100px) { body { padding-left: 292px; } }
-  @media (max-width: 1099px) { #side:not(.open) { display: none; } #sideBtn { display: inline-flex; } }
+  /* Wide screens: the sidebar's New chat sits in line with the header buttons, so the header's own one is hidden. */
+  @media (min-width: 1100px) { body { padding-left: 284px; } #new { display: none; } }
+  @media (max-width: 1099px) { #side:not(.open) { display: none; } #sideBtn { display: inline-flex; }
+    #side { padding: 10px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; } }
   @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
   @keyframes blink { 0%, 80%, 100% { opacity: .25; transform: scale(.8); } 40% { opacity: 1; transform: scale(1); } }
   @keyframes pulse { 50% { opacity: .35; } }
