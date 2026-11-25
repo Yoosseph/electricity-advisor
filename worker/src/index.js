@@ -1470,6 +1470,12 @@ ${BASE_CSS}
   .icon:hover { color: var(--violet); border-color: var(--violet); transform: rotate(45deg); }
   .logo { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 10px; color: var(--bg);
     background: var(--sky); box-shadow: 0 4px 16px rgba(125, 211, 252, .25); }
+  header .logo { color: #facc15; }
+  /* The newest answer's bolt fills up with yellow from the bottom, over and over. */
+  .bot:last-child .logo { position: relative; }
+  .bot:last-child .logo::after { content: ""; position: absolute; inset: 7px; animation: charge 1.6s ease-in infinite;
+    background: linear-gradient(to top, #facc15 50%, transparent 50%) 0 0 / 100% 200% no-repeat;
+    mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M13 2 4 14h7l-1 8 9-12h-7z'/></svg>") center / contain no-repeat; }
   .ghost { display: inline-flex; align-items: center; gap: 6px; height: 36px; border: 1px solid var(--line); background: var(--card); color: var(--text);
     border-radius: 10px; padding: 0 12px; font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; transition: border-color .15s, color .15s; }
   .ghost:hover { border-color: var(--violet); color: var(--violet); }
@@ -1595,16 +1601,36 @@ ${BASE_CSS}
   #mic { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border: 0; border-radius: 12px; background: none; color: var(--muted); cursor: pointer; }
   #mic:hover { color: var(--text); }
   #mic.rec { background: var(--brand); color: #fff; } #mic.listen { animation: pulse 1.2s infinite; }
+  #side { position: fixed; inset: 0 auto 0 0; z-index: 20; display: flex; flex-direction: column; gap: 8px; width: 260px; padding: 14px 10px;
+    box-sizing: border-box; background: var(--card); border-right: 1px solid var(--line); }
+  #side .ghost { justify-content: center; } #clear { color: var(--muted); }
+  #chats { flex: 1; display: grid; align-content: start; gap: 2px; overflow-y: auto; }
+  .chat { display: flex; align-items: center; border-radius: 8px; }
+  .chat:hover, .chat.on { background: color-mix(in srgb, var(--sky) 10%, transparent); }
+  .chat button { border: 0; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+  .chat .open { flex: 1; min-width: 0; padding: 7px 10px; font-size: 14px; }
+  .chat .open span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .chat small { font-size: 12px; color: var(--muted); }
+  .chat .del { padding: 6px 10px; font-size: 18px; color: var(--muted); } .chat .del:hover { color: #f87171; }
+  #sideBtn { display: none; }
+  @media (min-width: 1100px) { body { padding-left: 260px; } }
+  @media (max-width: 1099px) { #side:not(.open) { display: none; } #sideBtn { display: inline-flex; } }
   @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
   @keyframes blink { 0%, 80%, 100% { opacity: .25; transform: scale(.8); } 40% { opacity: 1; transform: scale(1); } }
   @keyframes pulse { 50% { opacity: .35; } }
+  @keyframes charge { to { background-position: 0 100%; } }
   @media (max-width: 560px) { .chips, .today { grid-template-columns: 1fr 1fr; } .bars { grid-column: 1 / -1; } .chips { grid-template-columns: 1fr; }
     .brand span:not(.logo) { display: none; } .zone svg { height: 90px; } #new span { display: none; } }
 </style>
 </head>
 <body>
+<aside id="side">
+  <button class="ghost" id="newSide">{PLUS}<span>New chat</span></button>
+  <div id="chats"></div>
+  <button class="ghost" id="clear">Clear all chats</button>
+</aside>
 <header><div class="wrap">
-  <div class="brand"><span class="logo">{BOLT}</span><span>Electrosave</span></div>
+  <div class="brand"><button class="ghost" id="sideBtn" aria-label="Chats" title="Chats">{LIST}</button><span class="logo">{BOLT}</span><span>Electrosave</span></div>
   <nav>
     <button class="ghost" id="rules">Docs</button>
     <button class="ghost" id="new">{PLUS}<span>New chat</span></button>
@@ -1901,13 +1927,9 @@ mic.onclick = async () => {
 text.oninput = grow;
 text.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); } };
 document.querySelectorAll(".chips button").forEach((b) => b.onclick = () => ask(b.lastChild.textContent));
-$("new").onclick = () => {
-  if (busy) return;
-  messages = [];
-  save();
-  thread.querySelectorAll(".user, .bot").forEach((e) => e.remove());
-  text.focus();
-};
+$("new").onclick = $("newSide").onclick = () => openChat(null);
+$("clear").onclick = () => { if (!busy && chats.length && confirm("Delete all chats?")) { chats = []; openChat(null); } };
+$("sideBtn").onclick = () => $("side").classList.toggle("open");
 $("rules").onclick = async () => {
   $("rulesBox").showModal();
   if ($("rulesList").dataset.loaded) return;
@@ -2019,12 +2041,38 @@ llmMenu.onclick = (e) => {
 };
 document.addEventListener("click", (e) => { if (!e.target.closest(".picker")) showMenu(false); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") showMenu(false); });
-// The chat is kept for this browser tab (sessionStorage), so it is still there after a visit to Settings.
+// Chats are kept in this browser (localStorage), newest first, each named by its first question. The open chat is kept
+// for the tab (sessionStorage), so a refresh or a visit to Settings comes back to it.
+let chats = [], current = null;
+try { chats = JSON.parse(localStorage.getItem("chats")) || []; current = sessionStorage.getItem("chat"); } catch {}
 function save() {
-  try { sessionStorage.setItem("chat", JSON.stringify(messages)); } catch {}
+  if (messages.length) {
+    let chat = chats.find((c) => c.id === current);
+    if (!chat) chats.unshift(chat = { id: current = Date.now().toString(36), title: messages[0].content.slice(0, 80), time: new Date().toISOString() });
+    chat.messages = messages;
+  }
+  try { localStorage.setItem("chats", JSON.stringify(chats)); sessionStorage.setItem("chat", current || ""); } catch {}
+  $("chats").replaceChildren(...chats.map((c) => {
+    const row = el("div", "chat" + (c.id === current ? " on" : "")), open = el("button", "open"), del = el("button", "del", "&times;");
+    open.append(Object.assign(el("span"), { textContent: c.title }),
+      Object.assign(el("small"), { textContent: new Date(c.time).toLocaleString("sv-SE", { dateStyle: "short", timeStyle: "short" }) }));
+    open.onclick = () => openChat(c.id);
+    Object.assign(del, { title: "Delete chat", ariaLabel: "Delete chat" });
+    del.onclick = () => {
+      if (busy) return;
+      chats = chats.filter((x) => x !== c);
+      c.id === current ? openChat(null) : save();
+    };
+    row.append(open, del);
+    return row;
+  }));
 }
-function restore() {
-  try { messages = JSON.parse(sessionStorage.getItem("chat")) || []; } catch {}
+// Shows a saved chat, or a new empty one for null.
+function openChat(id) {
+  if (busy) return;
+  current = id;
+  messages = chats.find((c) => c.id === id)?.messages || [];
+  thread.querySelectorAll(".user, .bot").forEach((e) => e.remove());
   for (const m of messages) {
     if (m.role === "user") { thread.append(Object.assign(el("div", "user"), { textContent: m.content })); continue; }
     const bot = el("div", "bot", '<span class="logo">' + BOLT + '</span><div class="body"><div class="answer"></div></div>');
@@ -2033,9 +2081,12 @@ function restore() {
     if (m.meta) bot.querySelector(".body").append(el("div", "meta", m.meta));
     thread.append(bot);
   }
+  save();
+  $("side").classList.remove("open");
   scroll();
+  text.focus();
 }
-restore();
+openChat(current);
 loadToday().catch(() => {});
 loadUntil().catch(() => {});
 text.focus();
