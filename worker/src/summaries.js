@@ -32,12 +32,12 @@ function hoursInDay(day) {
   return n;
 }
 
-// One day's summary. points: the day's hours in time order, [{t, time, price}]. before: confirmed points per
+// One day's summary. points: the day's hours in time order, [{t, time, price}] (a forecast's with low and high). before: confirmed points per
 // Swedish day, for the comparison with the 7 and 30 days before.
 function summarize(day, points, before) {
   const prices = points.map((p) => p.price);
   const avg = mean(prices);
-  const ranked = [...points].sort((a, b) => a.price - b.price || a.t - b.t).map(({ time, price }) => ({ time, price }));
+  const ranked = [...points].sort((a, b) => a.price - b.price || a.t - b.t).map(({ t, ...p }) => p);
 
   const windows = [];
   for (let h = 1; h <= MAX_WINDOW; h++) {
@@ -94,12 +94,12 @@ export async function summarizeForecast(env, model, days, zone = DEFAULT_ZONE) {
   days = [...new Set(days)].sort();
   if (!days.length) return [];
   const { results } = await env.DB.prepare(
-    `SELECT time_utc, "SEK_per_kWh" AS price FROM ${table("forecasts", zone)} WHERE model = ?1 AND time_utc >= ?2 AND time_utc <= ?3 ORDER BY time_utc`
+    `SELECT * FROM ${table("forecasts", zone)} WHERE model = ?1 AND time_utc >= ?2 AND time_utc <= ?3 ORDER BY time_utc`  // * : low and high may not exist yet
   ).bind(model, utcFrom(days[0]), utcTo(days.at(-1))).all();
   const points = {};
   for (const r of results) {
     const t = Date.parse(r.time_utc);
-    (points[localDay(t)] ||= []).push({ t, time: localTime(t), price: r.price });
+    (points[localDay(t)] ||= []).push({ t, time: localTime(t), price: r.SEK_per_kWh, ...(r.low == null ? {} : { low: r.low, high: r.high }) });
   }
   const done = days.filter((d) => points[d]?.length);
   if (!done.length) return [];

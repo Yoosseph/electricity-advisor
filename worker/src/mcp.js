@@ -14,6 +14,8 @@ const STALE_HOURS = 3;  // an older answer comes with a note that it may be out 
 const TZ = "Europe/Stockholm";
 const unit = (zone) => `SEK/kWh, ${zone} spot price excl. VAT and fees, times in Swedish time`;
 const local = (t) => new Date(t).toLocaleString("sv-SE", { timeZone: TZ }).slice(0, 16);
+// On every result with prices that are not published yet, so the model never calls a forecast confirmed.
+const FORECAST_LABEL = "Forecast, not confirmed prices: call every price here a forecast, never confirmed, and give it with its low–high range.";
 
 // Hourly measurements in D1 that get_history can read: column, unit, where the values come from (in this zone).
 const MEASURE_COLUMNS = { price: "SEK_per_kWh", temperature: "Temperature", wind_speed: "Wind Speed", cloud_cover: "Cloud Coverage",
@@ -61,7 +63,8 @@ const TOOL_LIST = [
   {
     name: "get_prices",
     description: "Confirmed electricity spot prices of one bidding zone for one Swedish calendar day, one value per hour. " +
-      "Tomorrow's prices are published around 13:00 Swedish time.",
+      "Tomorrow's prices are published around 13:00 Swedish time. For a day without confirmed prices it returns the released " +
+      "forecast of that day instead (kind forecast, with low and high).",
     inputSchema: {
       type: "object",
       properties: { date: { type: "string", description: "Swedish date YYYY-MM-DD. Default: today." } },
@@ -266,6 +269,12 @@ async function getPrices(env, { date, zone }) {
     `SELECT "Time", "SEK_per_kWh" FROM ${table("hourly", zone)} WHERE time_utc >= ?1 AND time_utc <= ?2 AND "SEK_per_kWh" IS NOT NULL ORDER BY time_utc`
   ).bind(from, day + "T23:00:00Z").all();
   const prices = results.filter((r) => r.Time.startsWith(day)).map((r) => ({ time: r.Time.replace("T", " ").slice(0, 16), price: r.SEK_per_kWh }));
+  if (!prices.length) {  // not published (yet): the day's forecast, labelled as one
+    const f = await forecastPrices(env, { hours: MAX_FORECAST_HOURS, zone }).catch(() => null);
+    const hours = f?.forecast.filter((p) => p.time.startsWith(day)) || [];
+    if (hours.length) return { kind: "forecast", zone, unit: f.unit, date: day, label: FORECAST_LABEL, model: f.model,
+      last_confirmed_hour: f.last_confirmed_hour, ...(f.interval ? { interval: f.interval } : {}), ...(f.warning ? { warning: f.warning } : {}), prices: hours };
+  }
   return {
     kind: "confirmed", zone, unit: unit(zone), date: day, source: "elprisetjustnu.se (Nord Pool day-ahead)", prices,
     ...(prices.length ? {} : { note: "No prices for this day. Tomorrow's prices are published around 13:00." }),
@@ -317,9 +326,10 @@ async function forecastPrices(env, { hours = 24, model, zone }) {
 
   const metrics = await validationMetrics(env, zone);
   const mae = (m) => metrics[m]?.MAE;
+  const ranged = await rangedModels(env, zone, last);
   const pick = model
     ? released.find((r) => r.model === model)
-    : released.reduce((a, b) => ((mae(b.model) ?? Infinity) < (mae(a.model) ?? Infinity) ? b : a));
+    : best(released, ranged, mae);
   if (!pick) throw new Error("No released forecast for model " + model + ". Released: " + released.map((r) => r.model).join(", "));
 
   const { results: all } = await env.DB.prepare(
@@ -335,7 +345,7 @@ async function forecastPrices(env, { hours = 24, model, zone }) {
   ];
   const interval = results.some((r) => r.low != null);
   return {
-    kind: "forecast", zone, unit: unit(zone), model: pick.model, model_version: pick.version, validation_MAE: mae(pick.model) ?? null,
+    kind: "forecast", label: FORECAST_LABEL, zone, unit: unit(zone), model: pick.model, model_version: pick.version, validation_MAE: mae(pick.model) ?? null,
     created: local(pick.created_at), last_confirmed_hour: local(last), last_forecast_hour: local(pick.until), days,
     ...(warning ? { warning } : {}), ...(notes.length ? { note: notes.join(" ") } : {}),
     other_models: released.map((r) => r.model).filter((m) => m !== pick.model),
@@ -344,6 +354,23 @@ async function forecastPrices(env, { hours = 24, model, zone }) {
       ...(r.low == null ? {} : { low: r.low, high: r.high }) })),
   };
 }
+
+// The models with a calibrated range (low and high) in their forecast after this hour; a table without the columns has none.
+async function rangedModels(env, zone, after) {
+  try {
+    const { results } = await env.DB.prepare(`SELECT DISTINCT model FROM ${table("forecasts", zone)} WHERE time_utc > ?1 AND low IS NOT NULL`).bind(after).all();
+    return new Set(results.map((r) => r.model));
+  } catch (e) {
+    if (!/no such column/.test(e.message)) throw e;
+    return new Set();
+  }
+}
+
+// The default forecast: the lowest validation MAE among the models with a range, or among all if none has one.
+const best = (rows, ranged, mae) => {
+  const pool = rows.filter((r) => ranged.has(r.model));
+  return (pool.length ? pool : rows).reduce((a, b) => ((mae(b.model) ?? Infinity) < (mae(a.model) ?? Infinity) ? b : a));
+};
 
 // Latest validation metrics per model in this zone, from the runs on /models (newest first; test runs are ignored).
 async function validationMetrics(env, zone) {
@@ -377,13 +404,14 @@ async function storedSummary(env, { date, model, zone }) {
     throw new Error(`No released forecast of ${model} for ${day}.` + (forecasts.length ? " Released: " + forecasts.map((r) => r.model).join(", ") : ""));
   if (!row && forecasts.length) {
     const mae = await validationMae(env, zone);
-    row = forecasts.reduce((a, b) => ((mae[b.model] ?? Infinity) < (mae[a.model] ?? Infinity) ? b : a));
+    const ranged = new Set(forecasts.filter((r) => JSON.parse(r.summary).min?.low != null).map((r) => r.model));
+    row = best(forecasts, ranged, (m) => mae[m]);
   }
   if (!row) throw new Error(`No released prices or forecast for ${day}. Tomorrow's prices are published around 13:00, forecasts around 13:45.`);
   const s = JSON.parse(row.summary);
   return [{
     kind: row.kind, zone, date: day, unit: unit(zone),
-    ...(row.kind === "forecast" ? { model: row.model, note: "Model estimate, not market prices.", ...await forecastLead(env, row.model, day, zone) }
+    ...(row.kind === "forecast" ? { label: FORECAST_LABEL, model: row.model, ...await forecastLead(env, row.model, day, zone) }
       : { source: "elprisetjustnu.se (Nord Pool day-ahead)" }),
     computed: local(row.created_at), hours: s.hours, ...(s.complete ? {} : { incomplete: `Covers only ${s.hours} hours of this day.` }),
   }, s];
