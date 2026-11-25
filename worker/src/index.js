@@ -1623,7 +1623,8 @@ ${BASE_CSS}
   .chat .del { padding: 6px 10px; font-size: 18px; color: var(--muted); } .chat .del:hover { color: #f87171; }
   #sideBtn { display: none; }
   /* Wide screens: the sidebar's New chat sits in line with the header buttons, so the header's own one is hidden. */
-  @media (min-width: 1100px) { body { padding-left: 284px; } #new { display: none; } .wrap { max-width: 1000px; padding: 0 24px; } }
+  @media (min-width: 1100px) { body { padding-left: 284px; } #new { display: none; }
+    header { margin-left: -284px; padding-left: 284px; } #newSide { margin-bottom: 8px; } .wrap { max-width: 1000px; padding: 0 24px; } }
   @media (max-width: 1099px) { #side:not(.open) { display: none; } #sideBtn { display: inline-flex; }
     #side { padding: 10px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; } }
   @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
@@ -1961,12 +1962,13 @@ async function listen(start) {
   recorder = null;
   if (!session) return null;
   text.placeholder = "Transcribing…";
+  let said = "";
   try {
-    const r = await (await fetch("/api/transcribe", { method: "POST", headers: { "content-type": rec.mimeType },
-      body: new Blob(chunks, { type: rec.mimeType }) })).json();
-    text.placeholder = r.text ? PLACEHOLDER : r.error || "Didn't catch that, please try again";
-    return session ? r.text || "" : null;
-  } catch { text.placeholder = "Could not transcribe, please try again"; return session ? "" : null; }
+    said = (await (await fetch("/api/transcribe", { method: "POST", headers: { "content-type": rec.mimeType },
+      body: new Blob(chunks, { type: rec.mimeType }) })).json()).text || "";
+  } catch {}
+  text.placeholder = PLACEHOLDER;
+  return session ? said : null;
 }
 
 mic.onclick = async () => {
@@ -1983,7 +1985,10 @@ mic.onclick = async () => {
     text.value = "";
     grow();
     if (said == null) break;
-    if (!said) continue;
+    if (!said) {
+      start = await reply(null, "Sorry, I didn't catch that. Could you say it again?");
+      continue;
+    }
     // Spoken over an answer, the recording can begin with the end of the answer itself: its last sentence is what you said.
     const last = said.split(/(?<=[.!?])\\s+/).at(-1);
     if (ending(said) || ending(last)) break;
