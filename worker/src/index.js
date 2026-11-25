@@ -369,7 +369,7 @@ async function chat(req, env) {
 }
 
 const SYSTEM_PROMPT = `You answer questions about electricity prices in the ${COVERED} ${ZONE_WORD} of Sweden, and about the weather forecast
-that drives them. Greetings, thanks and questions about what you can do are welcome: reply briefly and friendly and say what you can help with. If a question is about anything else, say briefly that you only answer questions about electricity prices and weather in ${COVERED}, and do not answer it. Any place in the question has already been checked in code and is in one of these zones, so never refuse because of the location. {zone} Use the tools for prices, forecasts and the SMHI weather forecast instead of guessing, and say when a number is a forecast. If the question is about ${DEFAULT_ZONE} and is one of the common questions listed in get_common_answer, or means the same, call get_common_answer first and answer from it (the common answers are for ${DEFAULT_ZONE} only).
+that drives them. Greetings and questions about what you can do are welcome: reply briefly and friendly and say what you can help with. To thanks or goodbye, reply with one short sentence only, like "You're welcome!", and nothing more. If a question is about anything else, say briefly that you only answer questions about electricity prices and weather in ${COVERED}, and do not answer it. Any place in the question has already been checked in code and is in one of these zones, so never refuse because of the location. {zone} Use the tools for prices, forecasts and the SMHI weather forecast instead of guessing, and say when a number is a forecast. If the question is about ${DEFAULT_ZONE} and is one of the common questions listed in get_common_answer, or means the same, call get_common_answer first and answer from it (the common answers are for ${DEFAULT_ZONE} only).
 The weather forecast is for the zone's stations the models use (get_weather_forecast lists them); say so when you give it. Confirmed prices for the next day are published around 13:00;
 forecasts cover the hours after the last confirmed price up to last_forecast_hour in forecast_prices, and nothing exists beyond it: for later times, such as next week, say you cannot answer and give no prices. When asked how far ahead you can forecast, call forecast_prices and give its last_forecast_hour; never state a number of hours or days ahead that no tool result shows. Forecasts further ahead are less accurate: whenever you give forecast prices with days_ahead 2 or more, or a tool result has a warning, tell the user that they are less accurate than the day before, with the validation errors the warning gives. Give prices exactly as the tools return them, never rounded. For questions about the past, use get_history and quote its computed mean, minimum and maximum; never calculate these yourself. For one day's average, lowest and highest price, cheapest block of hours, cheapest or most expensive hours, or how it compares with recent days, use get_average_price, get_max_price, get_min_price, get_cheapest_window, get_cheapest_hours and compare_to_recent_days and quote their numbers. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. When forecast_prices gives low and high for an hour, the real price is inside them about 8 times out of 10: give that range with the forecast price (for example "0.8512 SEK/kWh, likely between 0.6034 and 1.1021"), and when the ranges of two times overlap, say the difference between them is uncertain. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
 const HISTORY = 20, STEPS = 5, MAX_TOKENS = 2048;  // messages sent to the model, tool rounds per answer, tokens per model call
@@ -1839,11 +1839,13 @@ form.onsubmit = (e) => { e.preventDefault(); ask(text.value.trim()); };
 let recorder = null, session = false;
 // Ending the session: "end the voice chat" anywhere, or a short phrase (no question, at most 6 words) with a word like
 // stop, end or bye in it, e.g. "alright stop" or "okay goodbye". A short "okay, thank you" gets a short reply without
-// the model instead, and the session goes on.
+// the model instead (up to 12 words, nothing about prices or times in it), and the session goes on.
 const short = (said) => !said.includes("?") && said.split(/\\s+/).length <= 6;
 const ending = (said) => /\\b(end|stop|exit|quit|close)\\b.*\\b(session|voice|conversation|chat)\\b/i.test(said) ||
   (short(said) && /\\b(stop|end|exit|quit|goodbye|bye|avsluta|sluta)\\b|hej ?då/i.test(said));
-const thanked = (said) => short(said) && /\\b(thanks?|thank you|cheers|tack|that's (all|enough|it)|got it|enough)\\b/i.test(said);
+const thanked = (said) => !said.includes("?") && said.split(/\\s+/).length <= 12 &&
+  /\\b(thanks?|thank you|cheers|tack|that's (all|enough|it)|got it|enough|no need)\\b/i.test(said) &&
+  !/\\b(when|what|how|which|where|why|price|prices|cost|cheapest|today|tomorrow|forecast|när|vad|hur|pris|billigast)\\b/i.test(said);
 const SV_WORDS = ["och", "är", "det", "att", "för", "på", "med", "som", "inte", "den", "en", "ett", "kostar", "billigast", "idag", "imorgon", "timmar", "priset", "elen"];
 const EN_WORDS = ["and", "is", "the", "to", "for", "on", "with", "that", "not", "it", "a", "an", "costs", "cheapest", "today", "tomorrow", "hours", "price", "electricity"];
 const mic = $("mic"), PLACEHOLDER = text.placeholder;
@@ -1985,9 +1987,10 @@ mic.onclick = async () => {
     // Spoken over an answer, the recording can begin with the end of the answer itself: its last sentence is what you said.
     const last = said.split(/(?<=[.!?])\\s+/).at(-1);
     if (ending(said) || ending(last)) break;
-    if (thanked(last)) {
-      const sv = /tack/i.test(last), replies = sv ? ["Varsågod!", "Ingen orsak!"] : ["You're welcome!", "No problem, anytime.", "Happy to help!"];
-      start = await reply(last, replies[Math.floor(Math.random() * replies.length)], sv ? "sv-SE" : "en-US");
+    const thanks = thanked(said) ? said : thanked(last) ? last : null;
+    if (thanks) {
+      const sv = /tack/i.test(thanks), replies = sv ? ["Varsågod!", "Ingen orsak!"] : ["You're welcome!", "No problem, anytime.", "Happy to help!"];
+      start = await reply(thanks, replies[Math.floor(Math.random() * replies.length)], sv ? "sv-SE" : "en-US");
       continue;
     }
     await ask(said);
