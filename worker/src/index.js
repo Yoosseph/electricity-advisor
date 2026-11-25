@@ -1915,13 +1915,14 @@ function hush() {
 }
 
 // While an answer is read aloud: speaking over it (loud in 2 of the last 4 tenths of a second) stops it. The mic also hears the answer from the speakers, so
-// its usual level is tracked and only sound clearly louder than that counts as you.
+// its usual level is tracked and only sound clearly louder than that counts as you. Recording starts at the first loud
+// moment, so when it was you, the start of what you said is kept: the recording is handed on to listen() as this turn's.
 async function speaking() {
   let stream = null;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true } }); } catch {}
   const input = stream && meter(stream);
   const recent = [];  // whether each of the last 4 samples (0.4 s) was loud: speech has gaps between syllables
-  let echo = 0.01, learned = 0, done = false;
+  let echo = 0.01, learned = 0, done = false, rec = null, chunks = [];
   talk.then(() => { done = true; });
   while (session && !done) {
     await new Promise((r) => setTimeout(r, 100));
@@ -1932,22 +1933,34 @@ async function speaking() {
     recent.push(loud);
     if (recent.length > 4) recent.shift();
     if (audible && !loud) echo = echo * 0.9 + level * 0.1;
+    if (loud && !rec) {
+      const got = chunks = [];
+      rec = recorder = new MediaRecorder(stream);
+      rec.ondataavailable = (e) => got.push(e.data);
+      rec.start();
+    }
+    if (rec && !recent.some(Boolean)) { rec.stop(); rec = recorder = null; }  // only a noise: forget it
     if (recent.filter(Boolean).length >= 2) { hush(); break; }
   }
   input?.close();
+  if (session && rec) return { stream, rec, chunks };
+  rec?.stop();
+  recorder = null;
   stream?.getTracks().forEach((t) => t.stop());
 }
 
 // One turn: records until 1.5 s of silence after speech and returns the transcript ("" if nothing was caught), or null
-// if the mic is blocked or the session was ended meanwhile.
-async function listen() {
-  let stream;
-  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
-  catch { text.placeholder = "Microphone access was blocked"; return null; }
-  const rec = recorder = new MediaRecorder(stream), chunks = [];
-  rec.ondataavailable = (e) => chunks.push(e.data);
+// if the mic is blocked or the session was ended meanwhile. start is the recording speaking() began when you spoke over it.
+async function listen(start) {
+  let stream = start?.stream;
+  if (!stream) {
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+    catch { text.placeholder = "Microphone access was blocked"; return null; }
+  }
+  const rec = recorder = start?.rec || new MediaRecorder(stream), chunks = start?.chunks || [];
+  if (!start) rec.ondataavailable = (e) => chunks.push(e.data);
   const input = meter(stream);
-  let heard = false, quietSince = 0;
+  let heard = !!start, quietSince = Date.now();
   const tick = setInterval(() => {
     if (input.level() > 0.02) { heard = true; quietSince = Date.now(); }
     else if (heard && Date.now() - quietSince > 1500 && rec.state === "recording") rec.stop();
@@ -1960,7 +1973,7 @@ async function listen() {
     live.start();
   }
   mic.classList.add("listen");
-  await new Promise((done) => { rec.onstop = done; rec.start(); });
+  await new Promise((done) => { rec.onstop = done; if (rec.state === "inactive") rec.start(); });
   mic.classList.remove("listen");
   clearInterval(tick);
   live?.abort();
@@ -1986,21 +1999,24 @@ mic.onclick = async () => {
   mic.classList.add("rec");
   text.placeholder = PLACEHOLDER;
   hush();
-  await reply(null, "Hi, I can help you with electricity forecasts. What would you like to know?");
+  let start = await reply(null, "Hi, I can help you with electricity forecasts. What would you like to know?");
   while (session) {
-    const said = await listen();
+    const said = await listen(start);
+    start = null;
     text.value = "";
     grow();
     if (said == null) break;
     if (!said) continue;
-    if (ending(said)) break;
-    if (thanked(said)) {
-      const sv = /tack/i.test(said), replies = sv ? ["Varsågod!", "Ingen orsak!"] : ["You're welcome!", "No problem, anytime.", "Happy to help!"];
-      await reply(said, replies[Math.floor(Math.random() * replies.length)], sv ? "sv-SE" : "en-US");
+    // Spoken over an answer, the recording can begin with the end of the answer itself: its last sentence is what you said.
+    const last = said.split(/(?<=[.!?])\\s+/).at(-1);
+    if (ending(said) || ending(last)) break;
+    if (thanked(last)) {
+      const sv = /tack/i.test(last), replies = sv ? ["Varsågod!", "Ingen orsak!"] : ["You're welcome!", "No problem, anytime.", "Happy to help!"];
+      start = await reply(last, replies[Math.floor(Math.random() * replies.length)], sv ? "sv-SE" : "en-US");
       continue;
     }
     await ask(said);
-    await speaking();
+    start = await speaking();
   }
   session = false;
   voice = null;
@@ -2014,7 +2030,7 @@ async function reply(said, answer, lang) {
   save();
   scroll();
   talk = say(answer, lang);
-  await speaking();
+  return speaking();
 }
 
 // The end of a voice session: a small note in the chat and a short beep.
@@ -2198,9 +2214,10 @@ function show(m) {
   if (m.meta) bot.querySelector(".body").append(el("div", "meta", m.meta));
   thread.append(bot);
 }
-// Shows a saved chat, or a new empty one for null.
+// Shows a saved chat, or a new empty one for null. A running voice session ends first.
 function openChat(id) {
   if (busy) return;
+  if (session) mic.click();
   current = id;
   messages = chats.find((c) => c.id === id)?.messages || [];
   thread.querySelectorAll(".user, .bot, .notice").forEach((e) => e.remove());
