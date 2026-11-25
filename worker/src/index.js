@@ -1848,8 +1848,8 @@ async function loadUntil() {
 form.onsubmit = (e) => { e.preventDefault(); ask(text.value.trim()); };
 
 // Voice mode: click the voice button to talk back and forth. Each turn the words fill the input box as you speak (the browser's
-// own speech recognition, where it has one); after 2 s of silence the recording is transcribed by /api/transcribe and sent,
-// the answer is read aloud and it listens again. Click it again, or say e.g. "end the session", to stop.
+// own speech recognition, where it has one); after 1.5 s of silence the recording is transcribed by /api/transcribe and sent,
+// the answer is read aloud (speaking over it stops it) and it listens again. Click it again, or say e.g. "end the session", to stop.
 let recorder = null, voice = null, session = false;
 const END = /\b(end|stop|exit|quit|close)\b.*\b(session|voice|conversation|chat)\b|\b(avsluta|sluta)\b|^(bye|goodbye|hej ?då)\W*$/i;
 const SV_WORDS = ["och", "är", "det", "att", "för", "på", "med", "som", "inte", "den", "en", "ett", "kostar", "billigast", "idag", "imorgon", "timmar", "priset", "elen"];
@@ -1857,7 +1857,34 @@ const EN_WORDS = ["and", "is", "the", "to", "for", "on", "with", "that", "not", 
 const mic = $("mic"), PLACEHOLDER = text.placeholder;
 mic.hidden = !(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
 
-// One turn: records until 2 s of silence after speech and returns the transcript ("" if nothing was caught), or null
+// The mic's loudness right now (RMS, 0 to 1), and a way to release it.
+function meter(stream) {
+  const audio = new AudioContext(), node = audio.createAnalyser(), samples = new Float32Array(node.fftSize);
+  audio.createMediaStreamSource(stream).connect(node);
+  return {
+    level: () => { node.getFloatTimeDomainData(samples); return Math.sqrt(samples.reduce((sum, x) => sum + x * x, 0) / samples.length); },
+    close: () => audio.close(),
+  };
+}
+
+// While an answer is read aloud: speaking over it for 0.3 s stops it. The level needed is higher than for a question,
+// so the answer coming out of the speakers rarely counts as you.
+async function speaking() {
+  let stream = null;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true } }); } catch {}
+  const input = stream && meter(stream);
+  let loudSince = 0;
+  while (session && (window.speechSynthesis?.speaking || window.speechSynthesis?.pending)) {
+    await new Promise((r) => setTimeout(r, 100));
+    if (!input || input.level() < 0.06) loudSince = 0;
+    else if (!loudSince) loudSince = Date.now();
+    else if (Date.now() - loudSince > 300) speechSynthesis.cancel();
+  }
+  input?.close();
+  stream?.getTracks().forEach((t) => t.stop());
+}
+
+// One turn: records until 1.5 s of silence after speech and returns the transcript ("" if nothing was caught), or null
 // if the mic is blocked or the session was ended meanwhile.
 async function listen() {
   let stream;
@@ -1865,14 +1892,11 @@ async function listen() {
   catch { text.placeholder = "Microphone access was blocked"; return null; }
   const rec = recorder = new MediaRecorder(stream), chunks = [];
   rec.ondataavailable = (e) => chunks.push(e.data);
-  const audio = new AudioContext(), meter = audio.createAnalyser(), samples = new Float32Array(meter.fftSize);
-  audio.createMediaStreamSource(stream).connect(meter);
+  const input = meter(stream);
   let heard = false, quietSince = 0;
   const tick = setInterval(() => {
-    meter.getFloatTimeDomainData(samples);
-    const level = Math.sqrt(samples.reduce((sum, x) => sum + x * x, 0) / samples.length);
-    if (level > 0.02) { heard = true; quietSince = Date.now(); }
-    else if (heard && Date.now() - quietSince > 2000 && rec.state === "recording") rec.stop();
+    if (input.level() > 0.02) { heard = true; quietSince = Date.now(); }
+    else if (heard && Date.now() - quietSince > 1500 && rec.state === "recording") rec.stop();
   }, 100);
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition, live = Recognition && new Recognition();
   if (live) {
@@ -1886,7 +1910,7 @@ async function listen() {
   mic.classList.remove("listen");
   clearInterval(tick);
   live?.abort();
-  audio.close();
+  input.close();
   stream.getTracks().forEach((t) => t.stop());
   recorder = null;
   if (!session) return null;
@@ -1918,7 +1942,7 @@ mic.onclick = async () => {
     if (!said) continue;
     if (END.test(said)) { window.speechSynthesis?.speak(new SpeechSynthesisUtterance("Voice session ended.")); break; }
     await ask(said);
-    while (session && (window.speechSynthesis?.speaking || window.speechSynthesis?.pending)) await new Promise((r) => setTimeout(r, 200));
+    await speaking();
   }
   session = false;
   voice = null;
