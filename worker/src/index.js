@@ -1470,6 +1470,12 @@ ${BASE_CSS}
   .icon:hover { color: var(--violet); border-color: var(--violet); transform: rotate(45deg); }
   .logo { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 10px; color: var(--bg);
     background: var(--sky); box-shadow: 0 4px 16px rgba(125, 211, 252, .25); }
+  header .logo { color: #facc15; }
+  /* The newest answer's bolt fills up with yellow from the bottom, over and over. */
+  .bot:last-child .logo { position: relative; }
+  .bot:last-child .logo::after { content: ""; position: absolute; inset: 7px; animation: charge 1.6s ease-in infinite;
+    background: linear-gradient(to top, #facc15 50%, transparent 50%) 0 0 / 100% 200% no-repeat;
+    mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M13 2 4 14h7l-1 8 9-12h-7z'/></svg>") center / contain no-repeat; }
   .ghost { display: inline-flex; align-items: center; gap: 6px; height: 36px; border: 1px solid var(--line); background: var(--card); color: var(--text);
     border-radius: 10px; padding: 0 12px; font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; transition: border-color .15s, color .15s; }
   .ghost:hover { border-color: var(--violet); color: var(--violet); }
@@ -1612,6 +1618,7 @@ ${BASE_CSS}
   @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
   @keyframes blink { 0%, 80%, 100% { opacity: .25; transform: scale(.8); } 40% { opacity: 1; transform: scale(1); } }
   @keyframes pulse { 50% { opacity: .35; } }
+  @keyframes charge { to { background-position: 0 100%; } }
   @media (max-width: 560px) { .chips, .today { grid-template-columns: 1fr 1fr; } .bars { grid-column: 1 / -1; } .chips { grid-template-columns: 1fr; }
     .brand span:not(.logo) { display: none; } .zone svg { height: 90px; } #new span { display: none; } }
 </style>
