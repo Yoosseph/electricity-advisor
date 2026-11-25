@@ -389,8 +389,9 @@ async function chat(req, env) {
 const SYSTEM_PROMPT = `You answer questions about electricity prices in the ${COVERED} ${ZONE_WORD} of Sweden, and about the weather forecast
 that drives them. Greetings and questions about what you can do are welcome: reply briefly and friendly and say what you can help with. To thanks or goodbye, reply with one short sentence only, like "You're welcome!", and nothing more. If a question is about anything else, say briefly that you only answer questions about electricity prices and weather in ${COVERED}, and do not answer it. Any place in the question has already been checked in code and is in one of these zones, so never refuse because of the location. {zone} Use the tools for prices, forecasts and the SMHI weather forecast instead of guessing, and say when a number is a forecast. If the question is about ${DEFAULT_ZONE} and is one of the common questions listed in get_common_answer, or means the same, call get_common_answer first and answer from it (the common answers are for ${DEFAULT_ZONE} only).
 The weather forecast is for the zone's stations the models use (get_weather_forecast lists them); say so when you give it. Confirmed prices for the next day are published around 13:00;
-forecasts cover the hours after the last confirmed price up to last_forecast_hour in forecast_prices, and nothing exists beyond it: for later times, such as next week, say you cannot answer and give no prices. When asked how far ahead you can forecast, call forecast_prices and give its last_forecast_hour; never state a number of hours or days ahead that no tool result shows. Forecasts further ahead are less accurate: whenever you give forecast prices with days_ahead 2 or more, or a tool result has a warning, tell the user that they are less accurate than the day before, with the validation errors the warning gives. Give prices exactly as the tools return them, never rounded. For questions about the past, use get_history and quote its computed mean, minimum and maximum; never calculate these yourself. For one day's average, lowest and highest price, cheapest block of hours, cheapest or most expensive hours, or how it compares with recent days, use get_average_price, get_max_price, get_min_price, get_cheapest_window, get_cheapest_hours and compare_to_recent_days and quote their numbers. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. When forecast_prices gives low and high for an hour, the real price is inside them about 8 times out of 10: give that range with the forecast price (for example "0.8512 SEK/kWh, likely between 0.6034 and 1.1021"), and when the ranges of two times overlap, say the difference between them is uncertain. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
-const HISTORY = 20, STEPS = 5, MAX_TOKENS = 2048;  // messages sent to the model, tool rounds per answer, tokens per model call
+forecasts cover the hours after the last confirmed price up to last_forecast_hour in forecast_prices, and nothing exists beyond it: for later times, such as next week, say you cannot answer and give no prices. When asked how far ahead you can forecast, call forecast_prices and give its last_forecast_hour; never state a number of hours or days ahead that no tool result shows. Forecasts further ahead are less accurate: whenever you give forecast prices with days_ahead 2 or more, or a tool result has a warning, tell the user that they are less accurate than the day before, with the validation errors the warning gives. Give prices exactly as the tools return them, never rounded. For questions about the past, use get_history and quote its computed mean, minimum and maximum; never calculate these yourself. For one day's average, lowest and highest price, cheapest block of hours, cheapest or most expensive hours, or how it compares with recent days, use get_average_price, get_max_price, get_min_price, get_cheapest_window, get_cheapest_hours and compare_to_recent_days and quote their numbers. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. A price is confirmed only when its tool result has kind "confirmed"; call every other price a forecast. When a tool gives low and high for an hour, the real price is inside them about 8 times out of 10: give that range with the forecast price (for example "0.8512 SEK/kWh, likely between 0.6034 and 1.1021"), and when the ranges of two times overlap, say the difference between them is uncertain. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
+// Nemotron's thinking counts in max_tokens too; at 2048 it could run out mid-thought and answer nothing.
+const HISTORY = 20, STEPS = 5, MAX_TOKENS = 8192;  // messages sent to the model, tool rounds per answer, tokens per model call
 const OPENAI_MAX_TOKENS = 8192;  // OpenAI reasoning models count their reasoning in the output tokens too, so it needs more room
 
 // Example questions per tool, shown by the Docs button in the chat.
@@ -458,7 +459,9 @@ async function respond(env, messages, send, reasoning, llm) {
         ...(reasoning ? {} : { chat_template_kwargs: { enable_thinking: false, force_nonempty_content: true } }) }),
     });
     if (!r.ok) return send({ error: `The model could not answer (${r.status}): ${(await r.text()).slice(0, 300)}` });
-    const { content, calls } = await readModelStream(r.body, send);
+    const { content, calls, finish } = await readModelStream(r.body, send);
+    if (!calls.length && !content.trim() && finish === "length")
+      return send({ error: "The model ran out of room while thinking. Try again, or turn on Fast answers." });
     if (!calls.length) return;
     history.push({ role: "assistant", content, tool_calls: calls });
     for (const call of calls) {
@@ -549,7 +552,7 @@ async function readResponsesStream(body, send) {
 async function readModelStream(body, send) {
   const reader = body.pipeThrough(new TextDecoderStream()).getReader();
   const calls = [];
-  let content = "", buffer = "";
+  let content = "", buffer = "", finish = null;
   for (;;) {
     const { value, done } = await reader.read();
     if (done) break;
@@ -557,7 +560,9 @@ async function readModelStream(body, send) {
     buffer = lines.pop();
     for (const line of lines.map((l) => l.trim())) {
       if (!line.startsWith("data: ") || line === "data: [DONE]") continue;
-      const delta = JSON.parse(line.slice(6)).choices?.[0]?.delta || {};
+      const choice = JSON.parse(line.slice(6)).choices?.[0] || {};
+      if (choice.finish_reason) finish = choice.finish_reason;
+      const delta = choice.delta || {};
       const think = delta.reasoning_content || delta.reasoning;
       if (think) send({ think });
       if (delta.content) { content += delta.content; send({ text: delta.content }); }
@@ -569,7 +574,7 @@ async function readModelStream(body, send) {
       }
     }
   }
-  return { content, calls: calls.filter(Boolean) };
+  return { content, calls: calls.filter(Boolean), finish };
 }
 
 async function latest(env, zone) {
