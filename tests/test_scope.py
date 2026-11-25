@@ -35,6 +35,15 @@ class ScopeGate(unittest.TestCase):
     def test_unknown_place_asks(self):
         self.assertEqual(scope.check_scope("Price in Narnia tomorrow?")["status"], "clarify")
 
+    def test_misspelled_place_is_answered(self):
+        self.assertEqual(scope.check_scope("I live in Yönköping.")["zones"], ["SE3"])
+
+    def test_town_that_is_not_a_municipality_is_answered(self):
+        self.assertEqual(scope.check_scope("I live in Huskvarna")["zones"], ["SE3"])
+
+    def test_town_that_is_a_word_is_not_a_place(self):
+        self.assertEqual(scope.check_scope("Vad kostar elen ikväll?")["zones"], [])
+
     def test_zone_config_is_se3(self):
         self.assertEqual(scope.ZONES["zone"], "SE3")
 

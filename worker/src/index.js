@@ -57,17 +57,34 @@ const COVERED = ZONE_IDS.length > 1 ? ZONE_IDS.slice(0, -1).join(", ") + " and "
 const ZONE_WORD = ZONE_IDS.length > 1 ? "bidding zones" : "bidding zone";
 const ABSTAIN = `I can only answer questions about electricity prices in the ${COVERED} ${ZONE_WORD} of Sweden, so I can't answer this one.`;
 const CLARIFY = `Which municipality or city do you live in? I can only answer for the ${COVERED} ${ZONE_WORD} and need to check which one you are in.`;
+const CLARIFY_AGAIN = "Which municipality do you live in?";  // when the chat has already asked once
 const whole = (name, flags) => new RegExp(`(?<![\\p{L}\\d_])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\d_])`, flags);
 // "SE4", "SE 4", "elområde 4", "zone 4" -> SE4
 const ZONE_NAMES = /(?<![\p{L}\d_])(?:se\s?|elområde\s|elomrade\s|zone\s)([1-4])(?![\p{L}\d_])/giu;
+// a and b differ by at most one letter (added, removed or changed)
+const oneEdit = (a, b) => {
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  return [a.slice(i + 1) === b.slice(i + 1), a.slice(i) === b.slice(i + 1), a.slice(i + 1) === b.slice(i)].some(Boolean);
+};
+// A misspelled place ("Yönköping") counts as the place one letter away from it ("Jönköping").
+const startsSentence = (text, index) => { const before = text.slice(0, index).trimEnd(); return !before || ".!?".includes(before.at(-1)); };
+// Towns and districts (ZONES.extra_places) can also be ordinary words ("Vad", "Bro", "Lit"), so they only count when
+// capitalized, and a short one at the start of a sentence only when it is the whole message.
+const MATCHERS = Object.keys(PLACES).map((name) => [name, name.toLowerCase(), name in ZONES.extra_places, whole(name, name in ZONES.extra_places ? "gu" : "giu")]);
+const placesIn = (q) => MATCHERS.filter(([name, lower, town, re]) => q.toLowerCase().includes(lower) && [...q.matchAll(re)].some((m) =>
+  !town || name.length >= 5 || !startsSentence(q, m.index) || q.trim().replace(/[.!?]+$/, "") === name)).map(([name]) => name);
+const nearPlace = (word) => word.length >= 5 ? Object.keys(PLACES).find((name) => oneEdit(word.toLowerCase(), name.toLowerCase())) : undefined;
 
 // {reply}: a fixed reply instead of an answer; {note}: added after the answer; {}: answer as usual.
 function checkScope(question) {
-  const known = Object.keys(PLACES).filter((name) => whole(name, "iu").test(question));
+  const known = placesIn(question);
   const rest = known.reduce((q, name) => q.replace(whole(name, "giu"), " "), question);
   const unknown = [...rest.matchAll(/(?<![\p{L}\d_])[A-ZÅÄÖ][a-zåäöé]+(?![\p{L}\d_])/gu)].filter((m) => {
-    const before = rest.slice(0, m.index).trimEnd();  // the first word of a sentence is capitalized anyway
-    return before && !".!?".includes(before.at(-1)) && !NOT_PLACES.has(m[0]);
+    if (startsSentence(rest, m.index) || NOT_PLACES.has(m[0])) return false;  // the first word of a sentence is capitalized anyway
+    const near = nearPlace(m[0]);
+    if (near && !known.includes(near)) known.push(near);
+    return !near;
   });
   const named = [...question.matchAll(ZONE_NAMES)].map((m) => "SE" + m[1]);
   const single = known.filter((name) => !PLACES[name].includes("/")).map((name) => PLACES[name]);
@@ -412,7 +429,8 @@ function rules(env) {
 async function respond(env, messages, send, reasoning, llm) {
   if (!env[llm === "nemotron" ? "NVIDIA_API_KEY" : "OPENAI_API_KEY"]) return send({ text: (llm === "nemotron" ? "Nemotron" : "OpenAI") + " is not connected yet." });
   const scope = checkScope(String(messages.at(-1)?.content || ""));
-  if (scope.reply) return send({ text: scope.reply });
+  const asked = messages.some((m) => m.role === "assistant" && m.content === CLARIFY);
+  if (scope.reply) return send({ text: scope.reply === CLARIFY && asked ? CLARIFY_AGAIN : scope.reply });
   const zone = chatZone(messages, scope);
   // Semantic pre-filter, only with Fast answers (reasoning off) and only for the default zone, whose common answers are
   // stored: a common question then gets its precomputed answer without the model. The page is told either way

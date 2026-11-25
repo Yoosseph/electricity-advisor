@@ -26,11 +26,44 @@ CLARIFY = (f"Which municipality or city do you live in? I can only answer for th
            "which one you are in.")
 
 
+PLACES = {**ZONES["municipalities"], **ZONES["extra_places"], **{c: "country" for c in ZONES["countries"]}}
+
+
+def starts_sentence(text, index):
+    before = text[:index].rstrip()
+    return not before or before[-1] in ".!?"
+
+
 def find_known(question):
-    """Municipalities, extra places and countries named in the question, matched in any letter case."""
-    names = {**ZONES["municipalities"], **ZONES["extra_places"], **{c: "country" for c in ZONES["countries"]}}
+    """Municipalities and countries named in the question, matched in any letter case. Towns and districts
+    (extra_places) can also be ordinary words ("Vad", "Bro", "Lit"), so they only count when capitalized, and a short
+    one at the start of a sentence only when it is the whole message."""
     text = question.lower()
-    return {name: zone for name, zone in names.items() if re.search(rf"(?<!\w){re.escape(name.lower())}(?!\w)", text)}
+    found = {}
+    for name, zone in PLACES.items():
+        if name.lower() not in text:
+            continue
+        if name not in ZONES["extra_places"]:
+            if re.search(rf"(?<!\w){re.escape(name.lower())}(?!\w)", text):
+                found[name] = zone
+        elif any(len(name) >= 5 or not starts_sentence(question, m.start()) or question.strip().rstrip(".!?") == name
+                 for m in re.finditer(rf"(?<!\w){re.escape(name)}(?!\w)", question)):
+            found[name] = zone
+    return found
+
+
+def one_edit(a, b):
+    """a and b differ by at most one letter (added, removed or changed)."""
+    i = 0
+    while i < len(a) and i < len(b) and a[i] == b[i]:
+        i += 1
+    return a[i + 1:] == b[i + 1:] or a[i:] == b[i + 1:] or a[i + 1:] == b[i:]
+
+
+def near_place(word):
+    """A misspelled place ("Yönköping") counts as the place one letter away from it ("Jönköping")."""
+    if len(word) >= 5:
+        return next((name for name in PLACES if one_edit(word.lower(), name.lower())), None)
 
 
 def find_unknown(question, known):
@@ -40,8 +73,7 @@ def find_unknown(question, known):
         question = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", " ", question, flags=re.I)
     words = []
     for m in re.finditer(r"(?<!\w)[A-ZÅÄÖ][a-zåäöé]+(?!\w)", question):  # whole words only, not "Boost" in XGBoost
-        before = question[:m.start()].rstrip()
-        if before and before[-1] not in ".!?" and m.group() not in NOT_PLACES:
+        if not starts_sentence(question, m.start()) and m.group() not in NOT_PLACES:
             words.append(m.group())
     return words
 
@@ -52,6 +84,10 @@ def check_scope(question):
     and "note": text to add after the answer, for a place split between a covered zone and another one."""
     known = find_known(question)
     unknown = find_unknown(question, known)
+    for word in unknown:
+        if name := near_place(word):
+            known[name] = PLACES[name]
+    unknown = [w for w in unknown if not near_place(w)]
     places = {**known, **{w: "unknown" for w in unknown}}
     named = ["SE" + m.group(1) for m in ZONE_NAMES.finditer(question)]
     single = [z for z in known.values() if "/" not in z]
