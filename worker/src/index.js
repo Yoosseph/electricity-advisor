@@ -189,7 +189,7 @@ async function route(req, env) {
   if (url.pathname in PAGES) return new Response(page(url), { headers: { "content-type": "text/html; charset=utf-8" } });
   if (url.pathname === "/api/chat" && req.method === "POST") return chat(req, env);
   if (url.pathname === "/api/transcribe" && req.method === "POST") return transcribe(req, env);
-  if (url.pathname === "/api/speak" && req.method === "POST") return speak(req, env);
+  if (url.pathname === "/api/speak") return speak(url.searchParams.get("text"), env);
   if (url.pathname === "/api/rules") return json(rules(env));
   if (url.pathname === "/api/sentiment/run" && req.method === "POST") return runSentiment(req, env);
   if (url.pathname === "/api/sentiment/forecasts") return sentimentForecasts(url, env);
@@ -283,10 +283,10 @@ async function transcribe(req, env) {
   return json({ text: (text || "").trim() });
 }
 
-// Text to speech for voice mode: OpenAI's gpt-4o-mini-tts with a warm female voice (needs OPENAI_API_KEY). When it is
-// unavailable the chat falls back to the browser's own voice.
-async function speak(req, env) {
-  const { text } = await req.json().catch(() => ({}));
+// Text to speech for voice mode (GET /api/speak?text=): OpenAI's gpt-4o-mini-tts with a warm female voice (needs
+// OPENAI_API_KEY). The audio is streamed on as it is made, so the chat starts playing it at once. When it is unavailable
+// the chat falls back to the browser's own voice.
+async function speak(text, env) {
   if (!env.OPENAI_API_KEY || !text) return json({ error: "No voice available." }, 503);
   const r = await fetch("https://api.openai.com/v1/audio/speech", {
     method: "POST", headers: { authorization: "Bearer " + env.OPENAI_API_KEY, "content-type": "application/json" },
@@ -1520,6 +1520,7 @@ ${BASE_CSS}
   .user { align-self: flex-end; max-width: 80%; padding: 10px 16px; border-radius: 18px 18px 4px 18px; background: color-mix(in srgb, var(--gold) 22%, var(--card)); color: var(--text);
     white-space: pre-wrap; border: 1px solid color-mix(in srgb, var(--gold) 40%, transparent); }
   .bot { display: flex; gap: 12px; align-items: flex-start; }
+  .notice { align-self: center; padding: 4px 12px; border: 1px solid var(--line); border-radius: 999px; font-size: 12px; color: var(--muted); animation: rise .25s ease-out; }
   .bot .body { flex: 1; min-width: 0; padding-top: 4px; }
   .answer p, .answer ul, .answer ol, .answer table, .answer pre { margin: 0 0 10px; color: var(--text); }
   .answer > :last-child { margin-bottom: 0; }
@@ -1585,9 +1586,10 @@ ${BASE_CSS}
   .pill { display: inline-flex; align-items: center; gap: 6px; height: 38px; padding: 0 10px; flex: none; border: 1px solid color-mix(in srgb, var(--gold) 35%, transparent);
     border-radius: 12px; background: color-mix(in srgb, var(--gold) 12%, transparent); color: #fcd34d; font: inherit; font-size: 13px; font-weight: 500;
     white-space: nowrap; cursor: pointer; user-select: none; transition: background .15s; }
+  .inputrow > .picker .pill { height: 54px; min-width: 54px; justify-content: center; border-radius: 16px; }
   .pill:hover { background: color-mix(in srgb, var(--gold) 22%, transparent); }
   .pill:has(input:checked) { background: var(--gold); border-color: var(--gold); color: #1a1406; } .pill input { display: none; }
-  form .menu { left: auto; right: 0; } .volmenu { width: auto; padding: 12px; } .volmenu input { width: 140px; accent-color: var(--sky); }
+  form .menu { left: auto; right: 0; } .volmenu { width: auto; padding: 12px; } .volmenu input { width: 140px; }
   .nemotron::before, .openai::before { content: ""; width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--green); }
   .openai::before { background: var(--sky); }
   .menu { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 10; width: 250px; max-height: 360px; overflow-y: auto; padding: 6px;
@@ -1621,7 +1623,7 @@ ${BASE_CSS}
   .chat .del { padding: 6px 10px; font-size: 18px; color: var(--muted); } .chat .del:hover { color: #f87171; }
   #sideBtn { display: none; }
   /* Wide screens: the sidebar's New chat sits in line with the header buttons, so the header's own one is hidden. */
-  @media (min-width: 1100px) { body { padding-left: 284px; } #new { display: none; } .wrap { max-width: 900px; padding: 0 24px; } }
+  @media (min-width: 1100px) { body { padding-left: 284px; } #new { display: none; } .wrap { max-width: 1000px; padding: 0 24px; } }
   @media (max-width: 1099px) { #side:not(.open) { display: none; } #sideBtn { display: inline-flex; }
     #side { padding: 10px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; } }
   @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
@@ -1666,13 +1668,13 @@ ${BASE_CSS}
 </div></div>
 <footer><div class="wrap">
   <div class="inputrow">
+  <div class="picker"><button type="button" id="llm" class="pill" aria-haspopup="listbox" aria-expanded="false" aria-label="Model" title="Model"><span id="llmName"></span></button>
+    <div id="llmMenu" class="menu" role="listbox" hidden>{LLM_OPTIONS}</div></div>
   <div class="demo"><button type="button" class="icon" id="demoBtn" aria-expanded="false" aria-label="Common questions" title="Common questions">{LIST}</button>
     <div class="demopanel" id="demoPanel" hidden><p>Common questions: click one to put it in the chat.</p></div></div>
   <form id="form"><textarea id="text" rows="1" placeholder="Ask about electricity prices…"></textarea>
-    <div class="picker"><button type="button" id="llm" class="pill" aria-haspopup="listbox" aria-expanded="false" aria-label="Model" title="Model"><span id="llmName"></span></button>
-      <div id="llmMenu" class="menu" role="listbox" hidden>{LLM_OPTIONS}</div></div>
     <label class="pill" id="fastPill" title="Semantic similarity off · Reasoning on"><input type="checkbox" id="fast">Fast</label>
-    <div class="picker" id="volBox"><button type="button" class="pill" id="volBtn" aria-label="Voice volume" title="Voice volume"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg></button>
+    <div class="picker" id="volBox"><button type="button" class="pill" id="volBtn" aria-label="Voice volume" title="Voice volume"><span id="volPct"></span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg></button>
       <div class="menu volmenu" id="volMenu" hidden><input type="range" id="volume" min="0" max="1" step="0.05" value="0.7" aria-label="Voice volume"></div></div>
     <button type="button" id="mic" aria-label="Voice mode" title="Voice mode"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/></svg></button>
     <button id="send" aria-label="Send" disabled><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></form>
@@ -1885,28 +1887,25 @@ function meter(stream) {
 let player = null, talkId = 0, talk = Promise.resolve();
 async function say(text, lang = "en-US") {
   const id = ++talkId;
-  try {
-    const r = await fetch("/api/speak", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }) });
-    if (!r.ok) throw new Error(r.status);
-    const url = URL.createObjectURL(await r.blob());
-    if (id !== talkId) return;
-    const audio = player = Object.assign(new Audio(url), { volume: +$("volume").value });
-    await new Promise((done) => { audio.onended = audio.onpause = audio.onerror = done; audio.play().catch(done); });
-    URL.revokeObjectURL(url);
-  } catch {
-    if (id !== talkId || !window.speechSynthesis) return;
-    // Chrome's online voices stop after about 15 s of one utterance, so read sentence by sentence (split only at a period
-    // followed by a space or a line break, so prices like 0.8512 stay whole).
-    const voices = speechSynthesis.getVoices().filter((v) => v.lang.startsWith(lang.slice(0, 2)));
-    const voice = voices.find((v) => /natural/i.test(v.name) && /female|aria|jenny|sofie|hillevi/i.test(v.name)) ||
-      voices.find((v) => /female|samantha|google/i.test(v.name)) || voices[0];
-    const sentences = text.replace(/([.!?])\\s+/g, "$1\\n").split("\\n").filter((x) => x.trim());
-    await new Promise((done) => sentences.forEach((sentence, i) => {
-      const u = Object.assign(new SpeechSynthesisUtterance(sentence), { lang, volume: +$("volume").value, ...(voice ? { voice } : {}) });
-      if (i === sentences.length - 1) u.onend = u.onerror = done;
-      speechSynthesis.speak(u);
-    }));
-  }
+  // Played straight from the URL, so it starts while the audio is still arriving.
+  const audio = player = Object.assign(new Audio("/api/speak?text=" + encodeURIComponent(text.slice(0, 4000))), { volume: +$("volume").value });
+  const played = await new Promise((done) => {
+    audio.onended = audio.onpause = () => done(true);
+    audio.onerror = () => done(false);
+    audio.play().catch(() => done(false));
+  });
+  if (played || id !== talkId || !window.speechSynthesis) return;
+  // Chrome's online voices stop after about 15 s of one utterance, so read sentence by sentence (split only at a period
+  // followed by a space or a line break, so prices like 0.8512 stay whole).
+  const voices = speechSynthesis.getVoices().filter((v) => v.lang.startsWith(lang.slice(0, 2)));
+  const voice = voices.find((v) => /natural/i.test(v.name) && /female|aria|jenny|sofie|hillevi/i.test(v.name)) ||
+    voices.find((v) => /female|samantha|google/i.test(v.name)) || voices[0];
+  const sentences = text.replace(/([.!?])\\s+/g, "$1\\n").split("\\n").filter((x) => x.trim());
+  await new Promise((done) => sentences.forEach((sentence, i) => {
+    const u = Object.assign(new SpeechSynthesisUtterance(sentence), { lang, volume: +$("volume").value, ...(voice ? { voice } : {}) });
+    if (i === sentences.length - 1) u.onend = u.onerror = done;
+    speechSynthesis.speak(u);
+  }));
 }
 function hush() {
   talkId++;
@@ -1915,21 +1914,25 @@ function hush() {
   window.speechSynthesis?.cancel();
 }
 
-// While an answer is read aloud: speaking over it for 0.25 s stops it. The mic also hears the answer from the speakers, so
+// While an answer is read aloud: speaking over it (loud in 2 of the last 4 tenths of a second) stops it. The mic also hears the answer from the speakers, so
 // its usual level is tracked and only sound clearly louder than that counts as you.
 async function speaking() {
   let stream = null;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true } }); } catch {}
   const input = stream && meter(stream);
-  let loudSince = 0, echo = 0.01, done = false;
+  const recent = [];  // whether each of the last 4 samples (0.4 s) was loud: speech has gaps between syllables
+  let echo = 0.01, learned = 0, done = false;
   talk.then(() => { done = true; });
   while (session && !done) {
     await new Promise((r) => setTimeout(r, 100));
     if (!input) continue;
-    const level = input.level();
-    if (level < Math.max(0.03, echo * 2.5)) { loudSince = 0; echo = echo * 0.9 + level * 0.1; }
-    else if (!loudSince) loudSince = Date.now();
-    else if (Date.now() - loudSince >= 250) { hush(); break; }
+    const level = input.level(), audible = (player && !player.paused && player.currentTime > 0) || window.speechSynthesis?.speaking;
+    if (audible && learned < 6) { learned++; echo += (level - echo) / learned; continue; }  // the first 0.6 s of sound teaches the echo level
+    const loud = level > Math.max(0.025, audible ? echo * 2.5 : 0);
+    recent.push(loud);
+    if (recent.length > 4) recent.shift();
+    if (audible && !loud) echo = echo * 0.9 + level * 0.1;
+    if (recent.filter(Boolean).length >= 2) { hush(); break; }
   }
   input?.close();
   stream?.getTracks().forEach((t) => t.stop());
@@ -1983,19 +1986,17 @@ mic.onclick = async () => {
   mic.classList.add("rec");
   text.placeholder = PLACEHOLDER;
   hush();
-  talk = say("Hi, I can help you with electricity forecasts. What would you like to know?");
-  await speaking();
+  await reply(null, "Hi, I can help you with electricity forecasts. What would you like to know?");
   while (session) {
     const said = await listen();
     text.value = "";
     grow();
     if (said == null) break;
     if (!said) continue;
-    if (ending(said)) { say("Voice session ended."); break; }
+    if (ending(said)) break;
     if (thanked(said)) {
-      const replies = /tack/i.test(said) ? ["Varsågod!", "Ingen orsak!"] : ["You're welcome!", "No problem, anytime.", "Happy to help!"];
-      talk = say(replies[Math.floor(Math.random() * replies.length)], /tack/i.test(said) ? "sv-SE" : "en-US");
-      await speaking();
+      const sv = /tack/i.test(said), replies = sv ? ["Varsågod!", "Ingen orsak!"] : ["You're welcome!", "No problem, anytime.", "Happy to help!"];
+      await reply(said, replies[Math.floor(Math.random() * replies.length)], sv ? "sv-SE" : "en-US");
       continue;
     }
     await ask(said);
@@ -2004,7 +2005,31 @@ mic.onclick = async () => {
   session = false;
   voice = null;
   mic.classList.remove("rec");
+  ended();
 };
+
+// A spoken reply that needs no model (the greeting, "you're welcome"): shown and kept in the chat like any answer, then read.
+async function reply(said, answer, lang) {
+  for (const m of [...(said ? [{ role: "user", content: said }] : []), { role: "assistant", content: answer }]) { messages.push(m); show(m); }
+  save();
+  scroll();
+  talk = say(answer, lang);
+  await speaking();
+}
+
+// The end of a voice session: a small note in the chat and a short beep.
+function ended() {
+  thread.append(el("div", "notice", "Voice session ended"));
+  scroll();
+  const audio = new AudioContext(), tone = audio.createOscillator(), gain = audio.createGain();
+  tone.frequency.value = 660;
+  gain.gain.setValueAtTime(0.2 * $("volume").value, audio.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + 0.25);
+  tone.connect(gain).connect(audio.destination);
+  tone.onended = () => audio.close();
+  tone.start();
+  tone.stop(audio.currentTime + 0.25);
+}
 text.oninput = grow;
 text.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); } };
 document.querySelectorAll(".chips button").forEach((b) => b.onclick = () => ask(b.lastChild.textContent));
@@ -2114,9 +2139,17 @@ function pickLlm(value) {
 }
 try { pickLlm(localStorage.getItem("llm")); } catch { pickLlm("nemotron"); }
 // The voice volume is remembered in this browser too, and changes the answer being read right away.
+// The volume button shows the level in percent: green when loud, yellow in the middle, red when low.
+function showVolume() {
+  const pct = Math.round($("volume").value * 100), color = pct >= 67 ? "var(--green)" : pct >= 34 ? "#facc15" : "#ef4444";
+  $("volPct").textContent = pct + "%";
+  $("volBtn").style.color = $("volume").style.accentColor = color;
+}
 try { $("volume").value = localStorage.getItem("volume") ?? $("volume").value; } catch {}
+showVolume();
 $("volume").oninput = () => {
   if (player) player.volume = +$("volume").value;
+  showVolume();
   try { localStorage.setItem("volume", $("volume").value); } catch {}
 };
 $("llm").onclick = (e) => { e.stopPropagation(); showMenu(llmMenu.hidden); };
@@ -2134,9 +2167,10 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") showMenu(f
 let chats = [], current = null;
 try { chats = JSON.parse(localStorage.getItem("chats")) || []; current = sessionStorage.getItem("chat"); } catch {}
 function save() {
-  if (messages.length) {
+  const first = messages.find((m) => m.role === "user");
+  if (first) {
     let chat = chats.find((c) => c.id === current);
-    if (!chat) chats.unshift(chat = { id: current = Date.now().toString(36), title: messages[0].content.slice(0, 80), time: new Date().toISOString() });
+    if (!chat) chats.unshift(chat = { id: current = Date.now().toString(36), title: first.content.slice(0, 80), time: new Date().toISOString() });
     chat.messages = messages;
   }
   try { localStorage.setItem("chats", JSON.stringify(chats)); sessionStorage.setItem("chat", current || ""); } catch {}
@@ -2155,20 +2189,22 @@ function save() {
     return row;
   }));
 }
+// Adds a finished message to the page.
+function show(m) {
+  if (m.role === "user") return thread.append(Object.assign(el("div", "user"), { textContent: m.content }));
+  const bot = el("div", "bot", '<span class="logo">' + BOLT + '</span><div class="body"><div class="answer"></div></div>');
+  bot.querySelector(".answer").innerHTML = DOMPurify.sanitize(marked.parse(m.content || "(no answer)"));
+  colorPrices(bot.querySelector(".answer"));
+  if (m.meta) bot.querySelector(".body").append(el("div", "meta", m.meta));
+  thread.append(bot);
+}
 // Shows a saved chat, or a new empty one for null.
 function openChat(id) {
   if (busy) return;
   current = id;
   messages = chats.find((c) => c.id === id)?.messages || [];
-  thread.querySelectorAll(".user, .bot").forEach((e) => e.remove());
-  for (const m of messages) {
-    if (m.role === "user") { thread.append(Object.assign(el("div", "user"), { textContent: m.content })); continue; }
-    const bot = el("div", "bot", '<span class="logo">' + BOLT + '</span><div class="body"><div class="answer"></div></div>');
-    bot.querySelector(".answer").innerHTML = DOMPurify.sanitize(marked.parse(m.content || "(no answer)"));
-    colorPrices(bot.querySelector(".answer"));
-    if (m.meta) bot.querySelector(".body").append(el("div", "meta", m.meta));
-    thread.append(bot);
-  }
+  thread.querySelectorAll(".user, .bot, .notice").forEach((e) => e.remove());
+  messages.forEach(show);
   save();
   $("side").classList.remove("open");
   scroll();
