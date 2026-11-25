@@ -1486,8 +1486,8 @@ ${BASE_CSS}
     background: var(--card); transition: color .15s, border-color .15s, transform .3s; }
   .icon:hover { color: var(--violet); border-color: var(--violet); transform: rotate(45deg); }
   .logo { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 10px; color: #6b5414;
-    background: #2a2414; box-shadow: inset 0 0 0 1px rgba(250, 204, 21, .35), 0 4px 16px rgba(250, 204, 21, .15); }
-  header .logo { color: #facc15; }
+    background: #2a2414; box-shadow: inset 0 0 0 1px rgba(250, 204, 21, .35); }
+  header .logo { width: 38px; height: 38px; color: #facc15; } header .logo svg { width: 22px; height: 22px; }
   /* The newest answer's bolt fills up with yellow from the bottom, over and over. */
   .bot:last-child .logo { position: relative; }
   .bot:last-child .logo::after { content: ""; position: absolute; inset: 7px; animation: charge 1.6s ease-in infinite;
