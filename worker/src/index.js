@@ -1594,8 +1594,7 @@ ${BASE_CSS}
   #send:disabled { opacity: .35; cursor: default; }
   #mic { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border: 0; border-radius: 12px; background: none; color: var(--muted); cursor: pointer; }
   #mic:hover { color: var(--text); }
-  #mic.rec { background: var(--brand); color: #fff; animation: pulse 1.2s infinite; }
-  #mic.wait { opacity: .35; cursor: default; }
+  #mic.rec { background: var(--brand); color: #fff; } #mic.listen { animation: pulse 1.2s infinite; }
   @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
   @keyframes blink { 0%, 80%, 100% { opacity: .25; transform: scale(.8); } 40% { opacity: 1; transform: scale(1); } }
   @keyframes pulse { 50% { opacity: .35; } }
@@ -1759,11 +1758,11 @@ async function ask(content) {
   } catch { handle({ error: "Could not reach the server. Please try again." }); }
   details.classList.remove("live");
   if (!reply && !answer.classList.contains("error")) answer.textContent = "(no answer)";
-  // With "Read aloud" on, the answer is read by the browser's own voice: Swedish if it has more common Swedish words than
+  // With "Read aloud" on or in a voice session, the answer is read by the browser's own voice: Swedish if it has more common Swedish words than
   // English ones (not by å/ä/ö: English answers have "öre" and place names like Göteborg).
   // Read sentence by sentence: Chrome's online voices stop after about 15 s of one utterance. Split only at a period
   // followed by a space or a line break, so prices like 0.8512 stay whole.
-  if ($("speak").checked && reply && window.speechSynthesis) {
+  if (($("speak").checked || session) && reply && window.speechSynthesis) {
     const words = reply.toLowerCase().match(/[a-zåäö]+/g) || [];
     const count = (list) => words.filter((w) => list.includes(w)).length;
     const lang = count(SV_WORDS) > count(EN_WORDS) ? "sv-SE" : "en-US";
@@ -1823,9 +1822,11 @@ async function loadUntil() {
 
 form.onsubmit = (e) => { e.preventDefault(); ask(text.value.trim()); };
 
-// Voice: click the mic and speak. The words fill the input box as you speak (the browser's own speech recognition, where it
-// has one); after 2 s of silence the recording is transcribed by /api/transcribe and sent as the question. Clicking again stops early.
-let recorder = null, voice = null;
+// Voice session: click the mic to talk back and forth. Each turn the words fill the input box as you speak (the browser's
+// own speech recognition, where it has one); after 2 s of silence the recording is transcribed by /api/transcribe and sent,
+// the answer is read aloud and it listens again. Click the mic again, or say e.g. "end the session", to stop.
+let recorder = null, voice = null, session = false;
+const END = /\b(end|stop|exit|quit|close)\b.*\b(session|voice|conversation|chat)\b|\b(avsluta|sluta)\b|^(bye|goodbye|hej ?då)\W*$/i;
 const SV_WORDS = ["och", "är", "det", "att", "för", "på", "med", "som", "inte", "den", "en", "ett", "kostar", "billigast", "idag", "imorgon", "timmar", "priset", "elen"];
 const EN_WORDS = ["and", "is", "the", "to", "for", "on", "with", "that", "not", "it", "a", "an", "costs", "cheapest", "today", "tomorrow", "hours", "price", "electricity"];
 $("speakSwitch").hidden = !window.speechSynthesis;
@@ -1833,18 +1834,15 @@ $("speakSwitch").hidden = !window.speechSynthesis;
 $("speak").onchange = () => { $("speak").checked ? speechSynthesis.speak(new SpeechSynthesisUtterance(" ")) : speechSynthesis.cancel(); };
 const mic = $("mic"), PLACEHOLDER = text.placeholder;
 mic.hidden = !(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
-mic.onclick = async () => {
-  if (recorder) return recorder.stop();
-  if (busy || mic.classList.contains("wait")) return;
-  window.speechSynthesis?.cancel();
-  text.placeholder = PLACEHOLDER;
+
+// One turn: records until 2 s of silence after speech and returns the transcript ("" if nothing was caught), or null
+// if the mic is blocked or the session was ended meanwhile.
+async function listen() {
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
-  catch { text.placeholder = "Microphone access was blocked"; return; }
+  catch { text.placeholder = "Microphone access was blocked"; return null; }
   const rec = recorder = new MediaRecorder(stream), chunks = [];
-  const toText = async () => (await fetch("/api/transcribe", { method: "POST", headers: { "content-type": rec.mimeType },
-    body: new Blob(chunks, { type: rec.mimeType }) })).json();
-  // Silence: the mic level stays below a speech threshold for 2 s after something was said.
+  rec.ondataavailable = (e) => chunks.push(e.data);
   const audio = new AudioContext(), meter = audio.createAnalyser(), samples = new Float32Array(meter.fftSize);
   audio.createMediaStreamSource(stream).connect(meter);
   let heard = false, quietSince = 0;
@@ -1854,7 +1852,6 @@ mic.onclick = async () => {
     if (level > 0.02) { heard = true; quietSince = Date.now(); }
     else if (heard && Date.now() - quietSince > 2000 && rec.state === "recording") rec.stop();
   }, 100);
-  rec.ondataavailable = (e) => chunks.push(e.data);
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition, live = Recognition && new Recognition();
   if (live) {
     Object.assign(live, { lang: navigator.language, continuous: true, interimResults: true });
@@ -1862,24 +1859,48 @@ mic.onclick = async () => {
     live.onerror = () => {};
     live.start();
   }
-  rec.onstop = async () => {
-    clearInterval(tick);
-    live?.abort();
-    audio.close();
-    stream.getTracks().forEach((t) => t.stop());
-    recorder = null;
-    mic.classList.replace("rec", "wait");
-    text.placeholder = "Transcribing…";
-    const t0 = Date.now();
-    try {
-      const r = await toText();
-      text.placeholder = r.text ? PLACEHOLDER : r.error || "Didn't catch that, please try again";
-      if (r.text) { voice = Date.now() - t0; ask(r.text); } else { text.value = ""; grow(); }
-    } catch { text.placeholder = "Could not transcribe, please try again"; }
-    mic.classList.remove("wait");
-  };
-  rec.start();
+  mic.classList.add("listen");
+  await new Promise((done) => { rec.onstop = done; rec.start(); });
+  mic.classList.remove("listen");
+  clearInterval(tick);
+  live?.abort();
+  audio.close();
+  stream.getTracks().forEach((t) => t.stop());
+  recorder = null;
+  if (!session) return null;
+  text.placeholder = "Transcribing…";
+  const t0 = Date.now();
+  try {
+    const r = await (await fetch("/api/transcribe", { method: "POST", headers: { "content-type": rec.mimeType },
+      body: new Blob(chunks, { type: rec.mimeType }) })).json();
+    text.placeholder = r.text ? PLACEHOLDER : r.error || "Didn't catch that, please try again";
+    voice = Date.now() - t0;
+    return session ? r.text || "" : null;
+  } catch { text.placeholder = "Could not transcribe, please try again"; return session ? "" : null; }
+}
+
+mic.onclick = async () => {
+  if (session) { session = false; recorder?.stop(); window.speechSynthesis?.cancel(); return; }
+  if (busy) return;
+  session = true;
   mic.classList.add("rec");
+  text.placeholder = PLACEHOLDER;
+  // Speaking on this tap unlocks speech on iOS for the answers later in the session.
+  window.speechSynthesis?.cancel();
+  window.speechSynthesis?.speak(new SpeechSynthesisUtterance(" "));
+  while (session) {
+    const said = await listen();
+    text.value = "";
+    grow();
+    if (said == null) break;
+    if (!said) continue;
+    if (END.test(said)) { window.speechSynthesis?.speak(new SpeechSynthesisUtterance("Voice session ended.")); break; }
+    await ask(said);
+    while (session && (window.speechSynthesis?.speaking || window.speechSynthesis?.pending)) await new Promise((r) => setTimeout(r, 200));
+  }
+  session = false;
+  voice = null;
+  mic.classList.remove("rec");
 };
 text.oninput = grow;
 text.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); } };
