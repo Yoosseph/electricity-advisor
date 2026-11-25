@@ -1455,10 +1455,10 @@ const CHAT_PAGE = `<!doctype html>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
 ${BASE_CSS}
-  :root { --brand: #6366f1; --amber: #f59e0b; --green: #10b981; --violet: #8b5cf6; --cyan: #06b6d4;
-    --sky: #7dd3fc; color-scheme: dark; --bg: #131516; --card: #181a1b; --line: #3e4446; --text: #e8e6e3; --muted: #a8a095; }
+  :root { --brand: #f59e0b; --amber: #f59e0b; --green: #10b981; --violet: #fbbf24; --cyan: #06b6d4;
+    --sky: #facc15; color-scheme: dark; --bg: #131516; --card: #181a1b; --line: #3e4446; --text: #e8e6e3; --muted: #a8a095; }
   body { display: flex; flex-direction: column; height: 100dvh; font-family: Inter, system-ui, sans-serif;
-    background: radial-gradient(ellipse 70% 45% at 50% -15%, rgba(99, 102, 241, .16), transparent 70%) var(--bg); }
+    background: radial-gradient(ellipse 70% 45% at 50% -15%, rgba(245, 158, 11, .14), transparent 70%) var(--bg); }
   .wrap { width: 100%; max-width: 760px; margin: 0 auto; padding: 0 16px; box-sizing: border-box; }
   header { border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--card) 70%, transparent); backdrop-filter: blur(10px); }
   header .wrap { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 60px; }
@@ -1468,8 +1468,8 @@ ${BASE_CSS}
   .icon { display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid var(--line); border-radius: 10px; color: var(--muted);
     background: var(--card); transition: color .15s, border-color .15s, transform .3s; }
   .icon:hover { color: var(--violet); border-color: var(--violet); transform: rotate(45deg); }
-  .logo { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 10px; color: var(--bg);
-    background: var(--sky); box-shadow: 0 4px 16px rgba(125, 211, 252, .25); }
+  .logo { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 10px; color: #6b5414;
+    background: #2a2414; box-shadow: inset 0 0 0 1px rgba(250, 204, 21, .35), 0 4px 16px rgba(250, 204, 21, .15); }
   header .logo { color: #facc15; }
   /* The newest answer's bolt fills up with yellow from the bottom, over and over. */
   .bot:last-child .logo { position: relative; }
@@ -1500,8 +1500,8 @@ ${BASE_CSS}
   #log { flex: 1; overflow-y: auto; }
   #thread { display: flex; flex-direction: column; gap: 22px; padding-top: 24px; padding-bottom: 24px; }
   .user, .bot { animation: rise .25s ease-out; }
-  .user { align-self: flex-end; max-width: 80%; padding: 10px 16px; border-radius: 18px 18px 4px 18px; background: var(--brand); color: #fff;
-    white-space: pre-wrap; box-shadow: 0 4px 14px rgba(99,102,241,.25); }
+  .user { align-self: flex-end; max-width: 80%; padding: 10px 16px; border-radius: 18px 18px 4px 18px; background: var(--brand); color: #1a1406;
+    white-space: pre-wrap; box-shadow: 0 4px 14px rgba(245, 158, 11, .25); }
   .bot { display: flex; gap: 12px; align-items: flex-start; }
   .bot .body { flex: 1; min-width: 0; padding-top: 4px; }
   .answer p, .answer ul, .answer ol, .answer table, .answer pre { margin: 0 0 10px; color: var(--text); }
@@ -1594,26 +1594,26 @@ ${BASE_CSS}
     transition: border-color .15s, box-shadow .15s; }
   form:focus-within { border-color: var(--violet); box-shadow: 0 0 0 4px color-mix(in srgb, var(--violet) 18%, transparent); }
   textarea { flex: 1; resize: none; border: 0; outline: 0; background: none; color: var(--text); font: inherit; padding: 6px 0; max-height: 160px; box-sizing: border-box; scrollbar-width: none; }
-  #send { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border: 0; border-radius: 12px; background: var(--brand); color: #fff;
+  #send { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border: 0; border-radius: 12px; background: var(--brand); color: #1a1406;
     cursor: pointer; transition: transform .1s, opacity .15s; }
   #send:hover:not(:disabled) { transform: scale(1.06); }
   #send:disabled { opacity: .35; cursor: default; }
   #mic { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border: 0; border-radius: 12px; background: none; color: var(--muted); cursor: pointer; }
   #mic:hover { color: var(--text); }
-  #mic.rec { background: var(--brand); color: #fff; } #mic.listen { animation: pulse 1.2s infinite; }
-  #side { position: fixed; inset: 0 auto 0 0; z-index: 20; display: flex; flex-direction: column; gap: 8px; width: 260px; padding: 14px 10px;
-    box-sizing: border-box; background: var(--card); border-right: 1px solid var(--line); }
+  #mic.rec { background: var(--brand); color: #1a1406; } #mic.listen { animation: pulse 1.2s infinite; }
+  #side { position: fixed; inset: 16px auto 16px 16px; z-index: 20; display: flex; flex-direction: column; gap: 8px; width: 260px; padding: 14px 10px;
+    box-sizing: border-box; background: var(--card); border: 1px solid var(--line); border-radius: 16px; }
   #side .ghost { justify-content: center; } #clear { color: var(--muted); }
-  #chats { flex: 1; display: grid; align-content: start; gap: 2px; overflow-y: auto; }
+  #chats { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 2px; overflow-y: auto; }
   .chat { display: flex; align-items: center; border-radius: 8px; }
   .chat:hover, .chat.on { background: color-mix(in srgb, var(--sky) 10%, transparent); }
   .chat button { border: 0; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
-  .chat .open { flex: 1; min-width: 0; padding: 7px 10px; font-size: 14px; }
+  .chat .open { flex: 1; min-width: 0; padding: 7px 10px; font-size: 13px; }
   .chat .open span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .chat small { font-size: 12px; color: var(--muted); }
   .chat .del { padding: 6px 10px; font-size: 18px; color: var(--muted); } .chat .del:hover { color: #f87171; }
   #sideBtn { display: none; }
-  @media (min-width: 1100px) { body { padding-left: 260px; } }
+  @media (min-width: 1100px) { body { padding-left: 292px; } }
   @media (max-width: 1099px) { #side:not(.open) { display: none; } #sideBtn { display: inline-flex; } }
   @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
   @keyframes blink { 0%, 80%, 100% { opacity: .25; transform: scale(.8); } 40% { opacity: 1; transform: scale(1); } }
