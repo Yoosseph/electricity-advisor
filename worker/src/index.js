@@ -1531,26 +1531,19 @@ ${BASE_CSS}
   .dots span { display: inline-block; width: 8px; height: 8px; margin-right: 4px; border-radius: 50%; background: var(--brand); animation: blink 1s infinite; }
   .dots span:nth-child(2) { animation-delay: .15s; } .dots span:nth-child(3) { animation-delay: .3s; }
   #welcome { text-align: center; padding: 5vh 0 16px; }
-  #welcome h1 { margin: 0 0 8px; font-size: clamp(26px, 5vw, 36px); font-weight: 700; letter-spacing: -.03em; line-height: 1.15;
+  #welcome h1 { margin: 0 0 20px; font-size: clamp(26px, 5vw, 36px); font-weight: 700; letter-spacing: -.03em; line-height: 1.15;
     color: var(--sky); }
-  .lead { max-width: 520px; margin: 0 auto 24px; font-size: 15px; }
   .cards { display: grid; gap: 12px; }
-  .zone { display: flex; align-items: center; gap: 14px; padding: 14px 16px; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 16px; }
-  .zone svg { height: 124px; flex: none; }
+  .zone { display: flex; align-items: center; gap: 12px; padding: 10px 16px; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 16px; }
+  .zone svg { height: 44px; flex: none; }
   .zone path { fill: #3b3b44; stroke: var(--card); stroke-width: .6; } .zone path.in { fill: var(--brand); }
-  .zone b { display: block; margin: 2px 0 4px; font-size: 18px; }
-  .zone p { margin: 0; font-size: 12px; line-height: 1.45; }
-  .today { display: grid; grid-template-columns: auto auto 1fr; align-items: end; gap: 8px 28px; padding: 18px 20px; text-align: left;
+  .zone b { display: block; font-size: 15px; }
+  .today { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px 20px; padding: 16px 20px; text-align: left;
     background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 8px 30px rgba(0, 0, 0, .06); }
   .today .label, .zone .label { display: block; font-size: 12px; font-weight: 500; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
-  .today b { font-size: 28px; font-weight: 700; letter-spacing: -.02em; }
+  .today b { font-size: 24px; font-weight: 700; letter-spacing: -.02em; }
   .today .unit { margin-left: 4px; font-size: 13px; color: var(--muted); }
-  .today #lowPrice { display: block; margin: 0; }
-  .bars { display: flex; align-items: flex-end; gap: 3px; height: 56px; }
-  .bars i { flex: 1; min-width: 3px; border-radius: 3px 3px 0 0; background: color-mix(in srgb, var(--violet) 38%, transparent); }
-  .bars i.low { background: var(--green); } .bars i.now { background: var(--brand); }
-  .legend { grid-column: 1 / -1; margin: 0; font-size: 12px; color: var(--muted); }
-  .legend i { display: inline-block; width: 8px; height: 8px; margin: 0 4px 0 10px; border-radius: 2px; }
+  .today small { display: block; font-size: 12px; color: var(--muted); }
   .chips { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 16px; text-align: left; }
   .chips button { display: flex; align-items: center; gap: 12px; border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 14px;
     padding: 12px 14px; font: inherit; font-size: 14px; text-align: left; cursor: pointer; transition: transform .15s, border-color .15s, box-shadow .15s; }
@@ -1620,7 +1613,7 @@ ${BASE_CSS}
   @keyframes blink { 0%, 80%, 100% { opacity: .25; transform: scale(.8); } 40% { opacity: 1; transform: scale(1); } }
   @keyframes pulse { 50% { opacity: .35; } }
   @keyframes charge { to { background-position: 0 100%; } }
-  @media (max-width: 560px) { .chips, .today { grid-template-columns: 1fr 1fr; } .bars { grid-column: 1 / -1; } .chips { grid-template-columns: 1fr; }
+  @media (max-width: 560px) { .chips, .today { grid-template-columns: 1fr 1fr; } .chips { grid-template-columns: 1fr; }
     .brand span:not(.logo) { display: none; } .zone svg { height: 90px; } #new span { display: none; } }
 </style>
 </head>
@@ -1643,16 +1636,10 @@ ${BASE_CSS}
 <div id="log"><div class="wrap" id="thread">
   <div id="welcome">
     <h1>When is electricity cheapest?</h1>
-    <p class="lead">Ask about spot prices today, tomorrow and in the past, the price forecast, the weather and the best time to charge, wash or heat.</p>
     <div class="cards">
-    <section class="today" id="today" hidden>
-      <div><span class="label">Right now</span><b id="nowPrice"></b><span class="unit">öre/kWh</span></div>
-      <div><span class="label">Cheapest today</span><b id="lowTime"></b><span class="unit" id="lowPrice"></span></div>
-      <div class="bars" id="bars" aria-hidden="true"></div>
-      <p class="legend">Today, hour by hour, spot price excl. VAT and fees<i style="background: var(--brand)"></i>now<i style="background: var(--green)"></i>cheapest</p>
-    </section>
+    <section class="today" id="today" hidden></section>
     <section class="zone">{MAP}
-      <div><span class="label">Coverage</span><b>{COVERED}</b><p>{COVERAGE}</p></div>
+      <div><span class="label">Coverage</span><b>{COVERAGE}</b></div>
     </section>
     </div>
     <div class="chips">
@@ -1812,26 +1799,24 @@ async function ask(content) {
   text.focus();
 }
 
-// Today's prices at a glance: the price this hour, the cheapest hour and a bar per hour.
+// Today's prices at a glance for every zone: the price this hour and the cheapest hour.
 async function loadToday() {
   const day = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Stockholm" });
   const hour = new Date().toLocaleString("sv-SE", { timeZone: "Europe/Stockholm", hour: "2-digit" });
   const from = new Date(Date.now() - 864e5).toISOString().slice(0, 13) + ":00:00Z";
-  const rows = (await (await fetch("/api/hourly?from=" + from)).json()).filter((r) => r.Time.startsWith(day) && r.SEK_per_kWh != null);
-  if (!rows.length) return;
   const ore = (r) => Math.round(r.SEK_per_kWh * 100);
-  const now = rows.find((r) => r.Time.slice(11, 13) === hour);
-  const low = rows.reduce((a, b) => (b.SEK_per_kWh < a.SEK_per_kWh ? b : a));
-  const max = Math.max(...rows.map((r) => r.SEK_per_kWh));
-  $("nowPrice").textContent = now ? ore(now) : "–";
-  $("lowTime").textContent = low.Time.slice(11, 16);
-  $("lowPrice").textContent = ore(low) + " öre/kWh";
-  $("bars").replaceChildren(...rows.map((r) => {
-    const bar = el("i", r === now ? "now" : r === low ? "low" : "");
-    bar.style.height = Math.max(6, (r.SEK_per_kWh / max) * 100) + "%";
-    bar.title = r.Time.slice(11, 16) + ": " + ore(r) + " öre/kWh";
-    return bar;
-  }));
+  const cells = await Promise.all({ZONE_IDS}.map(async (zone) => {
+    const rows = (await (await fetch("/api/hourly?zone=" + zone + "&from=" + from)).json()).filter((r) => r.Time.startsWith(day) && r.SEK_per_kWh != null);
+    if (!rows.length) return null;
+    const now = rows.find((r) => r.Time.slice(11, 13) === hour);
+    const low = rows.reduce((a, b) => (b.SEK_per_kWh < a.SEK_per_kWh ? b : a));
+    const cell = el("div", "", '<span class="label">' + zone + ' now</span>');
+    cell.append(Object.assign(el("b"), { textContent: now ? ore(now) : "–" }), el("span", "unit", "öre/kWh"),
+      Object.assign(el("small"), { textContent: "Cheapest " + low.Time.slice(11, 16) + ", " + ore(low) + " öre" }));
+    return cell;
+  }).map((cell) => cell.catch(() => null)));
+  if (!cells.some(Boolean)) return;
+  $("today").replaceChildren(...cells.filter(Boolean));
   $("today").hidden = false;
 }
 
@@ -2121,8 +2106,8 @@ text.focus();
   .replaceAll("{MAP}", `<svg viewBox="${SE_ZONES.viewBox}" role="img" aria-label="Map of Sweden's bidding zones, ${COVERED} highlighted">` +
     ["SE1", "SE2", "SE3", "SE4"].map((z) => `<path class="${ZONE_IDS.includes(z) ? "in" : ""}" d="${SE_ZONES[z]}"><title>${z}</title></path>`).join("") + "</svg>")
   .replaceAll("{COVERED}", COVERED)
-  .replaceAll("{COVERAGE}", `We currently cover the ${COVERED} ${ZONE_WORD}: ` +
-    ZONE_IDS.map((z) => `${ZONE_INFO[z].name}, incl. ${ZONE_INFO[z].places}`).join("; ") + ".")
+  .replaceAll("{COVERAGE}", ZONE_IDS.length === 4 ? "All of Sweden" : COVERED)
+  .replaceAll("{ZONE_IDS}", JSON.stringify(ZONE_IDS))
   .replaceAll("{LIST}", '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>')
   .replaceAll("{GEAR}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>')
   .replaceAll("{PLUS}", '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>')
