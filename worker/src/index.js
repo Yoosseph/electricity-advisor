@@ -1961,12 +1961,13 @@ async function listen(start) {
   recorder = null;
   if (!session) return null;
   text.placeholder = "Transcribing…";
+  let said = "";
   try {
-    const r = await (await fetch("/api/transcribe", { method: "POST", headers: { "content-type": rec.mimeType },
-      body: new Blob(chunks, { type: rec.mimeType }) })).json();
-    text.placeholder = r.text ? PLACEHOLDER : r.error || "Didn't catch that, please try again";
-    return session ? r.text || "" : null;
-  } catch { text.placeholder = "Could not transcribe, please try again"; return session ? "" : null; }
+    said = (await (await fetch("/api/transcribe", { method: "POST", headers: { "content-type": rec.mimeType },
+      body: new Blob(chunks, { type: rec.mimeType }) })).json()).text || "";
+  } catch {}
+  text.placeholder = PLACEHOLDER;
+  return session ? said : null;
 }
 
 mic.onclick = async () => {
@@ -1983,7 +1984,10 @@ mic.onclick = async () => {
     text.value = "";
     grow();
     if (said == null) break;
-    if (!said) continue;
+    if (!said) {
+      start = await reply(null, "Sorry, I didn't catch that. Could you say it again?");
+      continue;
+    }
     // Spoken over an answer, the recording can begin with the end of the answer itself: its last sentence is what you said.
     const last = said.split(/(?<=[.!?])\\s+/).at(-1);
     if (ending(said) || ending(last)) break;
