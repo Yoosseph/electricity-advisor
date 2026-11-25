@@ -1642,15 +1642,14 @@ ${BASE_CSS}
   <div class="demo"><button type="button" class="icon" id="demoBtn" aria-expanded="false" aria-label="Common questions" title="Common questions">{LIST}</button>
     <div class="demopanel" id="demoPanel" hidden><p>Common questions: click one to put it in the chat.</p></div></div>
   <form id="form"><textarea id="text" rows="1" placeholder="Ask about electricity prices…"></textarea>
-    <button type="button" id="mic" aria-label="Speak your question" title="Speak your question"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5"/></svg></button>
+    <button type="button" id="mic" aria-label="Voice mode" title="Voice mode"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/></svg></button>
     <button id="send" aria-label="Send" disabled><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></form>
   </div>
   <div class="opts"><div class="picker"><button type="button" id="llm" class="ghost" aria-haspopup="listbox" aria-expanded="false" aria-label="Model">
       <span id="llmName"></span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 15 6-6 6 6"/></svg></button>
       <div id="llmMenu" class="menu" role="listbox" hidden>{LLM_OPTIONS}</div></div>
     <label class="switch"><input type="checkbox" id="fast"><span></span>Fast answers</label>
-    <span id="hint">Semantic similarity off · Reasoning on: slower, more careful with calculations</span>
-    <label class="switch" id="speakSwitch"><input type="checkbox" id="speak"><span></span>Read aloud</label></div>
+    <span id="hint">Semantic similarity off · Reasoning on</span></div>
 </div></footer>
 <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
@@ -1758,11 +1757,11 @@ async function ask(content) {
   } catch { handle({ error: "Could not reach the server. Please try again." }); }
   details.classList.remove("live");
   if (!reply && !answer.classList.contains("error")) answer.textContent = "(no answer)";
-  // With "Read aloud" on or in a voice session, the answer is read by the browser's own voice: Swedish if it has more common Swedish words than
+  // In a voice session the answer is read by the browser's own voice: Swedish if it has more common Swedish words than
   // English ones (not by å/ä/ö: English answers have "öre" and place names like Göteborg).
   // Read sentence by sentence: Chrome's online voices stop after about 15 s of one utterance. Split only at a period
   // followed by a space or a line break, so prices like 0.8512 stay whole.
-  if (($("speak").checked || session) && reply && window.speechSynthesis) {
+  if (session && reply && window.speechSynthesis) {
     const words = reply.toLowerCase().match(/[a-zåäö]+/g) || [];
     const count = (list) => words.filter((w) => list.includes(w)).length;
     const lang = count(SV_WORDS) > count(EN_WORDS) ? "sv-SE" : "en-US";
@@ -1822,16 +1821,13 @@ async function loadUntil() {
 
 form.onsubmit = (e) => { e.preventDefault(); ask(text.value.trim()); };
 
-// Voice session: click the mic to talk back and forth. Each turn the words fill the input box as you speak (the browser's
+// Voice mode: click the voice button to talk back and forth. Each turn the words fill the input box as you speak (the browser's
 // own speech recognition, where it has one); after 2 s of silence the recording is transcribed by /api/transcribe and sent,
-// the answer is read aloud and it listens again. Click the mic again, or say e.g. "end the session", to stop.
+// the answer is read aloud and it listens again. Click it again, or say e.g. "end the session", to stop.
 let recorder = null, voice = null, session = false;
 const END = /\b(end|stop|exit|quit|close)\b.*\b(session|voice|conversation|chat)\b|\b(avsluta|sluta)\b|^(bye|goodbye|hej ?då)\W*$/i;
 const SV_WORDS = ["och", "är", "det", "att", "för", "på", "med", "som", "inte", "den", "en", "ett", "kostar", "billigast", "idag", "imorgon", "timmar", "priset", "elen"];
 const EN_WORDS = ["and", "is", "the", "to", "for", "on", "with", "that", "not", "it", "a", "an", "costs", "cheapest", "today", "tomorrow", "hours", "price", "electricity"];
-$("speakSwitch").hidden = !window.speechSynthesis;
-// Turning it on speaks an empty sentence: iOS only lets a page speak after a tap, and this tap unlocks it for later answers.
-$("speak").onchange = () => { $("speak").checked ? speechSynthesis.speak(new SpeechSynthesisUtterance(" ")) : speechSynthesis.cancel(); };
 const mic = $("mic"), PLACEHOLDER = text.placeholder;
 mic.hidden = !(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
 
@@ -1955,8 +1951,8 @@ $("demoBtn").onclick = () => demo($("demoPanel").hidden);
 document.addEventListener("click", (e) => { if (!e.target.closest(".demo")) demo(false); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") demo(false); });
 $("fast").onchange = () => {
-  $("hint").textContent = $("fast").checked ? "Semantic similarity on · Reasoning off: quicker, less careful with calculations"
-    : "Semantic similarity off · Reasoning on: slower, more careful with calculations";
+  $("hint").textContent = $("fast").checked ? "Semantic similarity on · Reasoning off"
+    : "Semantic similarity off · Reasoning on";
 };
 // Prices in an answer are colored by where they lie between its lowest and highest price (green cheaper, amber, red
 // pricier) and times are set apart, so a list of prices is easy to scan. Only the page changes, not the answer's text.
