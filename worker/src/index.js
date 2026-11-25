@@ -1486,8 +1486,8 @@ ${BASE_CSS}
     background: var(--card); transition: color .15s, border-color .15s, transform .3s; }
   .icon:hover { color: var(--violet); border-color: var(--violet); transform: rotate(45deg); }
   .logo { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 10px; color: #6b5414;
-    background: #2a2414; box-shadow: inset 0 0 0 1px rgba(250, 204, 21, .35), 0 4px 16px rgba(250, 204, 21, .15); }
-  header .logo { color: #facc15; }
+    background: #2a2414; box-shadow: inset 0 0 0 1px rgba(250, 204, 21, .35); }
+  header .logo { width: 38px; height: 38px; color: #facc15; } header .logo svg { width: 22px; height: 22px; }
   /* The newest answer's bolt fills up with yellow from the bottom, over and over. */
   .bot:last-child .logo { position: relative; }
   .bot:last-child .logo::after { content: ""; position: absolute; inset: 7px; animation: charge 1.6s ease-in infinite;
@@ -1550,7 +1550,7 @@ ${BASE_CSS}
   .dots span:nth-child(2) { animation-delay: .15s; } .dots span:nth-child(3) { animation-delay: .3s; }
   #welcome { text-align: center; padding: 5vh 0 16px; }
   #welcome h1 { margin: 0 0 20px; font-size: clamp(26px, 5vw, 36px); font-weight: 700; letter-spacing: -.03em; line-height: 1.15;
-    background: linear-gradient(90deg, #fde047, var(--gold)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+    color: var(--sky); }
   .today { --SE1: #fef08a; --SE2: #facc15; --SE3: #f59e0b; --SE4: #ea580c; display: grid; grid-template-columns: auto 1fr; align-items: center;
     gap: 20px; padding: 16px 20px; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 8px 30px rgba(0, 0, 0, .06); }
   .today svg { height: 150px; }
@@ -1697,31 +1697,12 @@ const STEP = {
   get_history: (a) => ["Looked up " + (a.measures || ["price"]).join(", ") + " for " + a.from + (a.to && a.to !== a.from ? " to " + a.to : ""), "var(--amber)"],
 };
 
-// The semantic pre-filter's decision ({"prefilter"} from /api/chat), shown under every answer: the similarity of the
-// question to the closest common question and the threshold, and why the model answered if it did.
-const WHY_LLM = {
-  below_threshold: () => "similarity below the threshold",
-  margin: (p) => "too close to a second common question (" + p.second_score + ")",
-  stale_answer: () => "its precomputed answer is from the previous hour (refreshed in the first minutes of each hour)",
-  no_stored_answer: () => "no precomputed answer is stored for it yet",
-  no_live_price: () => "no price for the current hour yet",
-  timeout: () => "the similarity check took too long",
-  bad_embedding: () => "the similarity check failed",
-  llm_anchor: () => "it looks like a common question but isn't one",
-  skipped_intent: () => "that common question isn't answered yet",
-};
+// The semantic pre-filter's decision ({"prefilter"} from /api/chat), shown under every answer: how similar the question
+// was to the closest common question, and the threshold when the model answered instead.
 function similarityNote(p) {
-  if (!p || p.reason === "disabled") return "";
+  if (!p || p.best_score == null) return "";
   const text = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
-  const score = p.best_score == null ? "" : "similarity of question " + p.best_score + " (threshold " + p.threshold + ")" +
-    (p.question ? ' to "' + text(p.question) + '"' : "");
-  if (p.path !== "llm") return "Used precomputed answer with " + score + (p.path === "cache" ? ", exact match" : "");
-  const r = p.reason || "", f = WHY_LLM[r];
-  const why = f ? f(p) : r.startsWith("guard:") ? "a word changes the meaning (" + r.slice(6).replace("_", "-") + ")"
-    : r.startsWith("no_template_") ? "its answer has no " + (r.endsWith("sv") ? "Swedish" : "English") + " template"
-    : r.startsWith("index_") ? "the question embeddings are not built" : r.startsWith("unresolved") ? "its precomputed data is incomplete"
-    : "the similarity check failed";
-  return (score ? score.charAt(0).toUpperCase() + score.slice(1) + " · " : "") + "Not precomputed: " + why;
+  return "Similarity " + p.best_score + (p.path === "llm" ? " (needs " + p.threshold + ")" : "") + (p.question ? ' to "' + text(p.question) + '"' : "");
 }
 
 function el(tag, cls, html) {
@@ -1734,8 +1715,6 @@ function el(tag, cls, html) {
 async function ask(content) {
   if (busy || !content) return;
   busy = true;
-  const spoken = voice;
-  voice = null;
   hush();
   text.value = "";
   grow();
@@ -1747,8 +1726,8 @@ async function ask(content) {
   thread.append(user, bot);
   scroll();
   const details = bot.querySelector("details"), thought = details.lastChild, steps = bot.querySelector(".steps"), answer = bot.querySelector(".answer");
-  const started = Date.now(), fast = $("fast").checked, llm = $("llm").dataset.value, llmName = $("llmName").textContent;
-  let reply = "", first = null, pre = null;
+  const started = Date.now(), fast = $("fast").checked, llm = $("llm").dataset.value;
+  let reply = "", pre = null;
   const handle = (e) => {
     if (e.prefilter) {
       pre = e.prefilter;
@@ -1764,7 +1743,7 @@ async function ask(content) {
       steps.append(step);
     }
     if (e.text) {
-      if (!reply) { first = Date.now() - started; details.classList.remove("live"); details.firstChild.textContent = "Thought for " + Math.max(1, Math.round((Date.now() - started) / 1000)) + " s"; }
+      if (!reply) { details.classList.remove("live"); details.firstChild.textContent = "Thought for " + Math.max(1, Math.round((Date.now() - started) / 1000)) + " s"; }
       reply += e.text;
       answer.innerHTML = DOMPurify.sanitize(marked.parse(reply));
       colorPrices(answer);
@@ -1793,11 +1772,9 @@ async function ask(content) {
     const count = (list) => words.filter((w) => list.includes(w)).length;
     talk = say(answer.textContent, count(SV_WORDS) > count(EN_WORDS) ? "sv-SE" : "en-US");
   }
-  // Latency of this answer: time to transcribe a spoken question, to the first word and to the end.
-  const sec = (ms) => (ms / 1000).toFixed(1) + " s";
-  const instant = pre && pre.path !== "llm", note = similarityNote(pre);
-  const meta = (instant ? note : llmName + " · " + (fast ? "Fast answer" : "Reasoning on")) +
-    (spoken == null ? "" : " · transcribed in " + sec(spoken)) + (first == null ? "" : " · first word after " + sec(first)) + " · done after " + sec(Date.now() - started) + (!instant && note ? " · " + note : "");
+  // How long the answer took, and how similar the question was to a common one.
+  const note = similarityNote(pre);
+  const meta = (pre && pre.path !== "llm" ? "Precomputed in " : "Thought for ") + ((Date.now() - started) / 1000).toFixed(1) + " s" + (note ? " · " + note : "");
   bot.querySelector(".body").append(el("div", "meta", meta));
   messages.push({ role: "assistant", content: reply, meta });
   save();
@@ -1859,7 +1836,7 @@ form.onsubmit = (e) => { e.preventDefault(); ask(text.value.trim()); };
 // Voice mode: click the voice button to talk back and forth. Each turn the words fill the input box as you speak (the browser's
 // own speech recognition, where it has one); after 1.5 s of silence the recording is transcribed by /api/transcribe and sent,
 // the answer is read aloud (speaking over it stops it) and it listens again. Click it again, or say e.g. "end the session", to stop.
-let recorder = null, voice = null, session = false;
+let recorder = null, session = false;
 // Ending the session: "end the voice chat" anywhere, or a short phrase (no question, at most 6 words) with a word like
 // stop, end or bye in it, e.g. "alright stop" or "okay goodbye". A short "okay, thank you" gets a short reply without
 // the model instead, and the session goes on.
@@ -1982,12 +1959,10 @@ async function listen(start) {
   recorder = null;
   if (!session) return null;
   text.placeholder = "Transcribing…";
-  const t0 = Date.now();
   try {
     const r = await (await fetch("/api/transcribe", { method: "POST", headers: { "content-type": rec.mimeType },
       body: new Blob(chunks, { type: rec.mimeType }) })).json();
     text.placeholder = r.text ? PLACEHOLDER : r.error || "Didn't catch that, please try again";
-    voice = Date.now() - t0;
     return session ? r.text || "" : null;
   } catch { text.placeholder = "Could not transcribe, please try again"; return session ? "" : null; }
 }
@@ -2019,7 +1994,6 @@ mic.onclick = async () => {
     start = await speaking();
   }
   session = false;
-  voice = null;
   mic.classList.remove("rec");
   ended();
 };
