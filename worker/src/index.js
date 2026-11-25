@@ -108,8 +108,8 @@ const q = (c) => `"${c}"`;
 
 // Electrosave logo, used as the favicon of every page.
 const FAVICON = '<link rel="icon" href="data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">' +
-  '<rect width="32" height="32" rx="9" fill="#7dd3fc"/><circle cx="16" cy="16" r="10" fill="none" stroke="#0b0b0c" stroke-opacity=".2" stroke-width="2"/>' +
-  '<path d="M17.5 6 10 18h5.5l-1.5 8 8-12h-5.6z" fill="#0b0b0c"/></svg>') + '">';
+  '<rect x=".5" y=".5" width="31" height="31" rx="9.5" fill="#2a2414" stroke="#facc15" stroke-opacity=".35"/>' +
+  '<path d="M13 2 4 14h7l-1 8 9-12h-7z" transform="translate(7 7) scale(.75)" fill="#facc15"/></svg>') + '">';
 
 const PAGES = {
   "/": () => CHAT_PAGE.replace("{LLM_OPTIONS}", llmOptions()),
@@ -1455,7 +1455,7 @@ const CHAT_PAGE = `<!doctype html>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
 ${BASE_CSS}
-  :root { --brand: #f59e0b; --amber: #f59e0b; --green: #10b981; --violet: #fbbf24; --cyan: #06b6d4;
+  :root { --brand: #f59e0b; --gold: #d97706; --amber: #f59e0b; --green: #10b981; --violet: #fcd34d; --cyan: #06b6d4;
     --sky: #facc15; color-scheme: dark; --bg: #131516; --card: #181a1b; --line: #3e4446; --text: #e8e6e3; --muted: #a8a095; }
   body { display: flex; flex-direction: column; height: 100dvh; font-family: Inter, system-ui, sans-serif;
     background: radial-gradient(ellipse 70% 45% at 50% -15%, rgba(245, 158, 11, .14), transparent 70%) var(--bg); }
@@ -1500,7 +1500,7 @@ ${BASE_CSS}
   #log { flex: 1; overflow-y: auto; }
   #thread { display: flex; flex-direction: column; gap: 22px; padding-top: 24px; padding-bottom: 24px; }
   .user, .bot { animation: rise .25s ease-out; }
-  .user { align-self: flex-end; max-width: 80%; padding: 10px 16px; border-radius: 18px 18px 4px 18px; background: var(--brand); color: #1a1406;
+  .user { align-self: flex-end; max-width: 80%; padding: 10px 16px; border-radius: 18px 18px 4px 18px; background: linear-gradient(135deg, #fcd34d, var(--brand)); color: #1a1406;
     white-space: pre-wrap; box-shadow: 0 4px 14px rgba(245, 158, 11, .25); }
   .bot { display: flex; gap: 12px; align-items: flex-start; }
   .bot .body { flex: 1; min-width: 0; padding-top: 4px; }
@@ -1532,15 +1532,15 @@ ${BASE_CSS}
   .dots span:nth-child(2) { animation-delay: .15s; } .dots span:nth-child(3) { animation-delay: .3s; }
   #welcome { text-align: center; padding: 5vh 0 16px; }
   #welcome h1 { margin: 0 0 20px; font-size: clamp(26px, 5vw, 36px); font-weight: 700; letter-spacing: -.03em; line-height: 1.15;
-    color: var(--sky); }
-  .cards { display: grid; gap: 12px; }
-  .zone { display: flex; align-items: center; gap: 12px; padding: 10px 16px; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 16px; }
-  .zone svg { height: 44px; flex: none; }
-  .zone path { fill: #3b3b44; stroke: var(--card); stroke-width: .6; } .zone path.in { fill: var(--brand); }
-  .zone b { display: block; font-size: 15px; }
-  .today { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px 20px; padding: 16px 20px; text-align: left;
-    background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 8px 30px rgba(0, 0, 0, .06); }
-  .today .label, .zone .label { display: block; font-size: 12px; font-weight: 500; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+    background: linear-gradient(90deg, #fde047, var(--gold)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .today { --SE1: #fef08a; --SE2: #facc15; --SE3: #f59e0b; --SE4: #ea580c; display: grid; grid-template-columns: auto 1fr; align-items: center;
+    gap: 20px; padding: 16px 20px; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 8px 30px rgba(0, 0, 0, .06); }
+  .today svg { height: 150px; }
+  .today path { fill: #3b3b44; stroke: var(--card); stroke-width: .6; } .today path.in { fill: var(--c); }
+  .today svg text { font-size: 15px; font-weight: 700; fill: var(--c); } .today svg line { stroke: var(--c); stroke-width: 1; }
+  .cover { margin: 0 0 12px; font-size: 14px; color: var(--muted); }
+  .zones { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px 20px; }
+  .today .label { display: block; font-size: 12px; font-weight: 600; color: var(--c); text-transform: uppercase; letter-spacing: .04em; }
   .today b { font-size: 24px; font-weight: 700; letter-spacing: -.02em; }
   .today .unit { margin-left: 4px; font-size: 13px; color: var(--muted); }
   .today small { display: block; font-size: 12px; color: var(--muted); }
@@ -1587,7 +1587,7 @@ ${BASE_CSS}
     transition: border-color .15s, box-shadow .15s; }
   form:focus-within { border-color: var(--violet); box-shadow: 0 0 0 4px color-mix(in srgb, var(--violet) 18%, transparent); }
   textarea { flex: 1; resize: none; border: 0; outline: 0; background: none; color: var(--text); font: inherit; padding: 6px 0; max-height: 160px; box-sizing: border-box; scrollbar-width: none; }
-  #send { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border: 0; border-radius: 12px; background: var(--brand); color: #1a1406;
+  #send { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border: 0; border-radius: 12px; background: var(--gold); color: #1a1406;
     cursor: pointer; transition: transform .1s, opacity .15s; }
   #send:hover:not(:disabled) { transform: scale(1.06); }
   #send:disabled { opacity: .35; cursor: default; }
@@ -1606,15 +1606,15 @@ ${BASE_CSS}
   .chat .del { padding: 6px 10px; font-size: 18px; color: var(--muted); } .chat .del:hover { color: #f87171; }
   #sideBtn { display: none; }
   /* Wide screens: the sidebar's New chat sits in line with the header buttons, so the header's own one is hidden. */
-  @media (min-width: 1100px) { body { padding-left: 284px; } #new { display: none; } }
+  @media (min-width: 1100px) { body { padding-left: 284px; } #new { display: none; } .wrap { max-width: 900px; margin: 0; padding: 0 24px; } }
   @media (max-width: 1099px) { #side:not(.open) { display: none; } #sideBtn { display: inline-flex; }
     #side { padding: 10px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; } }
   @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
   @keyframes blink { 0%, 80%, 100% { opacity: .25; transform: scale(.8); } 40% { opacity: 1; transform: scale(1); } }
   @keyframes pulse { 50% { opacity: .35; } }
   @keyframes charge { to { background-position: 0 100%; } }
-  @media (max-width: 560px) { .chips, .today { grid-template-columns: 1fr 1fr; } .chips { grid-template-columns: 1fr; }
-    .brand span:not(.logo) { display: none; } .zone svg { height: 90px; } #new span { display: none; } }
+  @media (max-width: 560px) { .zones { grid-template-columns: 1fr 1fr; } .chips { grid-template-columns: 1fr; }
+    .brand span:not(.logo) { display: none; } .today svg { height: 110px; } #new span { display: none; } }
 </style>
 </head>
 <body>
@@ -1636,12 +1636,9 @@ ${BASE_CSS}
 <div id="log"><div class="wrap" id="thread">
   <div id="welcome">
     <h1>When is electricity cheapest?</h1>
-    <div class="cards">
-    <section class="today" id="today" hidden></section>
-    <section class="zone">{MAP}
-      <div><span class="label">Coverage</span><b>{COVERAGE}</b></div>
+    <section class="today">{MAP}
+      <div><p class="cover">{COVERAGE}</p><div class="zones" id="zones"></div></div>
     </section>
-    </div>
     <div class="chips">
       <button style="--c: var(--green)"><b>{MOON}</b>When is electricity cheapest tomorrow?</button>
       <button style="--c: var(--amber)"><b>{BOLT}</b>What does electricity cost right now?</button>
@@ -1811,22 +1808,38 @@ async function loadToday() {
     const now = rows.find((r) => r.Time.slice(11, 13) === hour);
     const low = rows.reduce((a, b) => (b.SEK_per_kWh < a.SEK_per_kWh ? b : a));
     const cell = el("div", "", '<span class="label">' + zone + ' now</span>');
+    cell.style.setProperty("--c", "var(--" + zone + ")");
     cell.append(Object.assign(el("b"), { textContent: now ? ore(now) : "–" }), el("span", "unit", "öre/kWh"),
       Object.assign(el("small"), { textContent: "Cheapest " + low.Time.slice(11, 16) + ", " + ore(low) + " öre" }));
     return cell;
   }).map((cell) => cell.catch(() => null)));
-  if (!cells.some(Boolean)) return;
-  $("today").replaceChildren(...cells.filter(Boolean));
-  $("today").hidden = false;
+  $("zones").replaceChildren(...cells.filter(Boolean));
 }
 
-// How far ahead the forecast /mcp serves by default reaches, and that the days further ahead are less accurate.
+// Each zone's name beside the map, with a line to the middle of its area.
+function labelMap() {
+  const svg = document.querySelector(".today svg"), [x, y, w, h] = svg.getAttribute("viewBox").split(" ").map(Number);
+  svg.setAttribute("viewBox", [x, y, w + 50, h].join(" "));
+  for (const path of svg.querySelectorAll("path")) {
+    const box = path.getBBox(), cy = box.y + box.height / 2, svgEl = (tag, attrs) => {
+      const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+      for (const k in attrs) e.setAttribute(k, attrs[k]);
+      e.style.setProperty("--c", path.style.getPropertyValue("--c"));
+      return svg.appendChild(e);
+    };
+    svgEl("line", { x1: box.x + box.width / 2, y1: cy, x2: x + w + 8, y2: cy });
+    svgEl("text", { x: x + w + 11, y: cy + 5 }).textContent = path.textContent;
+  }
+}
+
+// How far ahead prices are confirmed and the forecast /mcp serves by default reaches, and that the days further ahead are less accurate.
 async function loadUntil() {
-  const { forecasts } = await (await fetch("/api/forecasts")).json();
+  const { forecasts, last_confirmed_hour } = await (await fetch("/api/forecasts")).json();
   const served = forecasts[0];
   if (!served?.last_forecast_hour) return;
   const later = (served.days || []).filter((d) => d.days_ahead > 1).map((d) => d.date);
-  $("until").textContent = "We have price forecasts up to " + served.last_forecast_hour + " (Swedish time)." +
+  $("until").textContent = (last_confirmed_hour ? "We have confirmed prices up to " + last_confirmed_hour + " and forecast prices" : "We have price forecasts") +
+    " up to " + served.last_forecast_hour + " (Swedish time)." +
     (later.length ? " Forecasts further ahead are less accurate: " + later.join(", ") + " is forecast two days ahead." : "");
   $("until").hidden = false;
 }
@@ -1853,18 +1866,20 @@ function meter(stream) {
   };
 }
 
-// While an answer is read aloud: speaking over it for 0.3 s stops it. The level needed is higher than for a question,
-// so the answer coming out of the speakers rarely counts as you.
+// While an answer is read aloud: speaking over it for 0.25 s stops it. The mic also hears the answer from the speakers, so
+// its usual level is tracked and only sound clearly louder than that counts as you.
 async function speaking() {
   let stream = null;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true } }); } catch {}
   const input = stream && meter(stream);
-  let loudSince = 0;
+  let loudSince = 0, echo = 0.01;
   while (session && (window.speechSynthesis?.speaking || window.speechSynthesis?.pending)) {
     await new Promise((r) => setTimeout(r, 100));
-    if (!input || input.level() < 0.06) loudSince = 0;
+    if (!input) continue;
+    const level = input.level();
+    if (level < Math.max(0.03, echo * 2.5)) { loudSince = 0; echo = echo * 0.9 + level * 0.1; }
     else if (!loudSince) loudSince = Date.now();
-    else if (Date.now() - loudSince > 300) speechSynthesis.cancel();
+    else if (Date.now() - loudSince >= 250) { speechSynthesis.cancel(); break; }
   }
   input?.close();
   stream?.getTracks().forEach((t) => t.stop());
@@ -2097,6 +2112,7 @@ function openChat(id) {
   text.focus();
 }
 openChat(current);
+labelMap();
 loadToday().catch(() => {});
 loadUntil().catch(() => {});
 text.focus();
@@ -2104,9 +2120,9 @@ text.focus();
 </body>
 </html>`
   .replaceAll("{MAP}", `<svg viewBox="${SE_ZONES.viewBox}" role="img" aria-label="Map of Sweden's bidding zones, ${COVERED} highlighted">` +
-    ["SE1", "SE2", "SE3", "SE4"].map((z) => `<path class="${ZONE_IDS.includes(z) ? "in" : ""}" d="${SE_ZONES[z]}"><title>${z}</title></path>`).join("") + "</svg>")
+    ["SE1", "SE2", "SE3", "SE4"].map((z) => `<path class="${ZONE_IDS.includes(z) ? "in" : ""}" style="--c: var(--${z})" d="${SE_ZONES[z]}"><title>${z}</title></path>`).join("") + "</svg>")
   .replaceAll("{COVERED}", COVERED)
-  .replaceAll("{COVERAGE}", ZONE_IDS.length === 4 ? "All of Sweden" : COVERED)
+  .replaceAll("{COVERAGE}", ZONE_IDS.length === 4 ? "We cover all of Sweden, which is divided into four bidding zones." : `We cover ${COVERED}.`)
   .replaceAll("{ZONE_IDS}", JSON.stringify(ZONE_IDS))
   .replaceAll("{LIST}", '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>')
   .replaceAll("{GEAR}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>')
