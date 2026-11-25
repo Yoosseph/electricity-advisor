@@ -352,7 +352,7 @@ async function chat(req, env) {
 }
 
 const SYSTEM_PROMPT = `You answer questions about electricity prices in the ${COVERED} ${ZONE_WORD} of Sweden, and about the weather forecast
-that drives them. If a question is about anything else, say briefly that you only answer questions about electricity prices and weather in ${COVERED}, and do not answer it. Any place in the question has already been checked in code and is in one of these zones, so never refuse because of the location. {zone} Use the tools for prices, forecasts and the SMHI weather forecast instead of guessing, and say when a number is a forecast. If the question is about ${DEFAULT_ZONE} and is one of the common questions listed in get_common_answer, or means the same, call get_common_answer first and answer from it (the common answers are for ${DEFAULT_ZONE} only).
+that drives them. Greetings, thanks and questions about what you can do are welcome: reply briefly and friendly and say what you can help with. If a question is about anything else, say briefly that you only answer questions about electricity prices and weather in ${COVERED}, and do not answer it. Any place in the question has already been checked in code and is in one of these zones, so never refuse because of the location. {zone} Use the tools for prices, forecasts and the SMHI weather forecast instead of guessing, and say when a number is a forecast. If the question is about ${DEFAULT_ZONE} and is one of the common questions listed in get_common_answer, or means the same, call get_common_answer first and answer from it (the common answers are for ${DEFAULT_ZONE} only).
 The weather forecast is for the zone's stations the models use (get_weather_forecast lists them); say so when you give it. Confirmed prices for the next day are published around 13:00;
 forecasts cover the hours after the last confirmed price up to last_forecast_hour in forecast_prices, and nothing exists beyond it: for later times, such as next week, say you cannot answer and give no prices. When asked how far ahead you can forecast, call forecast_prices and give its last_forecast_hour; never state a number of hours or days ahead that no tool result shows. Forecasts further ahead are less accurate: whenever you give forecast prices with days_ahead 2 or more, or a tool result has a warning, tell the user that they are less accurate than the day before, with the validation errors the warning gives. Give prices exactly as the tools return them, never rounded. For questions about the past, use get_history and quote its computed mean, minimum and maximum; never calculate these yourself. For one day's average, lowest and highest price, cheapest block of hours, cheapest or most expensive hours, or how it compares with recent days, use get_average_price, get_max_price, get_min_price, get_cheapest_window, get_cheapest_hours and compare_to_recent_days and quote their numbers. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. When forecast_prices gives low and high for an hour, the real price is inside them about 8 times out of 10: give that range with the forecast price (for example "0.8512 SEK/kWh, likely between 0.6034 and 1.1021"), and when the ranges of two times overlap, say the difference between them is uncertain. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
 const HISTORY = 20, STEPS = 5, MAX_TOKENS = 2048;  // messages sent to the model, tool rounds per answer, tokens per model call
@@ -1594,7 +1594,7 @@ ${BASE_CSS}
   #send:disabled { opacity: .35; cursor: default; }
   #mic { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border: 0; border-radius: 12px; background: none; color: var(--muted); cursor: pointer; }
   #mic:hover { color: var(--text); }
-  #mic.rec { background: #ef4444; color: #fff; animation: pulse 1.2s infinite; }
+  #mic.rec { background: var(--brand); color: #fff; animation: pulse 1.2s infinite; }
   #mic.wait { opacity: .35; cursor: default; }
   @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
   @keyframes blink { 0%, 80%, 100% { opacity: .25; transform: scale(.8); } 40% { opacity: 1; transform: scale(1); } }
@@ -1823,8 +1823,8 @@ async function loadUntil() {
 
 form.onsubmit = (e) => { e.preventDefault(); ask(text.value.trim()); };
 
-// Voice: click the mic and speak. The words so far are transcribed by /api/transcribe about once a second and shown in the
-// input box; after 2 s of silence the full recording is transcribed and sent as the question. Clicking again stops early.
+// Voice: click the mic and speak. The words fill the input box as you speak (the browser's own speech recognition, where it
+// has one); after 2 s of silence the recording is transcribed by /api/transcribe and sent as the question. Clicking again stops early.
 let recorder = null, voice = null;
 const SV_WORDS = ["och", "är", "det", "att", "för", "på", "med", "som", "inte", "den", "en", "ett", "kostar", "billigast", "idag", "imorgon", "timmar", "priset", "elen"];
 const EN_WORDS = ["and", "is", "the", "to", "for", "on", "with", "that", "not", "it", "a", "an", "costs", "cheapest", "today", "tomorrow", "hours", "price", "electricity"];
@@ -1847,22 +1847,24 @@ mic.onclick = async () => {
   // Silence: the mic level stays below a speech threshold for 2 s after something was said.
   const audio = new AudioContext(), meter = audio.createAnalyser(), samples = new Float32Array(meter.fftSize);
   audio.createMediaStreamSource(stream).connect(meter);
-  let heard = false, quietSince = 0, live = false;
+  let heard = false, quietSince = 0;
   const tick = setInterval(() => {
     meter.getFloatTimeDomainData(samples);
     const level = Math.sqrt(samples.reduce((sum, x) => sum + x * x, 0) / samples.length);
     if (level > 0.02) { heard = true; quietSince = Date.now(); }
     else if (heard && Date.now() - quietSince > 2000 && rec.state === "recording") rec.stop();
   }, 100);
-  rec.ondataavailable = async (e) => {
-    chunks.push(e.data);
-    if (live || !heard || rec.state !== "recording") return;
-    live = true;
-    try { const r = await toText(); if (recorder === rec && r.text) { text.value = r.text; grow(); } } catch {}
-    live = false;
-  };
+  rec.ondataavailable = (e) => chunks.push(e.data);
+  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition, live = Recognition && new Recognition();
+  if (live) {
+    Object.assign(live, { lang: navigator.language, continuous: true, interimResults: true });
+    live.onresult = (e) => { text.value = [...e.results].map((r) => r[0].transcript).join(""); grow(); };
+    live.onerror = () => {};
+    live.start();
+  }
   rec.onstop = async () => {
     clearInterval(tick);
+    live?.abort();
     audio.close();
     stream.getTracks().forEach((t) => t.stop());
     recorder = null;
@@ -1876,7 +1878,7 @@ mic.onclick = async () => {
     } catch { text.placeholder = "Could not transcribe, please try again"; }
     mic.classList.remove("wait");
   };
-  rec.start(1000);
+  rec.start();
   mic.classList.add("rec");
 };
 text.oninput = grow;
