@@ -1550,7 +1550,7 @@ ${BASE_CSS}
   .dots span:nth-child(2) { animation-delay: .15s; } .dots span:nth-child(3) { animation-delay: .3s; }
   #welcome { text-align: center; padding: 5vh 0 16px; }
   #welcome h1 { margin: 0 0 20px; font-size: clamp(26px, 5vw, 36px); font-weight: 700; letter-spacing: -.03em; line-height: 1.15;
-    background: linear-gradient(90deg, #fde047, var(--gold)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+    color: var(--sky); }
   .today { --SE1: #fef08a; --SE2: #facc15; --SE3: #f59e0b; --SE4: #ea580c; display: grid; grid-template-columns: auto 1fr; align-items: center;
     gap: 20px; padding: 16px 20px; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 8px 30px rgba(0, 0, 0, .06); }
   .today svg { height: 150px; }
