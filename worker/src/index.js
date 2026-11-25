@@ -1528,9 +1528,9 @@ ${BASE_CSS}
   #welcome h1 { margin: 0 0 8px; font-size: clamp(26px, 5vw, 36px); font-weight: 700; letter-spacing: -.03em; line-height: 1.15;
     color: var(--sky); }
   .lead { max-width: 520px; margin: 0 auto 24px; font-size: 15px; }
-  .cards { display: grid; grid-template-columns: 1fr 230px; gap: 12px; }
+  .cards { display: grid; gap: 12px; }
   .zone { display: flex; align-items: center; gap: 14px; padding: 14px 16px; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 16px; }
-  .zone svg { height: 124px; flex: none; } .today[hidden] + .zone { grid-column: 1 / -1; }
+  .zone svg { height: 124px; flex: none; }
   .zone path { fill: #3b3b44; stroke: var(--card); stroke-width: .6; } .zone path.in { fill: var(--brand); }
   .zone b { display: block; margin: 2px 0 4px; font-size: 18px; }
   .zone p { margin: 0; font-size: 12px; line-height: 1.45; }
@@ -1559,6 +1559,7 @@ ${BASE_CSS}
   #demoBtn { width: 54px; height: 54px; border-radius: 16px; cursor: pointer; }
   #demoBtn[aria-expanded="true"] { color: var(--sky); border-color: var(--sky); transform: none; }
   .demopanel { position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 5; display: grid; gap: 2px; width: min(480px, calc(100vw - 32px));
+    max-height: calc(100dvh - 180px); overflow-y: auto;
     padding: 10px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 12px 40px rgba(0, 0, 0, .5); }
   .demopanel p { margin: 2px 8px 6px; font-size: 12px; }
   .demopanel button { padding: 8px 10px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; font-size: 14px;
@@ -1586,7 +1587,7 @@ ${BASE_CSS}
   form { display: flex; align-items: flex-end; gap: 8px; padding: 8px 8px 8px 16px; border: 1px solid var(--line); border-radius: 18px; background: var(--card);
     transition: border-color .15s, box-shadow .15s; }
   form:focus-within { border-color: var(--violet); box-shadow: 0 0 0 4px color-mix(in srgb, var(--violet) 18%, transparent); }
-  textarea { flex: 1; resize: none; border: 0; outline: 0; background: none; color: var(--text); font: inherit; padding: 6px 0; max-height: 160px; box-sizing: border-box; }
+  textarea { flex: 1; resize: none; border: 0; outline: 0; background: none; color: var(--text); font: inherit; padding: 6px 0; max-height: 160px; box-sizing: border-box; scrollbar-width: none; }
   #send { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border: 0; border-radius: 12px; background: var(--brand); color: #fff;
     cursor: pointer; transition: transform .1s, opacity .15s; }
   #send:hover:not(:disabled) { transform: scale(1.06); }
@@ -1598,7 +1599,7 @@ ${BASE_CSS}
   @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
   @keyframes blink { 0%, 80%, 100% { opacity: .25; transform: scale(.8); } 40% { opacity: 1; transform: scale(1); } }
   @keyframes pulse { 50% { opacity: .35; } }
-  @media (max-width: 560px) { .cards { grid-template-columns: 1fr; } .chips, .today { grid-template-columns: 1fr 1fr; } .bars { grid-column: 1 / -1; } .chips { grid-template-columns: 1fr; }
+  @media (max-width: 560px) { .chips, .today { grid-template-columns: 1fr 1fr; } .bars { grid-column: 1 / -1; } .chips { grid-template-columns: 1fr; }
     .brand span:not(.logo) { display: none; } .zone svg { height: 90px; } #new span { display: none; } }
 </style>
 </head>
@@ -1822,7 +1823,8 @@ async function loadUntil() {
 
 form.onsubmit = (e) => { e.preventDefault(); ask(text.value.trim()); };
 
-// Voice: click the mic, speak, click again. The recording is transcribed by /api/transcribe and sent as the question.
+// Voice: click the mic and speak. The words so far are transcribed by /api/transcribe about once a second and shown in the
+// input box; after 2 s of silence the full recording is transcribed and sent as the question. Clicking again stops early.
 let recorder = null, voice = null;
 const SV_WORDS = ["och", "är", "det", "att", "för", "på", "med", "som", "inte", "den", "en", "ett", "kostar", "billigast", "idag", "imorgon", "timmar", "priset", "elen"];
 const EN_WORDS = ["and", "is", "the", "to", "for", "on", "with", "that", "not", "it", "a", "an", "costs", "cheapest", "today", "tomorrow", "hours", "price", "electricity"];
@@ -1839,24 +1841,42 @@ mic.onclick = async () => {
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
   catch { text.placeholder = "Microphone access was blocked"; return; }
-  const chunks = [];
-  recorder = new MediaRecorder(stream);
-  recorder.ondataavailable = (e) => chunks.push(e.data);
-  recorder.onstop = async () => {
+  const rec = recorder = new MediaRecorder(stream), chunks = [];
+  const toText = async () => (await fetch("/api/transcribe", { method: "POST", headers: { "content-type": rec.mimeType },
+    body: new Blob(chunks, { type: rec.mimeType }) })).json();
+  // Silence: the mic level stays below a speech threshold for 2 s after something was said.
+  const audio = new AudioContext(), meter = audio.createAnalyser(), samples = new Float32Array(meter.fftSize);
+  audio.createMediaStreamSource(stream).connect(meter);
+  let heard = false, quietSince = 0, live = false;
+  const tick = setInterval(() => {
+    meter.getFloatTimeDomainData(samples);
+    const level = Math.sqrt(samples.reduce((sum, x) => sum + x * x, 0) / samples.length);
+    if (level > 0.02) { heard = true; quietSince = Date.now(); }
+    else if (heard && Date.now() - quietSince > 2000 && rec.state === "recording") rec.stop();
+  }, 100);
+  rec.ondataavailable = async (e) => {
+    chunks.push(e.data);
+    if (live || !heard || rec.state !== "recording") return;
+    live = true;
+    try { const r = await toText(); if (recorder === rec && r.text) { text.value = r.text; grow(); } } catch {}
+    live = false;
+  };
+  rec.onstop = async () => {
+    clearInterval(tick);
+    audio.close();
     stream.getTracks().forEach((t) => t.stop());
-    const type = recorder.mimeType;
     recorder = null;
     mic.classList.replace("rec", "wait");
     text.placeholder = "Transcribing…";
     const t0 = Date.now();
     try {
-      const r = await (await fetch("/api/transcribe", { method: "POST", headers: { "content-type": type }, body: new Blob(chunks, { type }) })).json();
+      const r = await toText();
       text.placeholder = r.text ? PLACEHOLDER : r.error || "Didn't catch that, please try again";
-      if (r.text) { voice = Date.now() - t0; ask(r.text); }
+      if (r.text) { voice = Date.now() - t0; ask(r.text); } else { text.value = ""; grow(); }
     } catch { text.placeholder = "Could not transcribe, please try again"; }
     mic.classList.remove("wait");
   };
-  recorder.start();
+  rec.start(1000);
   mic.classList.add("rec");
 };
 text.oninput = grow;
