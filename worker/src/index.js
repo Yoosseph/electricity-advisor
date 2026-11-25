@@ -189,6 +189,7 @@ async function route(req, env) {
   if (url.pathname in PAGES) return new Response(page(url), { headers: { "content-type": "text/html; charset=utf-8" } });
   if (url.pathname === "/api/chat" && req.method === "POST") return chat(req, env);
   if (url.pathname === "/api/transcribe" && req.method === "POST") return transcribe(req, env);
+  if (url.pathname === "/api/speak" && req.method === "POST") return speak(req, env);
   if (url.pathname === "/api/rules") return json(rules(env));
   if (url.pathname === "/api/sentiment/run" && req.method === "POST") return runSentiment(req, env);
   if (url.pathname === "/api/sentiment/forecasts") return sentimentForecasts(url, env);
@@ -280,6 +281,22 @@ async function transcribe(req, env) {
     ({ text } = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: btoa(bin) }));
   }
   return json({ text: (text || "").trim() });
+}
+
+// Text to speech for voice mode: OpenAI's gpt-4o-mini-tts with a warm female voice (needs OPENAI_API_KEY). When it is
+// unavailable the chat falls back to the browser's own voice.
+async function speak(req, env) {
+  const { text } = await req.json().catch(() => ({}));
+  if (!env.OPENAI_API_KEY || !text) return json({ error: "No voice available." }, 503);
+  const r = await fetch("https://api.openai.com/v1/audio/speech", {
+    method: "POST", headers: { authorization: "Bearer " + env.OPENAI_API_KEY, "content-type": "application/json" },
+    body: JSON.stringify({ model: "gpt-4o-mini-tts", voice: "nova", input: String(text).slice(0, 4000), response_format: "mp3",
+      instructions: "Speak warmly, calmly and naturally, like a friendly assistant." }) });
+  if (!r.ok) {
+    console.error("OpenAI speech failed:", r.status, (await r.text()).slice(0, 300));
+    return json({ error: "No voice available." }, 502);
+  }
+  return new Response(r.body, { headers: { "content-type": "audio/mpeg" } });
 }
 
 function daysAgo(n) {
@@ -1500,8 +1517,8 @@ ${BASE_CSS}
   #log { flex: 1; overflow-y: auto; }
   #thread { display: flex; flex-direction: column; gap: 22px; padding-top: 24px; padding-bottom: 24px; }
   .user, .bot { animation: rise .25s ease-out; }
-  .user { align-self: flex-end; max-width: 80%; padding: 10px 16px; border-radius: 18px 18px 4px 18px; background: linear-gradient(135deg, #fcd34d, var(--brand)); color: #1a1406;
-    white-space: pre-wrap; box-shadow: 0 4px 14px rgba(245, 158, 11, .25); }
+  .user { align-self: flex-end; max-width: 80%; padding: 10px 16px; border-radius: 18px 18px 4px 18px; background: color-mix(in srgb, var(--gold) 22%, var(--card)); color: var(--text);
+    white-space: pre-wrap; border: 1px solid color-mix(in srgb, var(--gold) 40%, transparent); }
   .bot { display: flex; gap: 12px; align-items: flex-start; }
   .bot .body { flex: 1; min-width: 0; padding-top: 4px; }
   .answer p, .answer ul, .answer ol, .answer table, .answer pre { margin: 0 0 10px; color: var(--text); }
@@ -1550,7 +1567,7 @@ ${BASE_CSS}
   .chips button:hover { transform: translateY(-2px); border-color: var(--c); box-shadow: 0 6px 18px color-mix(in srgb, var(--c) 25%, transparent); }
   .chips b { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 10px; color: var(--c);
     background: color-mix(in srgb, var(--c) 15%, transparent); }
-  .until { margin: 18px 0 0; font-size: 14px; }
+  .until { margin: 18px 0 0; font-size: 14px; color: #b91c1c; }
   footer { padding-bottom: 14px; }
   [hidden] { display: none !important; }
   .inputrow { display: flex; align-items: flex-end; gap: 8px; } .inputrow form { flex: 1; }
@@ -1564,12 +1581,13 @@ ${BASE_CSS}
   .demopanel button { padding: 8px 10px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; font-size: 14px;
     text-align: left; cursor: pointer; }
   .demopanel button:hover { background: color-mix(in srgb, var(--sky) 10%, transparent); }
-  .opts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 8px; font-size: 13px; color: var(--muted); }
-  .switch { display: inline-flex; flex: none; align-items: center; gap: 8px; white-space: nowrap; color: var(--text); cursor: pointer; user-select: none; }
-  .switch input { display: none; }
   .picker { position: relative; flex: none; }
-  .picker .ghost { height: 30px; padding: 0 10px; font-size: 13px; }
-  .picker .ghost svg { color: var(--muted); }
+  .pill { display: inline-flex; align-items: center; gap: 6px; height: 38px; padding: 0 10px; flex: none; border: 1px solid color-mix(in srgb, var(--gold) 35%, transparent);
+    border-radius: 12px; background: color-mix(in srgb, var(--gold) 12%, transparent); color: #fcd34d; font: inherit; font-size: 13px; font-weight: 500;
+    white-space: nowrap; cursor: pointer; user-select: none; transition: background .15s; }
+  .pill:hover { background: color-mix(in srgb, var(--gold) 22%, transparent); }
+  .pill:has(input:checked) { background: var(--gold); border-color: var(--gold); color: #1a1406; } .pill input { display: none; }
+  form .menu { left: auto; right: 0; } .volmenu { width: auto; padding: 12px; } .volmenu input { width: 140px; accent-color: var(--sky); }
   .nemotron::before, .openai::before { content: ""; width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--green); }
   .openai::before { background: var(--sky); }
   .menu { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 10; width: 250px; max-height: 360px; overflow-y: auto; padding: 6px;
@@ -1579,9 +1597,6 @@ ${BASE_CSS}
     color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
   .menu button:hover { background: color-mix(in srgb, var(--line) 55%, transparent); }
   .menu button.on { background: color-mix(in srgb, var(--sky) 14%, transparent); font-weight: 600; }
-  .switch span { position: relative; width: 30px; height: 18px; border-radius: 999px; background: var(--line); transition: background .15s; }
-  .switch span::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform .15s; }
-  .switch input:checked + span { background: var(--sky); } .switch input:checked + span::after { transform: translateX(12px); }
   .meta { margin-top: 6px; font-size: 12px; color: var(--muted); }
   form { display: flex; align-items: flex-end; gap: 8px; padding: 8px 8px 8px 16px; border: 1px solid var(--line); border-radius: 18px; background: var(--card);
     transition: border-color .15s, box-shadow .15s; }
@@ -1606,7 +1621,7 @@ ${BASE_CSS}
   .chat .del { padding: 6px 10px; font-size: 18px; color: var(--muted); } .chat .del:hover { color: #f87171; }
   #sideBtn { display: none; }
   /* Wide screens: the sidebar's New chat sits in line with the header buttons, so the header's own one is hidden. */
-  @media (min-width: 1100px) { body { padding-left: 284px; } #new { display: none; } .wrap { max-width: 900px; margin: 0; padding: 0 24px; } }
+  @media (min-width: 1100px) { body { padding-left: 284px; } #new { display: none; } .wrap { max-width: 900px; padding: 0 24px; } }
   @media (max-width: 1099px) { #side:not(.open) { display: none; } #sideBtn { display: inline-flex; }
     #side { padding: 10px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; } }
   @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
@@ -1614,7 +1629,8 @@ ${BASE_CSS}
   @keyframes pulse { 50% { opacity: .35; } }
   @keyframes charge { to { background-position: 0 100%; } }
   @media (max-width: 560px) { .zones { grid-template-columns: 1fr 1fr; } .chips { grid-template-columns: 1fr; }
-    .brand span:not(.logo) { display: none; } .today svg { height: 110px; } #new span { display: none; } }
+    form { flex-wrap: wrap; } #text { flex-basis: 100%; } form > .picker:first-of-type { margin-left: auto; }
+    .brand span:not(.logo), #llmName { display: none; } .today svg { height: 110px; } #new span { display: none; } }
 </style>
 </head>
 <body>
@@ -1653,14 +1669,14 @@ ${BASE_CSS}
   <div class="demo"><button type="button" class="icon" id="demoBtn" aria-expanded="false" aria-label="Common questions" title="Common questions">{LIST}</button>
     <div class="demopanel" id="demoPanel" hidden><p>Common questions: click one to put it in the chat.</p></div></div>
   <form id="form"><textarea id="text" rows="1" placeholder="Ask about electricity prices…"></textarea>
+    <div class="picker"><button type="button" id="llm" class="pill" aria-haspopup="listbox" aria-expanded="false" aria-label="Model" title="Model"><span id="llmName"></span></button>
+      <div id="llmMenu" class="menu" role="listbox" hidden>{LLM_OPTIONS}</div></div>
+    <label class="pill" id="fastPill" title="Semantic similarity off · Reasoning on"><input type="checkbox" id="fast">Fast</label>
+    <div class="picker" id="volBox"><button type="button" class="pill" id="volBtn" aria-label="Voice volume" title="Voice volume"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg></button>
+      <div class="menu volmenu" id="volMenu" hidden><input type="range" id="volume" min="0" max="1" step="0.05" value="0.7" aria-label="Voice volume"></div></div>
     <button type="button" id="mic" aria-label="Voice mode" title="Voice mode"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/></svg></button>
     <button id="send" aria-label="Send" disabled><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></form>
   </div>
-  <div class="opts"><div class="picker"><button type="button" id="llm" class="ghost" aria-haspopup="listbox" aria-expanded="false" aria-label="Model">
-      <span id="llmName"></span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 15 6-6 6 6"/></svg></button>
-      <div id="llmMenu" class="menu" role="listbox" hidden>{LLM_OPTIONS}</div></div>
-    <label class="switch"><input type="checkbox" id="fast"><span></span>Fast answers</label>
-    <span id="hint">Semantic similarity off · Reasoning on</span></div>
 </div></footer>
 <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
@@ -1718,7 +1734,7 @@ async function ask(content) {
   busy = true;
   const spoken = voice;
   voice = null;
-  window.speechSynthesis?.cancel();
+  hush();
   text.value = "";
   grow();
   messages.push({ role: "user", content });
@@ -1768,20 +1784,12 @@ async function ask(content) {
   } catch { handle({ error: "Could not reach the server. Please try again." }); }
   details.classList.remove("live");
   if (!reply && !answer.classList.contains("error")) answer.textContent = "(no answer)";
-  // In a voice session the answer is read by the browser's own voice: Swedish if it has more common Swedish words than
-  // English ones (not by å/ä/ö: English answers have "öre" and place names like Göteborg).
-  // Read sentence by sentence: Chrome's online voices stop after about 15 s of one utterance. Split only at a period
-  // followed by a space or a line break, so prices like 0.8512 stay whole.
-  if (session && reply && window.speechSynthesis) {
+  // In a voice session the answer is read aloud. The language (for the browser's voice) is Swedish if the answer has more
+  // common Swedish words than English ones (not by å/ä/ö: English answers have "öre" and place names like Göteborg).
+  if (session && reply) {
     const words = reply.toLowerCase().match(/[a-zåäö]+/g) || [];
     const count = (list) => words.filter((w) => list.includes(w)).length;
-    const lang = count(SV_WORDS) > count(EN_WORDS) ? "sv-SE" : "en-US";
-    for (const sentence of answer.textContent.replace(/([.!?])\\s+/g, "$1\\n").split("\\n")) {
-      if (!sentence.trim()) continue;
-      const say = new SpeechSynthesisUtterance(sentence);
-      say.lang = lang;
-      speechSynthesis.speak(say);
-    }
+    talk = say(answer.textContent, count(SV_WORDS) > count(EN_WORDS) ? "sv-SE" : "en-US");
   }
   // Latency of this answer: time to transcribe a spoken question, to the first word and to the end.
   const sec = (ms) => (ms / 1000).toFixed(1) + " s";
@@ -1850,7 +1858,13 @@ form.onsubmit = (e) => { e.preventDefault(); ask(text.value.trim()); };
 // own speech recognition, where it has one); after 1.5 s of silence the recording is transcribed by /api/transcribe and sent,
 // the answer is read aloud (speaking over it stops it) and it listens again. Click it again, or say e.g. "end the session", to stop.
 let recorder = null, voice = null, session = false;
-const END = /\b(end|stop|exit|quit|close)\b.*\b(session|voice|conversation|chat)\b|\b(avsluta|sluta)\b|^(bye|goodbye|hej ?då)\W*$/i;
+// Ending the session: "end the voice chat" anywhere, or a short phrase (no question, at most 6 words) with a word like
+// stop, end or bye in it, e.g. "alright stop" or "okay goodbye". A short "okay, thank you" gets a short reply without
+// the model instead, and the session goes on.
+const short = (said) => !said.includes("?") && said.split(/\\s+/).length <= 6;
+const ending = (said) => /\\b(end|stop|exit|quit|close)\\b.*\\b(session|voice|conversation|chat)\\b/i.test(said) ||
+  (short(said) && /\\b(stop|end|exit|quit|goodbye|bye|avsluta|sluta)\\b|hej ?då/i.test(said));
+const thanked = (said) => short(said) && /\\b(thanks?|thank you|cheers|tack|that's (all|enough|it)|got it|enough)\\b/i.test(said);
 const SV_WORDS = ["och", "är", "det", "att", "för", "på", "med", "som", "inte", "den", "en", "ett", "kostar", "billigast", "idag", "imorgon", "timmar", "priset", "elen"];
 const EN_WORDS = ["and", "is", "the", "to", "for", "on", "with", "that", "not", "it", "a", "an", "costs", "cheapest", "today", "tomorrow", "hours", "price", "electricity"];
 const mic = $("mic"), PLACEHOLDER = text.placeholder;
@@ -1866,20 +1880,56 @@ function meter(stream) {
   };
 }
 
+// Reads text aloud with the voice from /api/speak, or the browser's own voice (a natural or female one if it has one) when
+// that fails. Resolves when done or stopped by hush().
+let player = null, talkId = 0, talk = Promise.resolve();
+async function say(text, lang = "en-US") {
+  const id = ++talkId;
+  try {
+    const r = await fetch("/api/speak", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }) });
+    if (!r.ok) throw new Error(r.status);
+    const url = URL.createObjectURL(await r.blob());
+    if (id !== talkId) return;
+    const audio = player = Object.assign(new Audio(url), { volume: +$("volume").value });
+    await new Promise((done) => { audio.onended = audio.onpause = audio.onerror = done; audio.play().catch(done); });
+    URL.revokeObjectURL(url);
+  } catch {
+    if (id !== talkId || !window.speechSynthesis) return;
+    // Chrome's online voices stop after about 15 s of one utterance, so read sentence by sentence (split only at a period
+    // followed by a space or a line break, so prices like 0.8512 stay whole).
+    const voices = speechSynthesis.getVoices().filter((v) => v.lang.startsWith(lang.slice(0, 2)));
+    const voice = voices.find((v) => /natural/i.test(v.name) && /female|aria|jenny|sofie|hillevi/i.test(v.name)) ||
+      voices.find((v) => /female|samantha|google/i.test(v.name)) || voices[0];
+    const sentences = text.replace(/([.!?])\\s+/g, "$1\\n").split("\\n").filter((x) => x.trim());
+    await new Promise((done) => sentences.forEach((sentence, i) => {
+      const u = Object.assign(new SpeechSynthesisUtterance(sentence), { lang, volume: +$("volume").value, ...(voice ? { voice } : {}) });
+      if (i === sentences.length - 1) u.onend = u.onerror = done;
+      speechSynthesis.speak(u);
+    }));
+  }
+}
+function hush() {
+  talkId++;
+  player?.pause();
+  player = null;
+  window.speechSynthesis?.cancel();
+}
+
 // While an answer is read aloud: speaking over it for 0.25 s stops it. The mic also hears the answer from the speakers, so
 // its usual level is tracked and only sound clearly louder than that counts as you.
 async function speaking() {
   let stream = null;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true } }); } catch {}
   const input = stream && meter(stream);
-  let loudSince = 0, echo = 0.01;
-  while (session && (window.speechSynthesis?.speaking || window.speechSynthesis?.pending)) {
+  let loudSince = 0, echo = 0.01, done = false;
+  talk.then(() => { done = true; });
+  while (session && !done) {
     await new Promise((r) => setTimeout(r, 100));
     if (!input) continue;
     const level = input.level();
     if (level < Math.max(0.03, echo * 2.5)) { loudSince = 0; echo = echo * 0.9 + level * 0.1; }
     else if (!loudSince) loudSince = Date.now();
-    else if (Date.now() - loudSince >= 250) { speechSynthesis.cancel(); break; }
+    else if (Date.now() - loudSince >= 250) { hush(); break; }
   }
   input?.close();
   stream?.getTracks().forEach((t) => t.stop());
@@ -1927,21 +1977,27 @@ async function listen() {
 }
 
 mic.onclick = async () => {
-  if (session) { session = false; recorder?.stop(); window.speechSynthesis?.cancel(); return; }
+  if (session) { session = false; recorder?.stop(); hush(); return; }
   if (busy) return;
   session = true;
   mic.classList.add("rec");
   text.placeholder = PLACEHOLDER;
-  // Speaking on this tap unlocks speech on iOS for the answers later in the session.
-  window.speechSynthesis?.cancel();
-  window.speechSynthesis?.speak(new SpeechSynthesisUtterance(" "));
+  hush();
+  talk = say("Hi, I can help you with electricity forecasts. What would you like to know?");
+  await speaking();
   while (session) {
     const said = await listen();
     text.value = "";
     grow();
     if (said == null) break;
     if (!said) continue;
-    if (END.test(said)) { window.speechSynthesis?.speak(new SpeechSynthesisUtterance("Voice session ended.")); break; }
+    if (ending(said)) { say("Voice session ended."); break; }
+    if (thanked(said)) {
+      const replies = /tack/i.test(said) ? ["Varsågod!", "Ingen orsak!"] : ["You're welcome!", "No problem, anytime.", "Happy to help!"];
+      talk = say(replies[Math.floor(Math.random() * replies.length)], /tack/i.test(said) ? "sv-SE" : "en-US");
+      await speaking();
+      continue;
+    }
     await ask(said);
     await speaking();
   }
@@ -1998,9 +2054,10 @@ $("demoBtn").onclick = () => demo($("demoPanel").hidden);
 document.addEventListener("click", (e) => { if (!e.target.closest(".demo")) demo(false); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") demo(false); });
 $("fast").onchange = () => {
-  $("hint").textContent = $("fast").checked ? "Semantic similarity on · Reasoning off"
-    : "Semantic similarity off · Reasoning on";
+  $("fastPill").title = $("fast").checked ? "Semantic similarity on · Reasoning off" : "Semantic similarity off · Reasoning on";
 };
+$("volBtn").onclick = () => { $("volMenu").hidden = !$("volMenu").hidden; };
+document.addEventListener("click", (e) => { if (!e.target.closest("#volBox")) $("volMenu").hidden = true; });
 // Prices in an answer are colored by where they lie between its lowest and highest price (green cheaper, amber, red
 // pricier) and times are set apart, so a list of prices is easy to scan. Only the page changes, not the answer's text.
 const PRICE = /(-?\\d+(?:[.,]\\d+)?)(?:(\\s*(?:to|till|–|-)\\s*)(-?\\d+(?:[.,]\\d+)?))?(\\s*(?:SEK|kr)\\/kWh)/g;  // "0.86 SEK/kWh", "0.86 to 1.34 SEK/kWh"
@@ -2052,10 +2109,16 @@ function pickLlm(value) {
   const item = llmMenu.querySelector('[data-llm="' + value + '"]') || llmMenu.querySelector("[data-llm]");
   for (const b of llmMenu.querySelectorAll("[data-llm]")) b.classList.toggle("on", b === item);
   $("llm").dataset.value = item.dataset.llm;
-  $("llm").className = "ghost " + (item.dataset.llm === "nemotron" ? "nemotron" : "openai");
+  $("llm").className = "pill " + (item.dataset.llm === "nemotron" ? "nemotron" : "openai");
   $("llmName").textContent = item.textContent;
 }
 try { pickLlm(localStorage.getItem("llm")); } catch { pickLlm("nemotron"); }
+// The voice volume is remembered in this browser too, and changes the answer being read right away.
+try { $("volume").value = localStorage.getItem("volume") ?? $("volume").value; } catch {}
+$("volume").oninput = () => {
+  if (player) player.volume = +$("volume").value;
+  try { localStorage.setItem("volume", $("volume").value); } catch {}
+};
 $("llm").onclick = (e) => { e.stopPropagation(); showMenu(llmMenu.hidden); };
 llmMenu.onclick = (e) => {
   const item = e.target.closest("[data-llm]");
