@@ -188,6 +188,7 @@ async function route(req, env) {
   if (url.pathname in MOVED) return Response.redirect(url.origin + MOVED[url.pathname] + url.search, 301);
   if (url.pathname in PAGES) return new Response(page(url), { headers: { "content-type": "text/html; charset=utf-8" } });
   if (url.pathname === "/api/chat" && req.method === "POST") return chat(req, env);
+  if (url.pathname === "/api/transcribe" && req.method === "POST") return transcribe(req, env);
   if (url.pathname === "/api/rules") return json(rules(env));
   if (url.pathname === "/api/sentiment/run" && req.method === "POST") return runSentiment(req, env);
   if (url.pathname === "/api/sentiment/forecasts") return sentimentForecasts(url, env);
@@ -250,6 +251,35 @@ async function startWorkflows(list, env) {
 
 function json(data, status = 200) {
   return Response.json(data, { status, headers: { "access-control-allow-origin": "*" } });
+}
+
+// Speech to text for the chat's mic button: the recorded audio (the request body) goes to OpenAI's gpt-transcribe when
+// the OPENAI_API_KEY secret is set (faster and steadier), otherwise, or when OpenAI fails (e.g. no credit left), to
+// Whisper on Workers AI (free, but 1-5 s in tests).
+async function transcribe(req, env) {
+  const audio = new Uint8Array(await req.arrayBuffer());
+  if (!audio.length || audio.length > 10e6) return json({ error: "The recording is empty or too long." }, 400);
+  let text;
+  if (env.OPENAI_API_KEY) {
+    try {
+      const type = (req.headers.get("content-type") || "audio/webm").split(";")[0];
+      const form = new FormData();
+      form.append("model", "gpt-transcribe");
+      form.append("file", new File([audio], "audio." + type.split("/")[1], { type })); // webm (Chrome), ogg (Firefox), mp4 (Safari)
+      const r = await fetch("https://api.openai.com/v1/audio/transcriptions", {
+        method: "POST", headers: { authorization: "Bearer " + env.OPENAI_API_KEY }, body: form });
+      if (!r.ok) throw new Error(r.status + " " + (await r.text()).slice(0, 300));
+      ({ text } = await r.json());
+    } catch (e) {
+      console.error("OpenAI transcription failed, using Workers AI instead:", String(e));
+    }
+  }
+  if (text == null) {
+    let bin = "";
+    for (let i = 0; i < audio.length; i += 0x8000) bin += String.fromCharCode(...audio.subarray(i, i + 0x8000));
+    ({ text } = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: btoa(bin) }));
+  }
+  return json({ text: (text || "").trim() });
 }
 
 function daysAgo(n) {
@@ -1534,7 +1564,7 @@ ${BASE_CSS}
   .demopanel button { padding: 8px 10px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; font-size: 14px;
     text-align: left; cursor: pointer; }
   .demopanel button:hover { background: color-mix(in srgb, var(--sky) 10%, transparent); }
-  .opts { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 13px; color: var(--muted); }
+  .opts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 8px; font-size: 13px; color: var(--muted); }
   .switch { display: inline-flex; flex: none; align-items: center; gap: 8px; white-space: nowrap; color: var(--text); cursor: pointer; user-select: none; }
   .switch input { display: none; }
   .picker { position: relative; flex: none; }
@@ -1561,6 +1591,10 @@ ${BASE_CSS}
     cursor: pointer; transition: transform .1s, opacity .15s; }
   #send:hover:not(:disabled) { transform: scale(1.06); }
   #send:disabled { opacity: .35; cursor: default; }
+  #mic { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border: 0; border-radius: 12px; background: none; color: var(--muted); cursor: pointer; }
+  #mic:hover { color: var(--text); }
+  #mic.rec { background: #ef4444; color: #fff; animation: pulse 1.2s infinite; }
+  #mic.wait { opacity: .35; cursor: default; }
   @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
   @keyframes blink { 0%, 80%, 100% { opacity: .25; transform: scale(.8); } 40% { opacity: 1; transform: scale(1); } }
   @keyframes pulse { 50% { opacity: .35; } }
@@ -1608,13 +1642,15 @@ ${BASE_CSS}
   <div class="demo"><button type="button" class="icon" id="demoBtn" aria-expanded="false" aria-label="Common questions" title="Common questions">{LIST}</button>
     <div class="demopanel" id="demoPanel" hidden><p>Common questions: click one to put it in the chat.</p></div></div>
   <form id="form"><textarea id="text" rows="1" placeholder="Ask about electricity prices…"></textarea>
+    <button type="button" id="mic" aria-label="Speak your question" title="Speak your question"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5"/></svg></button>
     <button id="send" aria-label="Send" disabled><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></form>
   </div>
   <div class="opts"><div class="picker"><button type="button" id="llm" class="ghost" aria-haspopup="listbox" aria-expanded="false" aria-label="Model">
       <span id="llmName"></span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 15 6-6 6 6"/></svg></button>
       <div id="llmMenu" class="menu" role="listbox" hidden>{LLM_OPTIONS}</div></div>
     <label class="switch"><input type="checkbox" id="fast"><span></span>Fast answers</label>
-    <span id="hint">Semantic similarity off · Reasoning on: slower, more careful with calculations</span></div>
+    <span id="hint">Semantic similarity off · Reasoning on: slower, more careful with calculations</span>
+    <label class="switch" id="speakSwitch"><input type="checkbox" id="speak"><span></span>Read aloud</label></div>
 </div></footer>
 <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
@@ -1670,6 +1706,9 @@ function el(tag, cls, html) {
 async function ask(content) {
   if (busy || !content) return;
   busy = true;
+  const spoken = voice;
+  voice = null;
+  window.speechSynthesis?.cancel();
   text.value = "";
   grow();
   messages.push({ role: "user", content });
@@ -1719,11 +1758,26 @@ async function ask(content) {
   } catch { handle({ error: "Could not reach the server. Please try again." }); }
   details.classList.remove("live");
   if (!reply && !answer.classList.contains("error")) answer.textContent = "(no answer)";
-  // Latency of this answer: time to the first word and to the end.
+  // With "Read aloud" on, the answer is read by the browser's own voice: Swedish if it has more common Swedish words than
+  // English ones (not by å/ä/ö: English answers have "öre" and place names like Göteborg).
+  // Read sentence by sentence: Chrome's online voices stop after about 15 s of one utterance. Split only at a period
+  // followed by a space or a line break, so prices like 0.8512 stay whole.
+  if ($("speak").checked && reply && window.speechSynthesis) {
+    const words = reply.toLowerCase().match(/[a-zåäö]+/g) || [];
+    const count = (list) => words.filter((w) => list.includes(w)).length;
+    const lang = count(SV_WORDS) > count(EN_WORDS) ? "sv-SE" : "en-US";
+    for (const sentence of answer.textContent.replace(/([.!?])\\s+/g, "$1\\n").split("\\n")) {
+      if (!sentence.trim()) continue;
+      const say = new SpeechSynthesisUtterance(sentence);
+      say.lang = lang;
+      speechSynthesis.speak(say);
+    }
+  }
+  // Latency of this answer: time to transcribe a spoken question, to the first word and to the end.
   const sec = (ms) => (ms / 1000).toFixed(1) + " s";
   const instant = pre && pre.path !== "llm", note = similarityNote(pre);
   const meta = (instant ? note : llmName + " · " + (fast ? "Fast answer" : "Reasoning on")) +
-    (first == null ? "" : " · first word after " + sec(first)) + " · done after " + sec(Date.now() - started) + (!instant && note ? " · " + note : "");
+    (spoken == null ? "" : " · transcribed in " + sec(spoken)) + (first == null ? "" : " · first word after " + sec(first)) + " · done after " + sec(Date.now() - started) + (!instant && note ? " · " + note : "");
   bot.querySelector(".body").append(el("div", "meta", meta));
   messages.push({ role: "assistant", content: reply, meta });
   save();
@@ -1767,6 +1821,44 @@ async function loadUntil() {
 }
 
 form.onsubmit = (e) => { e.preventDefault(); ask(text.value.trim()); };
+
+// Voice: click the mic, speak, click again. The recording is transcribed by /api/transcribe and sent as the question.
+let recorder = null, voice = null;
+const SV_WORDS = ["och", "är", "det", "att", "för", "på", "med", "som", "inte", "den", "en", "ett", "kostar", "billigast", "idag", "imorgon", "timmar", "priset", "elen"];
+const EN_WORDS = ["and", "is", "the", "to", "for", "on", "with", "that", "not", "it", "a", "an", "costs", "cheapest", "today", "tomorrow", "hours", "price", "electricity"];
+$("speakSwitch").hidden = !window.speechSynthesis;
+// Turning it on speaks an empty sentence: iOS only lets a page speak after a tap, and this tap unlocks it for later answers.
+$("speak").onchange = () => { $("speak").checked ? speechSynthesis.speak(new SpeechSynthesisUtterance(" ")) : speechSynthesis.cancel(); };
+const mic = $("mic"), PLACEHOLDER = text.placeholder;
+mic.hidden = !(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
+mic.onclick = async () => {
+  if (recorder) return recorder.stop();
+  if (busy || mic.classList.contains("wait")) return;
+  window.speechSynthesis?.cancel();
+  text.placeholder = PLACEHOLDER;
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch { text.placeholder = "Microphone access was blocked"; return; }
+  const chunks = [];
+  recorder = new MediaRecorder(stream);
+  recorder.ondataavailable = (e) => chunks.push(e.data);
+  recorder.onstop = async () => {
+    stream.getTracks().forEach((t) => t.stop());
+    const type = recorder.mimeType;
+    recorder = null;
+    mic.classList.replace("rec", "wait");
+    text.placeholder = "Transcribing…";
+    const t0 = Date.now();
+    try {
+      const r = await (await fetch("/api/transcribe", { method: "POST", headers: { "content-type": type }, body: new Blob(chunks, { type }) })).json();
+      text.placeholder = r.text ? PLACEHOLDER : r.error || "Didn't catch that, please try again";
+      if (r.text) { voice = Date.now() - t0; ask(r.text); }
+    } catch { text.placeholder = "Could not transcribe, please try again"; }
+    mic.classList.remove("wait");
+  };
+  recorder.start();
+  mic.classList.add("rec");
+};
 text.oninput = grow;
 text.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); } };
 document.querySelectorAll(".chips button").forEach((b) => b.onclick = () => ask(b.lastChild.textContent));

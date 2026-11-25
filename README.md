@@ -79,7 +79,7 @@ GitHub's own schedule skips runs when GitHub is busy, so the Worker's cron (`wor
 
 Six more tools answer questions about one Swedish day from a summary computed once when its prices are released (`worker/src/summaries.js`): `get_average_price`, `get_max_price` and `get_min_price` (the latter two with the hour it occurs), `get_cheapest_window` (cheapest block of 1-8 consecutive hours), `get_cheapest_hours` (cheapest and most expensive hours, and hours below a price) and `compare_to_recent_days` (against the 7 and 30 days before). Confirmed prices are summarized by `/api/ingest` once all hours of a day have a price, forecasts by `/api/forecasts` when a model releases one. They use the confirmed prices when they exist and otherwise the forecast. To fill in the history after deploying, call `POST /api/summaries?from=YYYY-MM-DD&to=YYYY-MM-DD` (same token as ingest, at most 92 days per call).
 
-By default it uses the released model with the lowest validation MAE. The chat on `/` answers with the same tools, using the model picked in the chat: NVIDIA Nemotron (`NVIDIA_MODEL` in `worker/wrangler.toml`, Chat Completions API) or one of the OpenAI models in OpenAI's free daily usage (`OPENAI_MODELS` in `worker/src/index.js`, Responses API).
+By default it uses the released model with the lowest validation MAE. The chat on `/` answers with the same tools, using the model picked in the chat: NVIDIA Nemotron (`NVIDIA_MODEL` in `worker/wrangler.toml`, Chat Completions API) or one of the OpenAI models in OpenAI's free daily usage (`OPENAI_MODELS` in `worker/src/index.js`, Responses API). The mic button records a question and `POST /api/transcribe` turns it into text with OpenAI's `gpt-transcribe` (Whisper on Workers AI without `OPENAI_API_KEY` or when OpenAI fails); "Read aloud" reads answers with the browser's own voice.
 
 API keys are created with the `INGEST_TOKEN` and shown once. `-X DELETE` revokes a key, and a plain GET lists them:
 
@@ -128,7 +128,7 @@ npx wrangler secret put GITHUB_TOKEN                # fine-grained token for thi
 npx wrangler secret put NVIDIA_API_KEY              # optional, for the chat: a free key from build.nvidia.com
 python -m pipeline.embed_intents                    # from the repository root: example vectors for the chat pre-filter (optional)
 
-npx wrangler secret put OPENAI_API_KEY              # optional, for the OpenAI models in the chat (platform.openai.com)
+npx wrangler secret put OPENAI_API_KEY              # optional, for the OpenAI models in the chat and voice transcription (platform.openai.com)
 npx wrangler deploy                                 # prints the site URL
 
 
