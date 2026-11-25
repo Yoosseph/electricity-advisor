@@ -137,25 +137,26 @@ function page(url) {
     `cloud cover (${st["Cloud Coverage"].station} ${st["Cloud Coverage"].name}), radiation and sunshine (${st.Radiation.station} ${st.Radiation.name})`;
   html = html.replaceAll("{STATIONS}", stations);
   if (zone !== DEFAULT_ZONE && url.pathname !== "/settings/docs") html = html.replaceAll("SE3", zone);  // the docs describe all zones
-  return html.replace("</head>", ZONE_PICKER.replace("{ZONES}", JSON.stringify(ZONE_IDS)) + "</head>");  // before the page's scripts
+  return html.replace("</head>", ZONE_PICKER.replace("{ZONES}", JSON.stringify(ZONE_IDS)).replace("{DEFAULT}", JSON.stringify(DEFAULT_ZONE)) + "</head>");  // before the page's scripts
 }
 
 // Zone picker of the settings pages: a select after the first heading that reloads the page with ?zone=, and the zone
 // added to every /api/ call (except the ones without zones) and every /settings link of the page.
+// DEFAULT is the default zone (SE3), whose calls go without ?zone=; it is not the first zone in bidding_zones.json (SE1).
 const ZONE_PICKER = `<script>
 (() => {
-  const ZONES = {ZONES}, params = new URLSearchParams(location.search), zone = params.get("zone") || ZONES[0];
+  const ZONES = {ZONES}, DEFAULT = {DEFAULT}, params = new URLSearchParams(location.search), zone = params.get("zone") || DEFAULT;
   const SHARED = ["/api/chat", "/api/rules", "/api/sentiment", "/api/keys", "/api/zones"];
   const withZone = (u) => {
     const url = new URL(u, location.origin);
-    if (zone === ZONES[0] || url.origin !== location.origin || url.searchParams.has("zone")) return u;
+    if (zone === DEFAULT || url.origin !== location.origin || url.searchParams.has("zone")) return u;
     if (!(url.pathname.startsWith("/api/") && !SHARED.some((p) => url.pathname.startsWith(p))) && !url.pathname.startsWith("/settings")) return u;
     url.searchParams.set("zone", zone);
     return url.pathname + url.search + url.hash;
   };
   const original = window.fetch;
   // The news-shifted forecast (Live comparison) is SE3's only, so another zone's page leaves it out.
-  window.fetch = (u, opts) => zone !== ZONES[0] && typeof u === "string" && u.startsWith("/api/sentiment/forecasts")
+  window.fetch = (u, opts) => zone !== DEFAULT && typeof u === "string" && u.startsWith("/api/sentiment/forecasts")
     ? Promise.resolve(Response.json([])) : original(typeof u === "string" ? withZone(u) : u, opts);
   const links = () => document.querySelectorAll("a[href]").forEach((a) => { const h = a.getAttribute("href"); if (h.startsWith("/")) a.setAttribute("href", withZone(h)); });
   const add = () => {
