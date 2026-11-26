@@ -1635,6 +1635,8 @@ ${BASE_CSS}
   #mic { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border: 0; border-radius: 12px; background: none; color: var(--muted); cursor: pointer; }
   #mic:hover { color: var(--text); }
   #mic.rec { background: var(--brand); color: #1a1406; } #mic.listen { animation: pulse 1.2s infinite; }
+  #mute { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border: 0; border-radius: 12px; background: none; color: var(--muted); cursor: pointer; }
+  #mute:hover { color: var(--text); } #mute.on { color: var(--brand); }
   #side { position: fixed; inset: 12px auto 12px 12px; z-index: 20; display: flex; flex-direction: column; gap: 8px; width: 260px; box-sizing: border-box; }
   #side .ghost { justify-content: center; } #clear { color: var(--muted); }
   #chats { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 2px; overflow-y: auto; }
@@ -1701,6 +1703,7 @@ ${BASE_CSS}
     <label class="pill" id="fastPill" title="Semantic similarity off · Reasoning on"><input type="checkbox" id="fast">Fast</label>
     <div class="picker" id="volBox"><button type="button" class="pill" id="volBtn" aria-label="Voice volume" title="Voice volume"><span id="volPct"></span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg></button>
       <div class="menu volmenu" id="volMenu" hidden><input type="range" id="volume" min="0" max="1" step="0.05" value="0.7" aria-label="Voice volume"></div></div>
+    <button type="button" id="mute" aria-label="Mute microphone" title="Mute microphone" aria-pressed="false" hidden><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/><path class="slash" d="M4 4l16 16" visibility="hidden"/></svg></button>
     <button type="button" id="mic" aria-label="Voice mode" title="Voice mode"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/></svg></button>
     <button id="send" aria-label="Send" disabled><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></form>
   </div>
@@ -1861,7 +1864,8 @@ form.onsubmit = (e) => { e.preventDefault(); ask(text.value.trim()); };
 // Voice mode: click the voice button to talk back and forth. Each turn the words fill the input box as you speak (the browser's
 // own speech recognition, where it has one); after 1.5 s of silence the recording is transcribed by /api/transcribe and sent,
 // the answer is read aloud (speaking over it stops it) and it listens again. Click it again, or say e.g. "end the session", to stop.
-let recorder = null, session = false;
+// The mute button next to it pauses listening (the mic is released) without ending the session; click it again to go on.
+let recorder = null, session = false, muted = false;
 // Ending the session: "end the voice chat" anywhere, or a short phrase (no question, at most 6 words) with a word like
 // stop, end or bye in it, e.g. "alright stop" or "okay goodbye". A short "okay, thank you" gets a short reply without
 // the model instead (up to 12 words, nothing about prices or times in it), and the session goes on.
@@ -1875,6 +1879,16 @@ const SV_WORDS = ["och", "är", "det", "att", "för", "på", "med", "som", "inte
 const EN_WORDS = ["and", "is", "the", "to", "for", "on", "with", "that", "not", "it", "a", "an", "costs", "cheapest", "today", "tomorrow", "hours", "price", "electricity"];
 const mic = $("mic"), PLACEHOLDER = text.placeholder;
 mic.hidden = !(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
+const mute = $("mute");
+function setMuted(on) {
+  muted = on;
+  mute.classList.toggle("on", on);
+  mute.setAttribute("aria-pressed", on);
+  mute.querySelector(".slash").setAttribute("visibility", on ? "visible" : "hidden");
+  if (on) recorder?.stop();
+  text.placeholder = on ? "Microphone muted" : PLACEHOLDER;
+}
+mute.onclick = () => setMuted(!muted);
 
 // The mic's loudness right now (RMS, 0 to 1), and a way to release it.
 function meter(stream) {
@@ -1930,7 +1944,8 @@ async function speaking() {
   talk.then(() => { done = true; });
   while (session && !done) {
     await new Promise((r) => setTimeout(r, 100));
-    if (!input) continue;
+    if (muted && rec) { rec.stop(); rec = recorder = null; recent.length = 0; }
+    if (!input || muted) continue;
     const level = input.level(), audible = (player && !player.paused && player.currentTime > 0) || window.speechSynthesis?.speaking;
     if (audible && learned < 6) { learned++; echo += (level - echo) / learned; continue; }  // the first 0.6 s of sound teaches the echo level
     const loud = level > Math.max(0.025, audible ? echo * 2.5 : 0);
@@ -1956,6 +1971,8 @@ async function speaking() {
 // One turn: records until 1.5 s of silence after speech and returns the transcript ("" if nothing was caught), or null
 // if the mic is blocked or the session was ended meanwhile. start is the recording speaking() began when you spoke over it.
 async function listen(start) {
+  while (muted && session) await new Promise((r) => setTimeout(r, 100));
+  if (!session) return null;
   let stream = start?.stream;
   if (!stream) {
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
@@ -1985,6 +2002,7 @@ async function listen(start) {
   stream.getTracks().forEach((t) => t.stop());
   recorder = null;
   if (!session) return null;
+  if (muted) { text.value = ""; grow(); return listen(); }  // muted mid-turn: drop what was recorded
   text.placeholder = "Transcribing…";
   let said = "";
   try {
@@ -2000,6 +2018,7 @@ mic.onclick = async () => {
   if (busy) return;
   session = true;
   mic.classList.add("rec");
+  mute.hidden = false;
   text.placeholder = PLACEHOLDER;
   hush();
   let start = await reply(null, "Hi, I can help you with electricity forecasts. What would you like to know?");
@@ -2027,6 +2046,8 @@ mic.onclick = async () => {
   }
   session = false;
   mic.classList.remove("rec");
+  setMuted(false);
+  mute.hidden = true;
   ended();
 };
 
