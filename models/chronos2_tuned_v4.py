@@ -1,4 +1,4 @@
-"""Chronos-2 V4: Chronos-2 V3 plus the neighbouring zones' weather forecasts, for the zones where that helped.
+"""Chronos-2 V4: Chronos-2 V3 plus the neighbouring zones' weather forecasts, the tuned Chronos-2 for every zone.
 
 Same data, train/val/test split, day-ahead setup, metrics and release as chronos2_tuned.py (V3), whose code it uses.
 Two differences: ADAPTER is a LoRA adapter fine-tuned (V3's FINE_TUNE of the zone, on the data before VAL_START only)
@@ -6,13 +6,13 @@ with COVARIATES, which are the zone's own V3 columns followed by its neighbours'
 (GET /api/covariates?zone=..., each hour as forecast 72 h before; day 2: 96 h). Chosen on validation in the experiments
 on the branch zone-experiments (experiments/zone_experiments_log.md):
     SE1: own temperatures + SE2's average wind and average temperature   (validation MAE 0.1447, V3 0.1548)
+    SE2: V3's columns and adapter, no neighbours (they made it worse)    (validation MAE 0.1501, as V3)
     SE3: V3's columns + SE2's and SE4's average wind                     (validation MAE 0.1562, V3 0.1679)
     SE4: V3's columns + SE3's average wind                               (validation MAE 0.1886, V3 0.1977)
-SE2 has no V4 (neighbour weather made it worse): the script says so and exits without an error, so a workflow can
-run it for every zone. SE3 and SE4 use SE3's weather, whose 96 h old forecasts are missing for the validation period,
-so they have no day 2 score (and no day 2 release, see the gate in report.py) until that backfill.
+SE3 and SE4 use SE3's weather, whose 96 h old forecasts are missing for the validation period, so they have no day 2
+score (and no day 2 release, see the gate in report.py) until that backfill.
 
-Run from the project root (default SE3; --zone SE1 or SE4 for the others):
+Run from the project root (default SE3; --zone SE1, SE2 or SE4 for the others):
     python models/chronos2_tuned_v4.py              # score on validation
     python models/chronos2_tuned_v4.py --test       # score on the test period (use once, at the end)
     python models/chronos2_tuned_v4.py --forecast   # release a forecast for the 2 days after the last known price (/mcp)
@@ -35,15 +35,15 @@ MODEL = "Chronos-2 V4"
 WIND, TEMP_AVG = "wind_speed_100m_avg", "temperature_2m_avg"
 # Per zone: its own columns (as V3 names them) and, per neighbouring zone, the averages taken from it
 NEIGHBOUR_WEATHER = {"SE1": (v3.TEMPERATURES, {"SE2": [WIND, TEMP_AVG]}),
+                     "SE2": (v3.COVARIATES, {}),
                      "SE3": (v3.TEMPERATURES + [WIND], {"SE2": [WIND], "SE4": [WIND]}),
                      "SE4": (v3.TEMPERATURES + [WIND], {"SE3": [WIND]})}
-if ZONE not in NEIGHBOUR_WEATHER:
-    print(f"{MODEL}: none for {ZONE} (neighbour weather didn't help there; {ZONE} keeps Chronos-2 V3)")
-    sys.exit(0)
 OWN, NEIGHBOURS = NEIGHBOUR_WEATHER[ZONE]
 # The order of the columns is the one the adapter was trained with: the zone's own, then each neighbour's (zone suffix)
 COVARIATES = OWN + [f"{c}_{z.lower()}" for z, cols in NEIGHBOURS.items() for c in cols]
-ADAPTER = Path(__file__).parent / "weights" / ("chronos2-weather-v4" if ZONE == DEFAULT_ZONE else f"chronos2-weather-v4-{ZONE.lower()}")
+# A zone without neighbours is V3's model, so it uses V3's adapter
+ADAPTER = (v3.ADAPTER if not NEIGHBOURS else
+           Path(__file__).parent / "weights" / ("chronos2-weather-v4" if ZONE == DEFAULT_ZONE else f"chronos2-weather-v4-{ZONE.lower()}"))
 
 
 def load_pipeline():

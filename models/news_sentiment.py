@@ -1,4 +1,4 @@
-"""News sentiment, a proof of concept: how the tone of recent energy news would shift the Chronos-2 V3 forecast.
+"""News sentiment, a proof of concept: how the tone of recent energy news would shift the Chronos-2 V4 forecast.
 
 Nothing of it reaches the chat or /mcp: the shifted forecast is not released until it is calibrated.
 
@@ -32,7 +32,7 @@ from baseline import HEADERS, SITE_URL
 from report import raise_for_site
 
 MODEL = "News sentiment"  # name of the shifted forecast on /settings/sentiment
-BASE_MODEL = "Chronos-2 V3"  # the forecast every run shifts (Live comparison shows it as "Chronos-2 V3 + news")
+BASE_MODEL = "Chronos-2 V4"  # the forecast every run shifts (Live comparison shows it as "Chronos-2 V4 + news")
 MAX_SHIFT = 0.2           # a score of +1 (every relevant story points up) raises every hour by 20 %, -1 lowers it by 20 %
 MAX_HEADLINES = 30        # newest items sent to the LLM
 
