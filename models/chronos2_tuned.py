@@ -1,12 +1,13 @@
-"""Chronos-2 (amazon/chronos-2) with a LoRA adapter fine-tuned on hourly SE3 prices and weather forecasts.
+"""Chronos-2 (amazon/chronos-2) with a LoRA adapter fine-tuned on hourly prices and weather forecasts (SE3, or --zone SE4).
 
 Same data, train/val/test split, day-ahead setup and metrics as chronos2.py (the zero-shot version), so the
-results on /models compare directly. Two differences: weights/chronos2-weather is a LoRA adapter fine-tuned (FINE_TUNE)
-on the data before VAL_START only, and the model also gets COVARIATES (temperature in Stockholm, Göteborg and Örebro and
-their average 100 m wind, each hour as forecast 72 h before, from GET /api/covariates) for the context and for the day it
-predicts. The covariates and settings were chosen in the experiments on the branch forecast-improvement-experiments.
-Loading the adapter needs `peft`. SE3 only: the adapter was fine-tuned on SE3's prices and covariate cities (--zone other than SE3 exits). Other zones'
-covariates are stored too (GET /api/covariates?zone=SE4), for an adapter of their own.
+results on /models compare directly. Two differences: ADAPTER is a LoRA adapter fine-tuned (FINE_TUNE) on the zone's
+data before VAL_START only, and the model also gets COVARIATES (temperature in the zone's 3 covariate cities of
+pipeline/bidding_zones.json, for SE3 Stockholm, Göteborg and Örebro, and their average 100 m wind, each hour as forecast
+72 h before, from GET /api/covariates) for the context and for the day it predicts (SE1 and SE2 use other covariates:
+see ZONE_CHOICES). The covariates and settings were chosen for SE3 in the experiments on the branch
+forecast-improvement-experiments, and for the other zones on the branch zone-experiments. Loading the adapter needs `peft`.
+Each zone has its own adapter, fine-tuned on its own prices and cities; a zone without one exits.
 
 Day 2 (the day after that, forecast at lead 2 like chronos2.py) needs the weather of day 2 too. Its 72 h old weather
 comes from forecast runs of the release day itself, partly made after the release (13:45 UTC), so scoring with it would
@@ -20,6 +21,8 @@ Run from the project root (the first run downloads the base model, about 0.5 GB)
     python models/chronos2_tuned.py --test       # score on the test period (use once, at the end)
     python models/chronos2_tuned.py --forecast   # release a forecast for the 2 days after the last known price (/mcp)
     python models/chronos2_tuned.py --train      # fine-tune and save the adapter (needs a GPU in practice)
+Each command runs for SE3 by default; add --zone SE1/SE2/SE4 for another zone, which then uses that zone's
+prices, weather and adapter (e.g. --zone SE4 uses weights/chronos2-weather-se4).
 """
 import sys
 import tempfile
@@ -33,38 +36,46 @@ from chronos.chronos2.preprocess import from_list_of_dicts
 from baseline import TEST_END, TEST_START, TZ, VAL_END, VAL_START, load, load_covariates
 from chronos2 import (CONTEXT_DAYS, DEVICE, INTERVAL_PARAMS, MODEL_ID, TARGET, forecast_interval, local_start, release, scores,
                       scores_day2, with_calibration_days)
-from report import DAYS, DEFAULT_ZONE, ZONE, period, report
-
-if ZONE != DEFAULT_ZONE:
-    raise SystemExit(f"{__file__}: Chronos-2 V3 is fine-tuned on {DEFAULT_ZONE} only, not {ZONE}")
+from report import BIDDING_ZONES, DAYS, DEFAULT_ZONE, ZONE, period, report
 
 MODEL = "Chronos-2 V3"  # v1 is "Chronos-2" (chronos2.py, zero-shot), which keeps running for comparison
-ADAPTER = Path(__file__).parent / "weights" / "chronos2-weather"  # LoRA adapter on top of MODEL_ID
+# LoRA adapter on top of MODEL_ID, one per zone (SE3's has no suffix: it was the first)
+ADAPTER = Path(__file__).parent / "weights" / ("chronos2-weather" if ZONE == DEFAULT_ZONE else f"chronos2-weather-{ZONE.lower()}")
 FINE_TUNE = {"mode": "lora", "lora_rank": 8, "learning_rate": 1e-4, "steps": 750, "batch_size": 16, "seed": 42,
              "trained_on": "prices and weather before VAL_START"}  # batch_size = price windows per step
-CITIES = ["sthlm", "gbg", "orebro"]
-COVARIATES = [f"temperature_2m_{c}" for c in CITIES] + ["wind_speed_100m_avg"]  # all known for the day predicted
+CITIES = list(BIDDING_ZONES["zones"][ZONE]["covariate_cities"])  # SE3: sthlm, gbg, orebro
+TEMPERATURES = [f"temperature_2m_{c}" for c in CITIES]
+COVARIATES = TEMPERATURES + ["wind_speed_100m_avg"]  # all known for the day predicted
+# What other zones chose on validation instead of SE3's COVARIATES and FINE_TUNE (experiments/zone_experiments_log.md)
+ZONE_CHOICES = {"SE1": {"covariates": TEMPERATURES, "fine_tune": {"steps": 500}},
+                "SE2": {"covariates": ["wind_speed_100m_avg"]}}
+COVARIATES = ZONE_CHOICES.get(ZONE, {}).get("covariates", COVARIATES)
+FINE_TUNE = {**FINE_TUNE, **ZONE_CHOICES.get(ZONE, {}).get("fine_tune", {})}
 WEATHER_AGE = {1: "", 2: "_96h"}  # suffix of the /api/covariates columns per day ahead: 72 h old weather, 96 h old
 
 
 def load_pipeline():
     # Chronos2Pipeline, not BaseChronosPipeline: only it recognises an adapter folder. It downloads MODEL_ID,
     # applies the adapter and merges it into the weights.
+    if not ADAPTER.exists():
+        raise SystemExit(f"no {MODEL} adapter for {ZONE} ({ADAPTER}); make one with --train --zone {ZONE}")
     pipeline = Chronos2Pipeline.from_pretrained(ADAPTER, device_map=DEVICE)
     pipeline.model.eval()  # no dropout when predicting
     return pipeline
 
 
-def load_weather(day=1, raw=None):
-    """COVARIATES on a complete hourly UTC index (hours without data are NaN, which Chronos handles), as forecast for
-    day `day` ahead: 72 h before each hour for day 1 (what the adapter was trained on), 96 h before for day 2.
-    raw: load_covariates(), to read it only once."""
+def load_weather(day=1, raw=None, columns=COVARIATES, cities=CITIES):
+    """The weather columns (default COVARIATES) on a complete hourly UTC index (hours without data are NaN, which
+    Chronos handles), as forecast for day `day` ahead: 72 h before each hour for day 1 (what the adapter was trained on),
+    96 h before for day 2. Available: temperature_2m_<city>, temperature_2m_avg and wind_speed_100m_avg (averages over
+    the cities). raw: load_covariates(), to read it only once; another zone's (load_covariates(zone)) with its cities."""
     raw = load_covariates() if raw is None else raw
-    names = lambda v: [f"{v}_{c}" for c in CITIES]
+    names = lambda v: [f"{v}_{c}" for c in cities]
     column = lambda v: raw.reindex(columns=[n + WEATHER_AGE[day] for n in names(v)]).set_axis(names(v), axis=1)
     w = column("temperature_2m")
+    w["temperature_2m_avg"] = w.mean(axis=1)
     w["wind_speed_100m_avg"] = column("wind_speed_100m").mean(axis=1)
-    return w.reindex(pd.date_range(raw.index[0], raw.index[-1], freq="h"))[COVARIATES]
+    return w.reindex(pd.date_range(raw.index[0], raw.index[-1], freq="h"))[list(columns)]
 
 
 def missing(weather, hours):
@@ -77,21 +88,27 @@ def prices():
     return data.loc[(data.index < pd.Timestamp.now("UTC")) & data[TARGET].notna(), TARGET]  # the API also returns tomorrow
 
 
-def train():
-    """Fine-tune on the prices and weather before VAL_START with FINE_TUNE, and save the adapter to ADAPTER."""
+def train(covariates=COVARIATES, weather=None, save=True):
+    """Fine-tune on the prices and weather before VAL_START with FINE_TUNE, save the adapter to ADAPTER and return the
+    model. covariates and weather (a DataFrame with those columns, default load_weather) for another model's columns
+    (Chronos-2 V4, chronos2_tuned_v4.py); save=False leaves ADAPTER as it is (V4 saves to its own folder)."""
+    covariates = list(covariates)
     train = prices()[:VAL_START - pd.Timedelta(hours=1)]
-    weather = load_weather(1)
+    weather = load_weather(1, columns=covariates) if weather is None else weather
     inputs = from_list_of_dicts([{"target": train.to_numpy(dtype="float32"),
-                                  "past_covariates": {c: weather.loc[train.index, c].to_numpy(dtype="float32") for c in COVARIATES}}],
-                                prediction_length=24, known_covariates_names=COVARIATES)
+                                  "past_covariates": {c: weather.loc[train.index, c].to_numpy(dtype="float32") for c in covariates}}],
+                                prediction_length=24, known_covariates_names=covariates)
     base = Chronos2Pipeline.from_pretrained(MODEL_ID, device_map=DEVICE)
     with tempfile.TemporaryDirectory() as checkpoints:
         tuned = base.fit(inputs, prediction_length=24, context_length=24 * CONTEXT_DAYS, finetune_mode=FINE_TUNE["mode"],
                          learning_rate=FINE_TUNE["learning_rate"], num_steps=FINE_TUNE["steps"],
-                         batch_size=FINE_TUNE["batch_size"] * (1 + len(COVARIATES)),  # Chronos counts every covariate as a series
+                         batch_size=FINE_TUNE["batch_size"] * (1 + len(covariates)),  # Chronos counts every covariate as a series
                          output_dir=checkpoints, seed=FINE_TUNE["seed"], report_to="none")  # LoRA rank 8 is Chronos' default
-    tuned.save_pretrained(ADAPTER)
-    print("saved", ADAPTER)
+    tuned.model.eval()  # fit() leaves the model in training mode (dropout on)
+    if save:
+        tuned.save_pretrained(ADAPTER)
+        print("saved", ADAPTER)
+    return tuned
 
 
 def main():
