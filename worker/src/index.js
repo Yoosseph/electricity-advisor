@@ -1404,7 +1404,8 @@ $("runs").onclick = (e) => {
 $("clear").onclick = () => { picked.clear(); render(); };
 
 (async () => {
-  runs = await (await fetch("/api/results")).json();
+  // This page's zone explicitly: without ?zone=, /api/results lists every zone's runs (the zone picker leaves SE3's calls bare).
+  runs = await (await fetch("/api/results?zone=" + (new URLSearchParams(location.search).get("zone") || "SE3"))).json();
   if (!runs.length) { $("runs").innerHTML = "<tr><td>No runs yet. Run a model workflow in GitHub Actions.</td></tr>"; return; }
   renderLatest();
   render();
@@ -2740,7 +2741,9 @@ prefilterInfo().catch((e) => { $("ptiles").innerHTML = tile("Status", "Unavailab
 const pct = (v) => (v == null ? "–" : Math.round(v * 1000) / 10 + " %");
 const near = (v) => v != null && Math.abs(v - 0.8) <= 0.03;  // within 3 points of the target
 async function uncertainty() {
-  const [runs, served, rows] = await Promise.all([fetch("/api/results").then((r) => r.json()), fetch("/api/forecasts").then((r) => r.json()),
+  // /api/results with this page's zone explicitly: without ?zone= it lists every zone's runs (see the Model results page).
+  const resultsZone = new URLSearchParams(location.search).get("zone") || "SE3";
+  const [runs, served, rows] = await Promise.all([fetch("/api/results?zone=" + resultsZone).then((r) => r.json()), fetch("/api/forecasts").then((r) => r.json()),
     fetch("/api/live?days=36500").then((r) => r.json())]);
   const scored = runs.filter((r) => r.metrics && r.metrics.interval_coverage != null);
 
