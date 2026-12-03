@@ -2836,7 +2836,7 @@ ${BASE_CSS}
   <h1>Live comparison</h1>
   <p>Every released forecast next to the real price once it is published. For each past hour this is the last forecast made before its
      price was known, i.e. exactly what /mcp and the chat served. Upcoming hours show the forecasts until their prices arrive (around 13:00 the day before).
-     Chronos-2 V3 + news is the daily news sentiment run applied to Chronos-2 V3 (see News sentiment): shown here for comparison, never served.</p>
+     Chronos-2 V4 + news is the daily news sentiment run applied to Chronos-2 V4 (Chronos-2 V3 + news: earlier runs, on V3) (see News sentiment): shown here for comparison, never served.</p>
   <div class="bar range"><div>
     <button data-days="1">24 hours</button> <button data-days="7">7 days</button> <button data-days="30">30 days</button>
     <button data-days="90">3 months</button> <button data-days="365">1 year</button> <button data-days="36500">All</button></div><span class="muted" id="period"></span></div>
@@ -2860,13 +2860,14 @@ let chart;
 async function load(days) {
   document.querySelectorAll("[data-days]").forEach((b) => b.classList.toggle("on", +b.dataset.days === days));
   const [live, news] = await Promise.all([fetch("/api/live?days=" + days), fetch("/api/sentiment/forecasts?days=" + days)].map((r) => r.then((x) => x.json())));
-  // Chronos-2 V3 + news: the news runs' shifted forecast (GET /api/sentiment/forecasts), shown here but never released, so /mcp
-  // doesn't see it. Earlier runs that shifted V3 under its old name count too. The old "News sentiment" release (a test on
-  // Chronos-2, before news stayed off /mcp) is left out.
+  // Chronos-2 V4 + news: the news runs' shifted forecast (GET /api/sentiment/forecasts), shown here but never released, so /mcp
+  // doesn't see it. Earlier runs shifted V3 ("Chronos-2 V3 + news", including V3 under its old name). The old "News sentiment"
+  // release (a test on Chronos-2, before news stayed off /mcp) is left out.
   const actual = new Map(live.map((r) => [r.time_utc, r.actual]));
+  const newsLabel = { "Chronos-2 V4": "Chronos-2 V4 + news", "Chronos-2 V3": "Chronos-2 V3 + news", "Chronos-2 v2 (weather)": "Chronos-2 V3 + news" };
   const rows = [...live.filter((r) => r.model !== "News sentiment"),
-    ...news.filter((n) => ["Chronos-2 V3", "Chronos-2 v2 (weather)"].includes(n.base_model))
-      .map((n) => ({ time_utc: n.time_utc, model: "Chronos-2 V3 + news", forecast: n.shifted, actual: actual.get(n.time_utc) ?? null }))];
+    ...news.filter((n) => n.base_model in newsLabel)
+      .map((n) => ({ time_utc: n.time_utc, model: newsLabel[n.base_model], forecast: n.shifted, actual: actual.get(n.time_utc) ?? null }))];
   const models = [...new Set(rows.map((r) => r.model))].sort();
   const hours = new Map();
   for (const r of rows) {
@@ -2998,7 +2999,7 @@ ${BASE_CSS}
   <div class="bar"><label for="day">Run from</label><input type="date" id="day"><button id="latest">Latest</button>
     <span class="muted" id="days" style="margin: 0"></span></div>
   <div id="list">Loading…</div>
-  <div id="graph"><p class="muted">The real price, the news sentiment forecast (Chronos-2 V3 shifted by each day's run), then the
+  <div id="graph"><p class="muted">The real price, the news sentiment forecast (Chronos-2 V4 shifted by each day's run; V3 before), then the
     models without it, in SEK/kWh.</p>
     <div class="range tabs"><button data-days="7">7 days</button><button data-days="30">30 days</button><button data-days="36500">All</button></div>
     <div class="chart"><canvas id="chart"></canvas></div><p class="muted" id="graphNote" hidden></p></div>
@@ -3144,9 +3145,9 @@ function replyTab(run) {
   return { label: "LLM reply", body: [run.reply ? el("div", "pre", run.reply) : el("p", "muted", "Not reached in this run.")] };
 }
 
-// Only the latest model, Chronos-2 V3, is compared in the Forecast shift tab: older runs without it fall back to the model
-// the run shifted. The other models (Chronos-2, naive baseline, XGBoost) are left out of it.
-const LATEST_MODEL = "Chronos-2 V3";
+// Only the latest model, Chronos-2 V4, is compared in the Forecast shift tab: older runs without it (V3's) fall back to the
+// model the run shifted. The other models (Chronos-2, naive baseline, XGBoost) are left out of it.
+const LATEST_MODEL = "Chronos-2 V4";
 
 // Tab: how the score became the shift, and every hour in Swedish time (SEK/kWh). Shown here only, not released.
 // Each Chronos-2 model without and with the run's news shift (price + shift × |price|) next to the real price, hour by

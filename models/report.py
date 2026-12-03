@@ -33,9 +33,10 @@ def _zone():
 ZONE = _zone()
 
 
-def zone_param(sep="&"):
-    """The ?zone= part of a site URL for ZONE ("" for SE3, whose tables are the original ones)."""
-    return "" if ZONE == DEFAULT_ZONE else f"{sep}zone={ZONE}"
+def zone_param(sep="&", zone=None):
+    """The ?zone= part of a site URL for zone (default ZONE; "" for SE3, whose tables are the original ones)."""
+    zone = zone or ZONE
+    return "" if zone == DEFAULT_ZONE else f"{sep}zone={zone}"
 
 
 def raise_for_site(r):
