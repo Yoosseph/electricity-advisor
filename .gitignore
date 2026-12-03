@@ -28,3 +28,4 @@ experiments/data/
 model_workflow/data/*
 !model_workflow/data/manifest.json
 model_workflow/reports/
+eval/reports/

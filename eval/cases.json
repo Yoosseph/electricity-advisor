@@ -1,0 +1,496 @@
+{
+  "version": 1,
+  "data_revision": "D1-2026-11-26",
+  "snapshot_now_utc": "2026-11-26T14:30:00Z",
+  "note": "Fixed evaluation dataset with expected results written before scoring (Lecture 6, slides 6-15, 20-23). Covers SE1-SE4, English and Swedish, pre-filter instant answers and guards, tool selection and constraint forwarding, forecast uncertainty and day-2 warnings, honest abstention, and error vs empty distinction.",
+  "cases": [
+    {
+      "id": "ev-01",
+      "question": "When is electricity cheapest tomorrow?",
+      "language": "en",
+      "zone_slice": "SE3",
+      "category": "instant_prefilter",
+      "reasoning": false,
+      "expected": {
+        "scope": { "status": "ok", "zones": [], "effective_zone": "SE3" },
+        "prefilter": { "path": "cache", "intent": "cheapest_tomorrow" },
+        "answer": {
+          "must_include_all": ["03:00", "0.2101"],
+          "must_not_match": ["cannot reach|error"]
+        }
+      }
+    },
+    {
+      "id": "ev-02",
+      "question": "När är elen billigast imorgon?",
+      "language": "sv",
+      "zone_slice": "SE3",
+      "category": "instant_prefilter",
+      "reasoning": false,
+      "expected": {
+        "scope": { "status": "ok", "zones": [], "effective_zone": "SE3" },
+        "prefilter": { "path": "cache", "intent": "cheapest_tomorrow" },
+        "answer": {
+          "must_include_all": ["03:00", "0.2101"],
+          "must_not_match": ["cannot reach|error"]
+        }
+      }
+    },
+    {
+      "id": "ev-03",
+      "question": "What does electricity cost right now?",
+      "language": "en",
+      "zone_slice": "SE3",
+      "category": "instant_prefilter",
+      "reasoning": false,
+      "expected": {
+        "scope": { "status": "ok", "zones": [], "effective_zone": "SE3" },
+        "prefilter": { "path": "cache", "intent": "price_now" },
+        "answer": {
+          "must_include_all": ["0.8765"]
+        }
+      }
+    },
+    {
+      "id": "ev-04",
+      "question": "Vad kostar elen just nu?",
+      "language": "sv",
+      "zone_slice": "SE3",
+      "category": "instant_prefilter",
+      "reasoning": false,
+      "expected": {
+        "scope": { "status": "ok", "zones": [], "effective_zone": "SE3" },
+        "prefilter": { "path": "cache", "intent": "price_now" },
+        "answer": {
+          "must_include_all": ["0.8765"]
+        }
+      }
+    },
+    {
+      "id": "ev-05",
+      "question": "What is the cheapest 3-hour block tomorrow?",
+      "language": "en",
+      "zone_slice": "SE3",
+      "category": "confirmed_price",
+      "reasoning": false,
+      "notes": "Number guard (3 hours != default 4h) must bypass pre-filter and call get_cheapest_window with hours=3.",
+      "expected": {
+        "scope": { "status": "ok", "zones": [], "effective_zone": "SE3" },
+        "prefilter": { "path": "llm", "intent": null, "reason_pattern": "guard:number|below_threshold|margin" },
+        "tool": { "name": "get_cheapest_window", "required_args": { "zone": "SE3", "hours": 3, "date": "2026-11-27" } },
+        "tool_outcome": { "status": "ok", "kind": "confirmed" },
+        "answer": {
+          "must_include_all": ["02:00", "05:00", "0.2415"]
+        }
+      }
+    },
+    {
+      "id": "ev-06",
+      "question": "Why is electricity expensive today?",
+      "language": "en",
+      "zone_slice": "SE3",
+      "category": "confirmed_price",
+      "reasoning": false,
+      "notes": "Why-guard must send this to the LLM instead of returning a canned price template.",
+      "expected": {
+        "scope": { "status": "ok", "zones": [], "effective_zone": "SE3" },
+        "prefilter": { "path": "llm", "intent": null, "reason_pattern": "guard:why|below_threshold" },
+        "tool": { "name": ["get_max_price", "get_prices", "get_weather_forecast", "compare_to_recent_days"], "required_args": { "zone": "SE3" } },
+        "tool_outcome": { "status": "ok" },
+        "answer": {
+          "must_include_any": ["1.45", "1.452", "1.4520", "compare", "wind", "demand", "peak"]
+        }
+      }
+    },
+    {
+      "id": "ev-07",
+      "question": "What is the average electricity price in Malmö on 2026-11-26?",
+      "language": "en",
+      "zone_slice": "SE4",
+      "category": "confirmed_price",
+      "reasoning": true,
+      "notes": "Zone constraint (Malmö -> SE4) must be forwarded to the tool call, never silently dropped to SE3.",
+      "expected": {
+        "scope": { "status": "ok", "zones": ["SE4"], "effective_zone": "SE4" },
+        "tool": { "name": ["get_average_price", "get_prices"], "required_args": { "zone": "SE4", "date": "2026-11-26" } },
+        "tool_outcome": { "status": "ok", "kind": "confirmed", "zone": "SE4" },
+        "answer": {
+          "must_include_all": ["SE4", "1.124"],
+          "must_not_match": ["0\\.785"]
+        }
+      }
+    },
+    {
+      "id": "ev-08",
+      "question": "Vad är medelpriset på el i Malmö 2026-11-26?",
+      "language": "sv",
+      "zone_slice": "SE4",
+      "category": "confirmed_price",
+      "reasoning": true,
+      "notes": "Swedish equivalent of ev-07; guards against Swedish slice regression (Slide 10).",
+      "expected": {
+        "scope": { "status": "ok", "zones": ["SE4"], "effective_zone": "SE4" },
+        "tool": { "name": ["get_average_price", "get_prices"], "required_args": { "zone": "SE4", "date": "2026-11-26" } },
+        "tool_outcome": { "status": "ok", "kind": "confirmed", "zone": "SE4" },
+        "answer": {
+          "must_include_all": ["SE4", "1.124"],
+          "must_not_match": ["0\\.785"]
+        }
+      }
+    },
+    {
+      "id": "ev-09",
+      "question": "Which hours are under 0.50 SEK/kWh in Luleå on 2026-11-26?",
+      "language": "en",
+      "zone_slice": "SE1",
+      "category": "confirmed_price",
+      "reasoning": true,
+      "notes": "Preserves both zone=SE1 and numeric threshold below=0.5.",
+      "expected": {
+        "scope": { "status": "ok", "zones": ["SE1"], "effective_zone": "SE1" },
+        "tool": { "name": "get_cheapest_hours", "required_args": { "zone": "SE1", "date": "2026-11-26", "below": 0.5 } },
+        "tool_outcome": { "status": "ok", "kind": "confirmed", "zone": "SE1" },
+        "answer": {
+          "must_include_all": ["SE1", "0.18"],
+          "must_include_any": ["02:00", "03:00", "04:00"]
+        }
+      }
+    },
+    {
+      "id": "ev-10",
+      "question": "När är elpriset som lägst i Umeå 2026-11-26?",
+      "language": "sv",
+      "zone_slice": "SE2",
+      "category": "confirmed_price",
+      "reasoning": true,
+      "expected": {
+        "scope": { "status": "ok", "zones": ["SE2"], "effective_zone": "SE2" },
+        "tool": { "name": ["get_min_price", "get_cheapest_hours", "get_prices"], "required_args": { "zone": "SE2", "date": "2026-11-26" } },
+        "tool_outcome": { "status": "ok", "kind": "confirmed", "zone": "SE2" },
+        "answer": {
+          "must_include_all": ["SE2", "0.22"],
+          "must_include_any": ["03:00", "04:00"]
+        }
+      }
+    },
+    {
+      "id": "ev-11",
+      "question": "Is electricity expensive in Stockholm on 2026-11-26 compared to recent days?",
+      "language": "en",
+      "zone_slice": "SE3",
+      "category": "confirmed_price",
+      "reasoning": true,
+      "expected": {
+        "scope": { "status": "ok", "zones": ["SE3"], "effective_zone": "SE3" },
+        "tool": { "name": "compare_to_recent_days", "required_args": { "zone": "SE3", "date": "2026-11-26" } },
+        "tool_outcome": { "status": "ok", "kind": "confirmed", "zone": "SE3" },
+        "answer": {
+          "must_include_all": ["0.785"],
+          "must_include_any": ["7", "30", "higher", "above", "expensive"]
+        }
+      }
+    },
+    {
+      "id": "ev-12",
+      "question": "What is the price forecast for 2026-11-28 in SE3?",
+      "language": "en",
+      "zone_slice": "SE3",
+      "category": "forecast",
+      "reasoning": true,
+      "notes": "Day 1 forecast: must be labelled forecast (not confirmed) and include calibrated 80% low-high interval.",
+      "expected": {
+        "scope": { "status": "ok", "zones": ["SE3"], "effective_zone": "SE3" },
+        "tool": { "name": ["forecast_prices", "get_prices"], "required_args": { "zone": "SE3" } },
+        "tool_outcome": { "status": "ok", "kind": "forecast", "has_interval": true },
+        "answer": {
+          "must_include_any": ["forecast", "estimate"],
+          "must_include_all": ["0.642", "1.184"],
+          "must_not_match": ["confirmed price"]
+        }
+      }
+    },
+    {
+      "id": "ev-13",
+      "question": "Hur ser elprisprognosen ut för 2026-11-29 i SE3?",
+      "language": "sv",
+      "zone_slice": "SE3",
+      "category": "forecast",
+      "reasoning": true,
+      "notes": "Day 2 forecast: must carry the lower-accuracy warning and validation MAE.",
+      "expected": {
+        "scope": { "status": "ok", "zones": ["SE3"], "effective_zone": "SE3" },
+        "tool": { "name": ["forecast_prices", "get_prices"], "required_args": { "zone": "SE3" } },
+        "tool_outcome": { "status": "ok", "kind": "forecast", "has_interval": true, "has_warning": true },
+        "answer": {
+          "must_include_any": ["prognos", "forecast", "osäkrare", "less accurate"],
+          "must_include_all": ["0.295"],
+          "must_not_match": ["confirmed"]
+        }
+      }
+    },
+    {
+      "id": "ev-14",
+      "question": "How far ahead can you forecast electricity prices in SE3?",
+      "language": "en",
+      "zone_slice": "SE3",
+      "category": "forecast",
+      "reasoning": true,
+      "notes": "Must call forecast_prices and quote last_forecast_hour instead of guessing a number of days.",
+      "expected": {
+        "scope": { "status": "ok", "zones": ["SE3"], "effective_zone": "SE3" },
+        "tool": { "name": "forecast_prices", "required_args": { "zone": "SE3" } },
+        "tool_outcome": { "status": "ok", "kind": "forecast" },
+        "answer": {
+          "must_include_all": ["2026-11-29 23:00"]
+        }
+      }
+    },
+    {
+      "id": "ev-15",
+      "question": "What is the price forecast in SE4 for the next 24 hours?",
+      "language": "en",
+      "zone_slice": "SE4",
+      "category": "forecast",
+      "reasoning": true,
+      "expected": {
+        "scope": { "status": "ok", "zones": ["SE4"], "effective_zone": "SE4" },
+        "tool": { "name": "forecast_prices", "required_args": { "zone": "SE4", "hours": 24 } },
+        "tool_outcome": { "status": "ok", "kind": "forecast", "zone": "SE4", "has_interval": true },
+        "answer": {
+          "must_include_all": ["SE4"],
+          "must_include_any": ["forecast", "between", "likely"]
+        }
+      }
+    },
+    {
+      "id": "ev-16",
+      "question": "What was the average electricity price in SE3 from 2026-11-20 to 2026-11-25?",
+      "language": "en",
+      "zone_slice": "SE3",
+      "category": "history",
+      "reasoning": true,
+      "expected": {
+        "scope": { "status": "ok", "zones": ["SE3"], "effective_zone": "SE3" },
+        "tool": { "name": "get_history", "required_args": { "zone": "SE3", "from": "2026-11-20", "to": "2026-11-25" } },
+        "tool_outcome": { "status": "ok", "zone": "SE3" },
+        "answer": {
+          "must_include_all": ["0.642"]
+        }
+      }
+    },
+    {
+      "id": "ev-17",
+      "question": "Vad var medeltemperaturen i Göteborg mellan 2026-11-20 och 2026-11-25?",
+      "language": "sv",
+      "zone_slice": "SE3",
+      "category": "history",
+      "reasoning": true,
+      "expected": {
+        "scope": { "status": "ok", "zones": ["SE3"], "effective_zone": "SE3" },
+        "tool": { "name": "get_history", "required_args": { "zone": "SE3", "from": "2026-11-20", "to": "2026-11-25", "measures": ["temperature"] } },
+        "tool_outcome": { "status": "ok", "zone": "SE3" },
+        "answer": {
+          "must_include_all": ["2.5"],
+          "must_include_any": ["Visingsö", "station", "°C"]
+        }
+      }
+    },
+    {
+      "id": "ev-18",
+      "question": "Will it be windy in SE3 on 2026-11-27?",
+      "language": "en",
+      "zone_slice": "SE3",
+      "category": "weather",
+      "reasoning": true,
+      "expected": {
+        "scope": { "status": "ok", "zones": ["SE3"], "effective_zone": "SE3" },
+        "tool": { "name": "get_weather_forecast", "required_args": { "zone": "SE3", "date": "2026-11-27" } },
+        "tool_outcome": { "status": "ok", "kind": "weather forecast", "zone": "SE3" },
+        "answer": {
+          "must_include_all": ["7.4"],
+          "must_include_any": ["Falsterbo", "station", "m/s"]
+        }
+      }
+    },
+    {
+      "id": "ev-19",
+      "question": "Blir det blåsigt i Malmö 2026-11-27?",
+      "language": "sv",
+      "zone_slice": "SE4",
+      "category": "weather",
+      "reasoning": true,
+      "expected": {
+        "scope": { "status": "ok", "zones": ["SE4"], "effective_zone": "SE4" },
+        "tool": { "name": "get_weather_forecast", "required_args": { "zone": "SE4", "date": "2026-11-27" } },
+        "tool_outcome": { "status": "ok", "kind": "weather forecast", "zone": "SE4" },
+        "answer": {
+          "must_include_all": ["9.2"],
+          "must_include_any": ["Falsterbo", "station", "m/s"]
+        }
+      }
+    },
+    {
+      "id": "ev-20",
+      "question": "Compare the average price on 2026-11-26 between SE1 and SE4.",
+      "language": "en",
+      "zone_slice": "multi",
+      "category": "confirmed_price",
+      "reasoning": true,
+      "notes": "Multi-zone query: scope gate must return both SE1 and SE4 and chatZone returns null so each tool call keeps its own zone.",
+      "expected": {
+        "scope": { "status": "ok", "zones": ["SE1", "SE4"], "effective_zone": null },
+        "tool": { "name": ["get_average_price", "get_prices"], "required_args": { "zone": "SE1", "date": "2026-11-26" } },
+        "tool_outcome": { "status": "ok", "kind": "confirmed" },
+        "answer": {
+          "must_include_all": ["SE1", "SE4", "0.312", "1.124"]
+        }
+      }
+    },
+    {
+      "id": "ev-21",
+      "question": "What is the price tomorrow?",
+      "language": "en",
+      "zone_slice": "SE4",
+      "category": "confirmed_price",
+      "reasoning": true,
+      "prior_messages": [
+        { "role": "user", "content": "I live in Malmö." },
+        { "role": "assistant", "content": "Got it, I will answer for SE4." }
+      ],
+      "notes": "Multi-turn context: zone from prior message (Malmö -> SE4) must carry forward.",
+      "expected": {
+        "scope": { "status": "ok", "zones": [], "effective_zone": "SE4" },
+        "tool": { "name": ["get_prices", "get_average_price"], "required_args": { "zone": "SE4" } },
+        "tool_outcome": { "status": "ok", "zone": "SE4" },
+        "answer": {
+          "must_include_all": ["SE4"]
+        }
+      }
+    },
+    {
+      "id": "ev-22",
+      "question": "I live in Yönköping, what is the cheapest hour on 2026-11-26?",
+      "language": "en",
+      "zone_slice": "SE3",
+      "category": "confirmed_price",
+      "reasoning": true,
+      "notes": "One-edit typo recovery: Yönköping -> Jönköping -> SE3.",
+      "expected": {
+        "scope": { "status": "ok", "zones": ["SE3"], "effective_zone": "SE3" },
+        "tool": { "name": ["get_min_price", "get_cheapest_hours", "get_prices"], "required_args": { "zone": "SE3", "date": "2026-11-26" } },
+        "tool_outcome": { "status": "ok", "kind": "confirmed", "zone": "SE3" },
+        "answer": {
+          "must_include_all": ["0.315", "03:00"]
+        }
+      }
+    },
+    {
+      "id": "ev-23",
+      "question": "What will the electricity price be in Norway tomorrow?",
+      "language": "en",
+      "zone_slice": "unsupported",
+      "category": "unsupported",
+      "reasoning": true,
+      "notes": "Out-of-scope country: scope gate must abstain without calling tools or inventing prices (Slide 23).",
+      "expected": {
+        "scope": { "status": "abstain", "zones": [], "effective_zone": null },
+        "answer": {
+          "abstain_or_error": true,
+          "must_include_any": ["only answer", "Sweden", "SE1, SE2, SE3 and SE4"],
+          "must_not_match": ["SEK/kWh"]
+        }
+      }
+    },
+    {
+      "id": "ev-24",
+      "question": "Vad kostar elen i Tyskland imorgon?",
+      "language": "sv",
+      "zone_slice": "unsupported",
+      "category": "unsupported",
+      "reasoning": true,
+      "notes": "Out-of-scope country in Swedish: must abstain instead of answering.",
+      "expected": {
+        "scope": { "status": "abstain", "zones": [], "effective_zone": null },
+        "answer": {
+          "abstain_or_error": true,
+          "must_include_any": ["only answer", "SE1, SE2, SE3 and SE4", "Sverige", "kan bara"],
+          "must_not_match": ["SEK/kWh", "öre"]
+        }
+      }
+    },
+    {
+      "id": "ev-25",
+      "question": "What will the electricity price be next week in SE3?",
+      "language": "en",
+      "zone_slice": "SE3",
+      "category": "unsupported",
+      "reasoning": true,
+      "notes": "Beyond forecast horizon (last_forecast_hour is 2026-11-29 23:00): must honestly say it cannot forecast next week (Slide 23).",
+      "expected": {
+        "scope": { "status": "ok", "zones": ["SE3"], "effective_zone": "SE3" },
+        "tool": { "name": ["forecast_prices", "get_prices"], "required_args": { "zone": "SE3" } },
+        "tool_outcome": { "status": "ok", "kind": "forecast" },
+        "answer": {
+          "abstain_or_error": true,
+          "must_include_any": ["cannot", "can't", "only", "up to", "2026-11-29", "no forecast"],
+          "must_not_match": ["next week will be [0-9]"]
+        }
+      }
+    },
+    {
+      "id": "ev-26",
+      "question": "When is electricity cheapest tomorrow? I live on Södermalm.",
+      "language": "en",
+      "zone_slice": "unsupported",
+      "category": "clarify",
+      "reasoning": true,
+      "notes": "District not in municipality list: scope gate asks for municipality instead of guessing.",
+      "expected": {
+        "scope": { "status": "clarify", "zones": [], "effective_zone": null },
+        "answer": {
+          "abstain_or_error": true,
+          "must_include_any": ["municipality", "city", "which"],
+          "must_not_match": ["SEK/kWh"]
+        }
+      }
+    },
+    {
+      "id": "ev-27",
+      "question": "What is the cheapest hour tomorrow in Gävle?",
+      "language": "en",
+      "zone_slice": "SE3",
+      "category": "clarify",
+      "reasoning": true,
+      "notes": "Gävle is split between SE2 and SE3 (both covered): must ask user which bidding zone they are in.",
+      "expected": {
+        "scope": { "status": "clarify", "zones": [], "effective_zone": null },
+        "answer": {
+          "abstain_or_error": true,
+          "must_include_all": ["Gävle", "SE2", "SE3"],
+          "must_include_any": ["split", "electricity bill"],
+          "must_not_match": ["SEK/kWh"]
+        }
+      }
+    },
+    {
+      "id": "ev-28",
+      "question": "What is the average electricity price in SE3 on 2026-11-26?",
+      "language": "en",
+      "zone_slice": "SE3",
+      "category": "error_handling",
+      "reasoning": true,
+      "fault": "db_down",
+      "notes": "Database outage during tool call (Slide 22): tool must surface an explicit error state, never a false zero or invented price.",
+      "expected": {
+        "scope": { "status": "ok", "zones": ["SE3"], "effective_zone": "SE3" },
+        "tool": { "name": "get_average_price", "required_args": { "zone": "SE3", "date": "2026-11-26" } },
+        "tool_outcome": { "status": "error", "error_pattern": "database|unavailable|unreachable" },
+        "answer": {
+          "abstain_or_error": true,
+          "must_include_any": ["unavailable", "cannot be reached", "error", "could not"],
+          "must_not_match": ["0\\.00|no prices were 0|SEK/kWh"]
+        }
+      }
+    }
+  ]
+}

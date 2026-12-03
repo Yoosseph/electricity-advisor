@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "declared_before_scoring": true,
+  "supported_scope": "SE1, SE2, SE3 and SE4 electricity spot prices, forecasts, weather and history in English and Swedish",
+  "failure_action": "Retain current baseline and inspect the first failing boundary and weakest slice before promoting.",
+  "slice_dimensions": ["language", "zone_slice", "category"],
+  "modes": {
+    "replay": {
+      "overall_pass_rate_min": 0.95,
+      "min_slice_pass_rate": 0.85,
+      "per_step_min": {
+        "scope": 1.0,
+        "prefilter": 1.0,
+        "tool_selection": 1.0,
+        "tool_args": 1.0,
+        "tool_outcome": 1.0,
+        "final_answer": 0.95
+      },
+      "max_false_zero_errors": 0,
+      "max_p95_ms": 500
+    },
+    "live": {
+      "overall_pass_rate_min": 0.85,
+      "min_slice_pass_rate": 0.75,
+      "per_step_min": {
+        "scope": 1.0,
+        "prefilter": 0.9,
+        "tool_selection": 0.85,
+        "tool_args": 0.9,
+        "final_answer": 0.8
+      },
+      "max_false_zero_errors": 0,
+      "max_p95_ms": 15000,
+      "min_trial_stability": 0.8
+    }
+  }
+}
