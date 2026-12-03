@@ -1,0 +1,63 @@
+name: eval
+
+# Manual multi-step evaluation workflow (Lecture 6 & Milestone 5).
+# Supports:
+#   - replay: deterministic offline evaluation against fixed snapshot D1-2026-11-26 (optional simulate_bug demo)
+#   - live:   end-to-end chat evaluation against SITE_URL across N repeated trials
+# Keeps the full trace JSON, Markdown report and revision IDs as workflow artifacts.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Evaluation mode"
+        type: choice
+        options: [replay, live]
+        default: replay
+      llm:
+        description: "Chat LLM (live mode only)"
+        type: string
+        default: nemotron
+      trials:
+        description: "Number of repeated trials on the same cases (Slide 12)"
+        type: string
+        default: "1"
+      simulate_bug:
+        description: "Demo (replay mode only): inject a regression to watch the gate block it"
+        type: choice
+        options: ["none", "drop_zone_sv", "wrong_tool", "drop_interval", "false_zero"]
+        default: "none"
+
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run baseline replay (for paired comparison when simulate_bug is set)
+        if: inputs.mode == 'replay' && inputs.simulate_bug != 'none'
+        run: node eval/run.mjs --mode replay --out eval/reports/baseline.json --no-gate
+
+      - name: Run multi-step evaluation
+        env:
+          SITE_URL: ${{ secrets.SITE_URL }}
+        run: |
+          args=(--mode "${{ inputs.mode }}" --trials "${{ inputs.trials }}" --out eval/reports/eval.json --markdown eval/reports/eval.md)
+          if [ "${{ inputs.mode }}" = "live" ]; then
+            if [ -z "$SITE_URL" ]; then echo "::error::SITE_URL secret is required for live mode"; exit 1; fi
+            args+=(--url "$SITE_URL" --llm "${{ inputs.llm }}")
+          elif [ "${{ inputs.simulate_bug }}" != "none" ]; then
+            args+=(--simulate-bug "${{ inputs.simulate_bug }}" --compare eval/reports/baseline.json)
+          fi
+          node eval/run.mjs "${args[@]}"
+
+      - name: Upload evaluation report, traces and revision IDs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-${{ inputs.mode }}-report
+          path: eval/reports/
+          if-no-files-found: ignore

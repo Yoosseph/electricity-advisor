@@ -37,6 +37,16 @@ jobs:
         run: npm test
         env:
           BLOCK_RELEASE: ${{ inputs.block_release && '1' || '' }}
+      - name: Multi-step evaluation replay gate
+        working-directory: .
+        run: node eval/run.mjs --out eval/reports/replay.json --markdown eval/reports/replay.md
+      - name: Upload evaluation report and traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-replay-report
+          path: eval/reports/
+          if-no-files-found: ignore
       - name: Config check (bindings, vars, secrets list, crons, bundled JSON)
         run: node scripts/check-config.mjs
       - name: Worker bundles (wrangler deploy --dry-run)
