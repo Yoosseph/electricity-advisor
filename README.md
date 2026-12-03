@@ -4,6 +4,12 @@
 
 Forecasts the hourly electricity spot price in the SE1, SE2, SE3 and SE4 bidding zones (Sweden) and answers household questions such as "when is electricity cheapest tomorrow?". Confirmed prices and model forecasts are served to LLMs through an MCP server and a chat page.
 
+## Promo video
+
+[![Electrosave promo video: click to play](electro_advisor_promo.jpg)](electro_advisor_promo.mp4)
+
+A 20-second introduction for non-technical audiences ([electro_advisor_promo.mp4](electro_advisor_promo.mp4)). Click the picture to open the video.
+
 ## How it works
 
 ```
