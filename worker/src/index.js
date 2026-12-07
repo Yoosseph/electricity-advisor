@@ -1437,12 +1437,17 @@ ${BASE_CSS}
   body { display: flex; flex-direction: column; height: 100dvh; font-family: Inter, system-ui, sans-serif;
     background: radial-gradient(ellipse 80% 50% at 50% -10%, rgba(124, 92, 255, .3), transparent 70%),
       radial-gradient(ellipse 60% 40% at 0 100%, rgba(92, 225, 255, .1), transparent 70%), var(--bg); }
-  #sky { position: fixed; inset: 0; z-index: -1; width: 100%; height: 100%; pointer-events: none; }
+  /* The sky (sky.js): the nebula and the vortex (sky.js puts its middle at left and top), seen at an angle and turning slowly,
+     behind the canvas redrawn every frame. */
+  #nebula, #vortex, #sky { position: fixed; pointer-events: none; }
+  #nebula { z-index: -3; left: -30px; top: -30px; } #sky { z-index: -1; inset: 0; width: 100%; height: 100%; }
+  #vortex { z-index: -2; left: 50%; top: 64px; transform: scaleY(.42); animation: swirl 90s linear infinite, breathe 2.6s ease-in-out infinite alternate; }
   html:not(.xmas) .xmas-only { display: none !important; }
   .wrap { width: 100%; max-width: 760px; margin: 0 auto; padding: 0 16px; box-sizing: border-box; }
-  /* Header: glass, with current running along its bottom edge. */
-  header { position: relative; z-index: 3; border-bottom: 1px solid var(--edge); background: rgba(11, 9, 34, .55); backdrop-filter: blur(14px) saturate(140%); }
-  header::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; pointer-events: none; animation: current 4.5s linear infinite;
+  /* Header: see-through, with current running along its bottom edge. */
+  header { position: relative; z-index: 3; border-bottom: 1px solid var(--edge); background: rgba(11, 9, 34, .8); }
+  header::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 3px; pointer-events: none; animation: current 4.5s linear infinite;
+    filter: drop-shadow(0 0 6px var(--spark));
     background: linear-gradient(90deg, transparent, var(--spark), #fff, var(--arcane), transparent) -70% 0 / 40% 100% no-repeat; }
   header .wrap { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 64px; }
   header nav { display: flex; align-items: center; gap: 8px; }
@@ -1539,25 +1544,34 @@ ${BASE_CSS}
   /* Welcome: the wizard in his magic circle, the heading, today's prices and the quick questions. */
   #welcome { text-align: center; padding: 2vh 0 8px; }
   .hero { position: relative; height: 296px; }
+  .hero::before { content: ""; position: absolute; left: 50%; top: 3%; height: 94%; aspect-ratio: 1; translate: -50%; border-radius: 50%;
+    background: radial-gradient(closest-side, rgba(92, 225, 255, .45), rgba(167, 139, 250, .22) 45%, transparent); animation: aura 3s ease-in-out infinite alternate; }
   .hero .circle { position: absolute; left: 50%; top: 50%; width: 296px; height: 296px; transform: translate(-50%, -50%); }
-  .hero .wizard { position: absolute; left: 50%; bottom: 0; width: 230px; transform: translateX(-50%); filter: drop-shadow(0 12px 22px rgba(4, 3, 20, .6)); }
+  .hero .wizard { position: absolute; left: 50%; bottom: 0; width: 230px; transform: translateX(-50%);
+    filter: drop-shadow(0 0 16px rgba(92, 225, 255, .45)); }
+  .hero:hover .wizard .eyes { animation-duration: 5s, .3s; } .hero:hover .wizard .halo { animation-duration: .6s; }
   .circle .ring { fill: none; stroke-width: 1.2; }
   .circle .gold { stroke: rgba(245, 184, 61, .75); } .circle .faint { stroke: rgba(167, 139, 250, .3); } .circle .arcane { stroke: rgba(167, 139, 250, .8); }
-  .circle .spark { stroke: var(--spark); stroke-width: 2.5; stroke-linecap: round; filter: drop-shadow(0 0 4px var(--spark)); }
-  .circle .glyphs { fill: none; stroke: var(--spark); stroke-width: 1.2; opacity: .65; }
+  .circle .spark { stroke: var(--spark); stroke-width: 2.5; stroke-linecap: round; }
+  .circle .glyphs { fill: none; stroke: #8ff0ff; stroke-width: 1.4; opacity: .8; }
   .circle .orbit { fill: none; stroke: rgba(92, 225, 255, .22); }
   .circle .electron { fill: #c9f7ff; filter: drop-shadow(0 0 4px var(--spark)); }
   .circle .spin { transform-box: fill-box; transform-origin: center; animation: spin 60s linear infinite; }
-  .circle .back { animation-duration: 90s; animation-direction: reverse; } .circle .mid { animation-duration: 40s; } .circle .fast { animation-duration: 9s; }
+  .circle .back { animation-duration: 90s; animation-direction: reverse; } .circle .back2 { animation-duration: 70s; }
+  .circle .mid { animation-duration: 40s; } .circle .fast { animation-duration: 9s; }
+  .circle .glyphs2 { fill: none; stroke: var(--gold); stroke-width: 1.2; opacity: .85; }
+  .circle .crackle path { fill: none; stroke: #e6fcff; stroke-width: 1.8; stroke-linejoin: round; animation: flick 1.4s steps(1) infinite; }
+  .circle .crackle path:nth-child(2n) { animation-delay: .45s; } .circle .crackle path:nth-child(3n) { animation-delay: .9s; }
+  .circle .floorring { fill: none; stroke: #ff7ad9; stroke-width: 1.6; } .circle .dash { animation: dash 6s linear infinite; }
   .tag { display: inline-flex; align-items: center; gap: 8px; margin: 0 0 6px; font: 600 13px Rajdhani, Inter, sans-serif; letter-spacing: .26em; text-transform: uppercase; color: var(--spark); }
   .tag::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--spark); box-shadow: 0 0 10px var(--spark); animation: pulse 1.6s infinite; }
-  #welcome h1 { margin: 0 0 22px; font: 700 clamp(28px, 4.6vw, 44px)/1.15 Cinzel, serif; letter-spacing: .02em; filter: drop-shadow(0 0 22px rgba(245, 184, 61, .3)); }
+  #welcome h1 { margin: 0 0 22px; font: 700 clamp(28px, 4.6vw, 44px)/1.15 Cinzel, serif; letter-spacing: .02em; filter: drop-shadow(0 0 22px rgba(245, 184, 61, .45)); }
   .jul { margin: -14px 0 20px; font: 600 15px Cinzel, serif; letter-spacing: .32em; text-transform: uppercase; color: #ffe3e9;
     text-shadow: 0 0 12px rgba(255, 77, 109, .85), 0 0 30px rgba(255, 77, 109, .45); }
   .jul::before, .jul::after { content: "✦"; margin: 0 .8em; color: var(--gold); text-shadow: 0 0 10px var(--gold); }
   /* Today's prices: a panel with a light running round its edge, HUD corners and a scan line. */
   .today { position: relative; display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 22px; padding: 18px 22px; text-align: left; border-radius: 8px;
-    border: 1px solid transparent; box-shadow: 0 16px 40px rgba(4, 3, 20, .5); animation: orbit 8s linear infinite;
+    border: 1px solid transparent; box-shadow: 0 16px 40px rgba(4, 3, 20, .5), 0 0 40px rgba(92, 225, 255, .12), 0 0 80px rgba(167, 139, 250, .1); animation: orbit 8s linear infinite;
     background: linear-gradient(#100d2c, #100d2c) padding-box, conic-gradient(from var(--spin), var(--edge) 0 55%, var(--spark) 72%, #fff 76%, var(--arcane) 82%, var(--edge) 94%) border-box; }
   .today::before { content: ""; position: absolute; inset: -5px; pointer-events: none; --b: linear-gradient(var(--spark), var(--spark));
     background: var(--b) 0 0 / 14px 2px, var(--b) 0 0 / 2px 14px, var(--b) 100% 0 / 14px 2px, var(--b) 100% 0 / 2px 14px,
@@ -1581,7 +1595,7 @@ ${BASE_CSS}
   .chips { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 16px; text-align: left; }
   .chips button { position: relative; overflow: hidden; display: flex; align-items: center; gap: 14px; padding: 13px 16px; border: 1px solid var(--edge); border-radius: 14px;
     background: rgba(18, 15, 48, .8); color: var(--text); font: inherit; font-size: 14.5px; text-align: left; cursor: pointer;
-    transition: transform .2s, border-color .2s, box-shadow .2s; }
+    box-shadow: 0 0 24px rgba(167, 139, 250, .1); transition: transform .2s, border-color .2s, box-shadow .2s; }
   .chips button::after { content: ""; position: absolute; inset: 0; pointer-events: none; transition: background-position .8s;
     background: linear-gradient(110deg, transparent 35%, rgba(255, 255, 255, .13) 50%, transparent 65%) 150% 0 / 250% 100% no-repeat; }
   .chips button:hover { transform: translateY(-3px); border-color: var(--c);
@@ -1625,8 +1639,8 @@ ${BASE_CSS}
   /* The input box: a light runs round its edge while you type. */
   form { --hot: var(--edge); --hot2: var(--edge); display: flex; align-items: flex-end; gap: 8px; padding: 8px 8px 8px 18px; border: 1px solid transparent; border-radius: 20px;
     background: linear-gradient(#120f33, #0e0b28) padding-box, conic-gradient(from var(--spin), var(--edge) 0 60%, var(--hot) 75%, var(--hot2) 84%, var(--edge) 95%) border-box;
-    box-shadow: 0 10px 40px rgba(4, 3, 18, .55); transition: box-shadow .2s; animation: orbit 5s linear infinite; }
-  form:focus-within { --hot: var(--spark); --hot2: var(--arcane); box-shadow: 0 10px 40px rgba(4, 3, 18, .55), 0 0 0 4px rgba(92, 225, 255, .1), 0 0 34px rgba(92, 225, 255, .16); }
+    box-shadow: 0 10px 40px rgba(4, 3, 18, .55); transition: box-shadow .2s; animation: orbit 5s linear infinite paused; }
+  form:focus-within { --hot: var(--spark); --hot2: var(--arcane); animation-play-state: running; box-shadow: 0 10px 40px rgba(4, 3, 18, .55), 0 0 0 4px rgba(92, 225, 255, .1), 0 0 34px rgba(92, 225, 255, .16); }
   textarea { flex: 1; resize: none; border: 0; outline: 0; background: none; color: var(--text); font: inherit; padding: 8px 0; max-height: 160px; box-sizing: border-box; scrollbar-width: none; }
   textarea::placeholder { color: #7f79b8; }
   #send { display: grid; place-items: center; width: 40px; height: 40px; flex: none; border: 0; border-radius: 12px; color: #1d1405; cursor: pointer;
@@ -1656,7 +1670,7 @@ ${BASE_CSS}
   .chat .del { padding: 6px 10px; font-size: 18px; color: var(--muted); } .chat .del:hover { color: var(--rose); }
   #sideBtn { display: none; }
   /* Wide screens: the sidebar's New chat sits in line with the header buttons, so the header's own one is hidden. */
-  @media (min-width: 1100px) { body { padding-left: 284px; } #new { display: none; }
+  @media (min-width: 1100px) { body { padding-left: 284px; } #new { display: none; } #vortex { left: calc(50% + 142px); }
     header { margin-left: -284px; padding-left: 284px; } #newSide { margin-bottom: 8px; } .wrap { max-width: 1000px; padding: 0 24px; } }
   @media (max-width: 1099px) { #side:not(.open) { display: none; } #sideBtn { display: inline-flex; }
     #side { padding: 10px; border: 1px solid var(--edge); border-radius: 18px; background: rgba(14, 12, 40, .96); backdrop-filter: blur(14px); } }
@@ -1693,6 +1707,10 @@ ${BASE_CSS}
   @keyframes scan { 0% { background-position: 0 -80%; } 55%, 100% { background-position: 0 180%; } }
   @keyframes zone { 50% { fill: color-mix(in srgb, var(--c) 92%, #fff); } }
   @keyframes caret { 50% { opacity: 0; } }
+  @keyframes aura { to { transform: scale(1.12); opacity: .7; } }
+  @keyframes swirl { from { transform: scaleY(.42) rotate(0deg); } to { transform: scaleY(.42) rotate(360deg); } }
+  @keyframes breathe { to { opacity: .8; } }
+  @keyframes dash { to { stroke-dashoffset: -110; } }
   @keyframes twinkle { 50% { opacity: .3; } }
   @keyframes ring { from { opacity: .8; transform: scale(1); } to { opacity: 0; transform: scale(1.7); } }
   @keyframes bob { to { transform: translateY(-6px); } }
@@ -2343,7 +2361,8 @@ openChat(current);
 labelMap();
 loadToday().catch(() => {});
 loadUntil().catch(() => {});
-// Lightning strikes the staff of the mage on the welcome screen every few seconds while he is in view.
+// The vortex shines on the staff of the mage on the welcome screen, and lightning strikes it every few seconds while he is in view.
+window.beam?.(document.querySelector(".hero .tip"));
 setInterval(() => {
   const tip = document.querySelector(".hero .tip"), r = tip.getBoundingClientRect();
   if (!document.hidden && r.top > 0 && r.bottom < innerHeight) window.zap?.(tip);

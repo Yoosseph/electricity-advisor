@@ -83,20 +83,31 @@ const PARTS = `<g class="bob">
 // The whole mage (kind "full"), or his head and hat for the chat's avatars (kind "head").
 export const wizard = (kind) => `<svg class="wizard ${kind}" viewBox="${kind === "head" ? "74 42 92 92" : "0 0 240 300"}" aria-hidden="true">${PARTS}</svg>`;
 
-// Ticks around the magic circle that read as runes and as circuitry: bars, crosses, x's and diamonds.
+// Ticks round the magic circle, in an outer ring and a smaller gold one, that read as runes and as circuitry: bars, crosses,
+// x's and diamonds.
 const GLYPHS = ["M-1.5-4h3v8h-3z", "M0-5v10M-3 0h6", "M-3-3l6 6M3-3l-6 6", "M0-5l4 5-4 5-4-5z", "M-3-4h6M-3 4h6"];
 const ticks = Array.from({ length: 48 }, (_, i) => `<path d="${GLYPHS[(i * 7) % GLYPHS.length]}" transform="rotate(${i * 7.5}) translate(0 -126)"/>`).join("");
+const ticks2 = Array.from({ length: 32 }, (_, i) => `<path d="${GLYPHS[(i * 3) % GLYPHS.length]}" transform="rotate(${i * 11.25}) translate(0 -100) scale(.8)"/>`).join("");
+// Crackling arcs round the circle: zigzags running outwards from the inner rings, at six angles.
+const zigzag = (deg) => [118, 126, 133, 141, 150].map((r, i) => {
+  const a = (deg + (i % 2 ? 4 : -4)) * Math.PI / 180;
+  return `${(Math.cos(a) * r).toFixed(1)} ${(Math.sin(a) * r).toFixed(1)}`;
+}).join("L");
+const crackle = [20, 75, 140, 200, 255, 320].map((deg) => `<path d="M${zigzag(deg)}"/>`).join("");
 // Two electrons on tilted orbits, moved by SVG animation (SMIL).
 const orbit = (tilt, seconds, path) => `<g transform="rotate(${tilt})"><ellipse class="orbit" rx="122" ry="34"/>` +
   `<circle class="electron" r="3.4"><animateMotion dur="${seconds}s" repeatCount="indefinite" path="${path}"/></circle></g>`;
 
 export const CIRCLE = `<svg class="circle" viewBox="-160 -160 320 320" aria-hidden="true">
   <ellipse class="floor" cy="122" rx="96" ry="15" fill="url(#mc-floor)"/>
+  <g class="floorring"><ellipse cy="126" rx="120" ry="22"/><ellipse class="dash" cy="126" rx="100" ry="18" stroke-dasharray="3 8"/></g>
   <g class="spin slow"><circle class="ring gold" r="148" stroke-dasharray="1 7"/></g>
   <circle class="ring faint" r="138"/>
   <g class="spin back glyphs">${ticks}</g>
+  <g class="spin back2 glyphs2">${ticks2}</g>
   <g class="spin mid"><circle class="ring arcane" r="112" stroke-dasharray="18 10 2 10"/></g>
   <g class="spin fast"><path class="ring spark" d="M0-148A148 148 0 0 1 104.6-104.6M0 148A148 148 0 0 1-104.6 104.6"/></g>
+  <g class="crackle">${crackle}</g>
   ${orbit(-24, 4.8, "M122 0A122 34 0 1 1-122 0A122 34 0 1 1 122 0")}${orbit(30, 6.2, "M-122 0A122 34 0 1 1 122 0A122 34 0 1 1-122 0")}
 </svg>`;
 
