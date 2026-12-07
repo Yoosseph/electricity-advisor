@@ -1563,12 +1563,7 @@ ${BASE_CSS}
   .circle .crackle path { fill: none; stroke: #e6fcff; stroke-width: 1.8; stroke-linejoin: round; animation: flick 1.4s steps(1) infinite; }
   .circle .crackle path:nth-child(2n) { animation-delay: .45s; } .circle .crackle path:nth-child(3n) { animation-delay: .9s; }
   .circle .floorring { fill: none; stroke: #ff7ad9; stroke-width: 1.6; } .circle .dash { animation: dash 6s linear infinite; }
-  .tag { display: inline-flex; align-items: center; gap: 8px; margin: 0 0 6px; font: 600 13px Rajdhani, Inter, sans-serif; letter-spacing: .26em; text-transform: uppercase; color: var(--spark); }
-  .tag::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--spark); box-shadow: 0 0 10px var(--spark); animation: pulse 1.6s infinite; }
   #welcome h1 { margin: 0 0 22px; font: 700 clamp(28px, 4.6vw, 44px)/1.15 Cinzel, serif; letter-spacing: .02em; filter: drop-shadow(0 0 22px rgba(245, 184, 61, .45)); }
-  .jul { margin: -14px 0 20px; font: 600 15px Cinzel, serif; letter-spacing: .32em; text-transform: uppercase; color: #ffe3e9;
-    text-shadow: 0 0 12px rgba(255, 77, 109, .85), 0 0 30px rgba(255, 77, 109, .45); }
-  .jul::before, .jul::after { content: "✦"; margin: 0 .8em; color: var(--gold); text-shadow: 0 0 10px var(--gold); }
   /* Today's prices: a panel with a light running round its edge, HUD corners and a scan line. */
   .today { position: relative; display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 22px; padding: 18px 22px; text-align: left; border-radius: 8px;
     border: 1px solid transparent; box-shadow: 0 16px 40px rgba(4, 3, 20, .5), 0 0 40px rgba(92, 225, 255, .12), 0 0 80px rgba(167, 139, 250, .1); animation: orbit 8s linear infinite;
@@ -1755,9 +1750,7 @@ ${SKY}
 <div id="log"><div class="wrap" id="thread">
   <div id="welcome">
     <div class="hero" aria-hidden="true">${CIRCLE}${wizard("full")}</div>
-    <p class="tag">Electro wizard online</p>
     <h1>When is electricity cheapest?</h1>
-    <p class="jul xmas-only">God Jul</p>
     <section class="today"><span class="drift xmas-only" aria-hidden="true"></span>{MAP}
       <div><p class="cover">{COVERAGE}</p><div class="zones" id="zones"></div></div>
     </section>
