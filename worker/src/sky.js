@@ -73,14 +73,14 @@ export const SKY = `<canvas id="nebula" aria-hidden="true"></canvas><canvas id="
       }
     }, nebula);
     // The vortex: three spiral arms of glowing dots (each with a faint halo), magenta at the core to cyan at the rim, round a
-    // white-hot centre.
+    // glowing eye, kept soft so that text scrolling over it stays readable.
     const size = Math.round(Math.min(Math.max(w, h) * .8, 1400)), half = size / 2;
     layer(size, size, (g) => {
       g.translate(half, half);
       const core = g.createRadialGradient(0, 0, 0, 0, 0, half);
-      core.addColorStop(0, "rgba(255, 255, 255, .95)");
-      core.addColorStop(.05, "rgba(190, 245, 255, .75)");
-      core.addColorStop(.18, "rgba(192, 132, 252, .4)");
+      core.addColorStop(0, "rgba(220, 248, 255, .6)");
+      core.addColorStop(.05, "rgba(150, 230, 255, .42)");
+      core.addColorStop(.18, "rgba(192, 132, 252, .3)");
       core.addColorStop(.5, "rgba(255, 63, 216, .12)");
       core.addColorStop(1, "rgba(255, 63, 216, 0)");
       g.fillStyle = core;
@@ -88,9 +88,9 @@ export const SKY = `<canvas id="nebula" aria-hidden="true"></canvas><canvas id="
       g.globalCompositeOperation = "lighter";
       for (let arm = 0; arm < 3; arm++) for (let i = 0; i < 1400; i++) {
         const t = i / 1400, a = arm * 2.09 + t * 10 + rand(-.25, .25), d = half * (.03 + .95 * t) + rand(-12, 12) * (.3 + t);
-        const x = Math.cos(a) * d, y = Math.sin(a) * d, r = rand(.8, 2.8) * (1 - t * .4), alpha = .8 * (1 - t) ** .7;
+        const x = Math.cos(a) * d, y = Math.sin(a) * d, r = rand(.8, 2.8) * (1 - t * .4), alpha = .6 * (1 - t) ** .7;
         for (const [k, glow] of [[4, .12], [1, 1]]) {
-          g.fillStyle = "hsla(" + (310 - t * 135) + ", 100%, " + (80 - t * 25) + "%, " + alpha * glow + ")";
+          g.fillStyle = "hsla(" + (310 - t * 135) + ", 100%, " + (72 - t * 20) + "%, " + alpha * glow + ")";
           g.beginPath(); g.arc(x, y, r * k, 0, 7); g.fill();
         }
       }
