@@ -1,15 +1,15 @@
 // The chat page's animated night sky, a canvas behind everything: twinkling stars joined into a power grid with pulses
-// of current running along it, a grid floor moving towards you and a lightning strike every few seconds. The chat calls
-// zap(element) to strike an element, such as the wizard of a new answer.
+// of current running along it, a grid floor moving towards you, a lightning strike every few seconds and, in December,
+// falling snow. The chat calls zap(element) to strike an element, such as the wizard of a new answer.
 // Only one still frame is drawn when the browser asks for reduced motion.
 export const SKY = `<canvas id="sky" aria-hidden="true"></canvas>
 <script>
 (() => {
   const canvas = document.getElementById("sky"), ctx = canvas.getContext("2d");
-  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches, snowing = document.documentElement.classList.contains("xmas");
   const LINK = 120;  // stars closer than this (px) are joined
   const rand = (a, b) => a + Math.random() * (b - a);
-  let w = 0, h = 0, stars = [], pulses = [], bolts = [], nextStrike = performance.now() + 2500, last = performance.now();
+  let w = 0, h = 0, stars = [], flakes = [], pulses = [], bolts = [], nextStrike = performance.now() + 2500, last = performance.now();
 
   function resize() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -18,6 +18,7 @@ export const SKY = `<canvas id="sky" aria-hidden="true"></canvas>
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     stars = Array.from({ length: Math.round(w * h / 11000) }, () =>
       ({ x: rand(0, w), y: rand(0, h * .75), r: rand(.4, 1.6), phase: rand(0, 7), vx: rand(-.05, .05), vy: rand(-.03, .03) }));
+    flakes = snowing ? Array.from({ length: Math.round(w / 12) }, () => ({ x: rand(0, w), y: rand(0, h), r: rand(.7, 2.6), fall: rand(.25, .9), phase: rand(0, 7) })) : [];
     if (still) draw(performance.now());
   }
 
@@ -127,6 +128,17 @@ export const SKY = `<canvas id="sky" aria-hidden="true"></canvas>
       path(b.paths[0]);
       ctx.restore();
     }
+    ctx.fillStyle = "#fff";
+    for (const f of flakes) {
+      if (!still) {
+        f.y += f.fall * dt;
+        f.x += Math.sin(now / 1400 + f.phase) * .35 * dt;
+        if (f.y > h + 4) { f.y = -4; f.x = rand(0, w); }
+      }
+      ctx.globalAlpha = .4 + f.r / 5;
+      ctx.beginPath(); ctx.arc(f.x, f.y, f.r, 0, 7); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
   }
 
   function loop(now) { draw(now); requestAnimationFrame(loop); }

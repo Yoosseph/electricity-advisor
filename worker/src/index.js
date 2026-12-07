@@ -1423,12 +1423,13 @@ const CHAT_PAGE = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Electrosave · Electricity prices in {COVERED}</title>
+<script>if (new Date().getMonth() === 11) document.documentElement.classList.add("xmas");  // Christmas extras in December</script>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600;700&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet">
 <style>
 ${BASE_CSS}
   /* Electric wizard theme: a night sky in indigo, gold trim and electric cyan; Cinzel for the name and the heading, Rajdhani
-     for labels and readouts. */
+     for labels and readouts. The Christmas extras (class xmas-only) show when the page sets html.xmas, in December. */
   :root { color-scheme: dark; --bg: #0b0a1f; --card: #17143a; --line: #3a3478; --text: #eceaff; --muted: #a6a1d4; --edge: rgba(167, 139, 250, .24);
     --glass: rgba(20, 17, 52, .62); --gold: #f5b83d; --spark: #5ce1ff; --arcane: #a78bfa; --green: #4ade80; --rose: #ff6b8b;
     --SE1: #7df9ff; --SE2: #6ea8ff; --SE3: #b18cff; --SE4: #f5b83d; }
@@ -1437,6 +1438,7 @@ ${BASE_CSS}
     background: radial-gradient(ellipse 80% 50% at 50% -10%, rgba(124, 92, 255, .3), transparent 70%),
       radial-gradient(ellipse 60% 40% at 0 100%, rgba(92, 225, 255, .1), transparent 70%), var(--bg); }
   #sky { position: fixed; inset: 0; z-index: -1; width: 100%; height: 100%; pointer-events: none; }
+  html:not(.xmas) .xmas-only { display: none !important; }
   .wrap { width: 100%; max-width: 760px; margin: 0 auto; padding: 0 16px; box-sizing: border-box; }
   /* Header: glass, with current running along its bottom edge. */
   header { position: relative; z-index: 3; border-bottom: 1px solid var(--edge); background: rgba(11, 9, 34, .55); backdrop-filter: blur(14px) saturate(140%); }
@@ -1457,6 +1459,13 @@ ${BASE_CSS}
   .icon { width: 36px; padding: 0; }
   .ghost:hover, .icon:hover { border-color: var(--spark); color: #fff; box-shadow: 0 0 0 1px rgba(92, 225, 255, .2), 0 0 18px rgba(92, 225, 255, .25); }
   a.icon:hover { transform: rotate(45deg); }
+  /* Christmas lights hanging under the header. */
+  .lights { position: absolute; left: 0; right: 0; top: 100%; height: 22px; pointer-events: none;
+    background: radial-gradient(ellipse 24px 9px at 24px 0, transparent 90%, rgba(210, 215, 255, .5) 93%, transparent 99%) 0 0 / 48px 22px repeat-x; }
+  .lights i { position: absolute; inset: 0; animation: twinkle 2.4s ease-in-out infinite; filter: drop-shadow(0 0 4px var(--b));
+    background: radial-gradient(circle at 24px 12px, var(--b) 0 3px, transparent 4px) var(--x) 0 / 192px 22px repeat-x; }
+  .lights i:nth-child(1) { --b: #ff4d6d; --x: 0; } .lights i:nth-child(2) { --b: var(--gold); --x: 48px; animation-delay: -.6s; }
+  .lights i:nth-child(3) { --b: var(--green); --x: 96px; animation-delay: -1.2s; } .lights i:nth-child(4) { --b: var(--spark); --x: 144px; animation-delay: -1.8s; }
   dialog { width: calc(100% - 32px); max-width: 680px; max-height: 80dvh; padding: 22px; border: 1px solid rgba(167, 139, 250, .35); border-radius: 18px;
     background: rgba(15, 12, 40, .95); color: var(--text); box-shadow: 0 30px 80px rgba(0, 0, 0, .6), 0 0 40px rgba(92, 225, 255, .08); }
   dialog::backdrop { background: rgba(5, 4, 20, .6); backdrop-filter: blur(4px); }
@@ -1543,6 +1552,9 @@ ${BASE_CSS}
   .tag { display: inline-flex; align-items: center; gap: 8px; margin: 0 0 6px; font: 600 13px Rajdhani, Inter, sans-serif; letter-spacing: .26em; text-transform: uppercase; color: var(--spark); }
   .tag::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--spark); box-shadow: 0 0 10px var(--spark); animation: pulse 1.6s infinite; }
   #welcome h1 { margin: 0 0 22px; font: 700 clamp(28px, 4.6vw, 44px)/1.15 Cinzel, serif; letter-spacing: .02em; filter: drop-shadow(0 0 22px rgba(245, 184, 61, .3)); }
+  .jul { margin: -14px 0 20px; font: 600 15px Cinzel, serif; letter-spacing: .32em; text-transform: uppercase; color: #ffe3e9;
+    text-shadow: 0 0 12px rgba(255, 77, 109, .85), 0 0 30px rgba(255, 77, 109, .45); }
+  .jul::before, .jul::after { content: "✦"; margin: 0 .8em; color: var(--gold); text-shadow: 0 0 10px var(--gold); }
   /* Today's prices: a panel with a light running round its edge, HUD corners and a scan line. */
   .today { position: relative; display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 22px; padding: 18px 22px; text-align: left; border-radius: 8px;
     border: 1px solid transparent; box-shadow: 0 16px 40px rgba(4, 3, 20, .5); animation: orbit 8s linear infinite;
@@ -1552,6 +1564,9 @@ ${BASE_CSS}
       var(--b) 0 100% / 14px 2px, var(--b) 0 100% / 2px 14px, var(--b) 100% 100% / 14px 2px, var(--b) 100% 100% / 2px 14px; background-repeat: no-repeat; }
   .today::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; animation: scan 6s ease-in-out infinite;
     background: linear-gradient(transparent, rgba(92, 225, 255, .1) 50%, transparent) 0 -80% / 100% 45% no-repeat; }
+  .drift { position: absolute; left: 12px; right: 12px; top: -8px; height: 13px; pointer-events: none; border-radius: 6px 6px 3px 3px; filter: drop-shadow(0 2px 2px rgba(0, 0, 0, .35));
+    background: linear-gradient(#fff, #eceaff) 0 100% / 100% 5px no-repeat, radial-gradient(7px 6px at 50% 100%, #fff 96%, transparent) 0 100% / 23px 7px repeat-x,
+      radial-gradient(11px 8px at 50% 100%, #f6f5ff 96%, transparent) 7px 100% / 31px 9px repeat-x, radial-gradient(15px 11px at 50% 100%, #fff 96%, transparent) 15px 100% / 53px 13px repeat-x; }
   .today svg { height: 150px; overflow: visible; }
   .today path { fill: #2a2560; stroke: #0b0a1f; stroke-width: .6; }
   .today path.in { fill: color-mix(in srgb, var(--c) 62%, #0b0a1f); stroke: var(--c); stroke-width: .8; animation: zone 4s ease-in-out infinite; }
@@ -1575,6 +1590,7 @@ ${BASE_CSS}
   .chips b { display: grid; place-items: center; width: 40px; height: 40px; flex: none; color: var(--c); clip-path: polygon(25% 4%, 75% 4%, 100% 50%, 75% 96%, 25% 96%, 0 50%);
     background: linear-gradient(160deg, color-mix(in srgb, var(--c) 38%, transparent), color-mix(in srgb, var(--c) 8%, transparent)); }
   .chips b svg { filter: drop-shadow(0 0 4px currentColor); }
+  .chips .wide { grid-column: 1 / -1; }
   .until { display: inline-block; margin: 18px 0 0; padding: 8px 14px; border: 1px solid rgba(255, 107, 139, .35); border-radius: 10px;
     background: rgba(255, 107, 139, .08); font-size: 13.5px; color: #ffb3c1; }
   /* The input row. */
@@ -1711,7 +1727,7 @@ ${SKY}
     <button class="ghost" id="new">{PLUS}<span>New chat</span></button>
     <a class="icon" href="/settings" aria-label="Settings" title="Settings">{GEAR}</a>
   </nav>
-</div></header>
+</div><div class="lights xmas-only" aria-hidden="true"><i></i><i></i><i></i><i></i></div></header>
 <dialog id="rulesBox"><div class="dhead"><b>Docs: what the assistant can answer, and its rules</b><button class="ghost" id="close">Close</button></div>
   <div id="rulesList">Loading…</div></dialog>
 <div id="log"><div class="wrap" id="thread">
@@ -1719,7 +1735,8 @@ ${SKY}
     <div class="hero" aria-hidden="true">${CIRCLE}${wizard("full")}</div>
     <p class="tag">Electro wizard online</p>
     <h1>When is electricity cheapest?</h1>
-    <section class="today">{MAP}
+    <p class="jul xmas-only">God Jul</p>
+    <section class="today"><span class="drift xmas-only" aria-hidden="true"></span>{MAP}
       <div><p class="cover">{COVERAGE}</p><div class="zones" id="zones"></div></div>
     </section>
     <div class="chips">
@@ -1727,6 +1744,7 @@ ${SKY}
       <button style="--c: var(--gold)"><b>{BOLT}</b>What does electricity cost right now?</button>
       <button style="--c: var(--arcane)"><b>{CHART}</b>What is the price forecast for the next 24 hours?</button>
       <button style="--c: var(--spark)"><b>{PLUG}</b>When should I charge my car tonight?</button>
+      <button class="wide xmas-only" style="--c: var(--rose)"><b>{STAR}</b>When is electricity cheapest tomorrow for baking pepparkakor?</button>
     </div>
     <p class="until" id="until" hidden></p>
   </div>
@@ -2336,7 +2354,8 @@ text.focus();
   .replaceAll("{BOLT}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>')
   .replaceAll("{MOON}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>')
   .replaceAll("{CHART}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"/></svg>')
-  .replaceAll("{PLUG}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0zM12 18v4"/></svg>');
+  .replaceAll("{PLUG}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0zM12 18v4"/></svg>')
+  .replaceAll("{STAR}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="m12 2 2.6 6.9 7.4.4-5.8 4.6 2 7.1-6.2-4-6.2 4 2-7.1L2 9.3l7.4-.4z"/></svg>');
 
 const FORECASTS_PAGE = `<!doctype html>
 <html lang="en">

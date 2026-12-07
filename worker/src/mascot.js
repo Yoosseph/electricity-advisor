@@ -1,7 +1,8 @@
 // Electrosave's mascot, an electric wizard drawn in SVG, and the magic circle he stands in on the chat's welcome screen.
 // The chat page's CSS animates his parts by class: the eyes blink, the LEDs on his hat band charge, the orb on his staff
-// crackles, current runs along the circuit traces on his robe and the plug at the end of his beard swings. The gradients
-// are in DEFS, once per page, so a page can hold any number of wizards.
+// crackles, current runs along the circuit traces on his robe and the plug at the end of his beard swings. The parts with
+// class xmas-only (pompom, snow, holly, a bauble for the orb) show in December. The gradients are in DEFS, once per page,
+// so a page can hold any number of wizards.
 
 export const DEFS = `<svg width="0" height="0" style="position: absolute" aria-hidden="true"><defs>
   <linearGradient id="wz-hat" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5a48e0"/><stop offset=".55" stop-color="#2c2085"/><stop offset="1" stop-color="#170f4d"/></linearGradient>
@@ -10,6 +11,7 @@ export const DEFS = `<svg width="0" height="0" style="position: absolute" aria-h
   <linearGradient id="wz-beard" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#cfcaf2"/></linearGradient>
   <radialGradient id="wz-skin" cx=".45" cy=".4" r=".7"><stop offset="0" stop-color="#ffdcc0"/><stop offset="1" stop-color="#eeb28a"/></radialGradient>
   <radialGradient id="wz-orb" cx=".4" cy=".35" r=".65"><stop offset="0" stop-color="#fff"/><stop offset=".3" stop-color="#b9f6ff"/><stop offset=".7" stop-color="#5ce1ff"/><stop offset="1" stop-color="#1b8fb8"/></radialGradient>
+  <radialGradient id="wz-bauble" cx=".38" cy=".35" r=".7"><stop offset="0" stop-color="#ffd0d8"/><stop offset=".35" stop-color="#ff4d6d"/><stop offset="1" stop-color="#9c0f2e"/></radialGradient>
   <radialGradient id="wz-halo"><stop offset="0" stop-color="#5ce1ff" stop-opacity=".6"/><stop offset="1" stop-color="#5ce1ff" stop-opacity="0"/></radialGradient>
   <radialGradient id="mc-floor"><stop offset="0" stop-color="#a78bfa" stop-opacity=".6"/><stop offset="1" stop-color="#a78bfa" stop-opacity="0"/></radialGradient>
 </defs></svg>`;
@@ -44,10 +46,16 @@ const PARTS = `<g class="bob">
     <g class="leds" fill="#5ce1ff"><circle class="led" cx="84" cy="90.5" r="1.7"/><circle class="led" cx="92" cy="89.6" r="1.7"/><circle class="led" cx="100" cy="89.3" r="1.7"/>
       <circle class="led" cx="108" cy="89.6" r="1.7"/><circle class="led" cx="116" cy="90.5" r="1.7"/></g>
     <path class="emblem" d="M104 44 94 62h7l-3 14 11-20h-7z" fill="url(#wz-gold)"/>
-    <path class="twinkle" d="${STAR}" transform="translate(84 74) scale(1.1)" fill="#bfe8ff"/><path class="twinkle" d="${STAR}" transform="translate(113 31) scale(.8)" fill="#bfe8ff"/></g>
+    <path class="twinkle" d="${STAR}" transform="translate(84 74) scale(1.1)" fill="#bfe8ff"/><path class="twinkle" d="${STAR}" transform="translate(113 31) scale(.8)" fill="#bfe8ff"/>
+    <g class="xmas-only"><path d="M48 97c1-5 5-8 10-8 3-3 7-3 9 0v3c-6 1-13 3-19 5zM152 97c-1-5-5-8-10-8-3-3-7-3-9 0v3c6 1 13 3 19 5z" fill="#fff"/>
+      <circle cx="126" cy="9" r="6.5" fill="#fff"/>
+      <g transform="translate(76 89)"><path d="M0 0c-6-6-14-4-16 2 6-2 12 1 16-2zM0 0c2-7 10-10 15-6-6 2-10 5-15 6z" fill="#2f9e5b"/>
+        <circle cx="-1" cy="-3" r="2.6" fill="#ff3b5c"/><circle cx="3" cy="-1" r="2.4" fill="#ff3b5c"/><circle cx="0" cy="2" r="2.3" fill="#e2183f"/></g></g></g>
   <g class="orb"><circle class="halo" cx="158" cy="80" r="26" fill="url(#wz-halo)"/><circle class="core" cx="158" cy="80" r="12.5" fill="url(#wz-orb)"/>
     <g class="arcs" fill="none" stroke="#f2fdff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M152 74l4 4-3 3 5 4"/><path d="M165 73l-3 5 3 2-4 5"/><path d="M151 86l5-2 2 3 5-2"/></g></g>
+      <path d="M152 74l4 4-3 3 5 4"/><path d="M165 73l-3 5 3 2-4 5"/><path d="M151 86l5-2 2 3 5-2"/></g>
+    <g class="xmas-only"><circle cx="158" cy="81" r="12" fill="url(#wz-bauble)"/><rect x="154" y="66" width="8" height="5" rx="1.5" fill="url(#wz-gold)"/>
+      <ellipse cx="153.5" cy="76" rx="3" ry="4.5" fill="#fff" opacity=".55" transform="rotate(25 153.5 76)"/></g></g>
 </g>`;
 
 // The whole wizard (kind "full"), or his head and hat for the chat's avatars (kind "head").
