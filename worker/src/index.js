@@ -1538,9 +1538,9 @@ ${BASE_CSS}
   .meta { margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(167, 139, 250, .12); font: 500 13px Rajdhani, Inter, sans-serif; letter-spacing: .04em; color: var(--muted); }
   /* Welcome: the wizard in his magic circle, the heading, today's prices and the quick questions. */
   #welcome { text-align: center; padding: 2vh 0 8px; }
-  .hero { position: relative; height: 228px; }
-  .hero .circle { position: absolute; left: 50%; top: 50%; width: 240px; height: 240px; transform: translate(-50%, -50%); }
-  .hero .wizard { position: absolute; left: 50%; bottom: 4px; width: 148px; transform: translateX(-50%); filter: drop-shadow(0 12px 22px rgba(4, 3, 20, .6)); }
+  .hero { position: relative; height: 296px; }
+  .hero .circle { position: absolute; left: 50%; top: 50%; width: 296px; height: 296px; transform: translate(-50%, -50%); }
+  .hero .wizard { position: absolute; left: 50%; bottom: 0; width: 230px; transform: translateX(-50%); filter: drop-shadow(0 12px 22px rgba(4, 3, 20, .6)); }
   .circle .ring { fill: none; stroke-width: 1.2; }
   .circle .gold { stroke: rgba(245, 184, 61, .75); } .circle .faint { stroke: rgba(167, 139, 250, .3); } .circle .arcane { stroke: rgba(167, 139, 250, .8); }
   .circle .spark { stroke: var(--spark); stroke-width: 2.5; stroke-linecap: round; filter: drop-shadow(0 0 4px var(--spark)); }
@@ -1660,25 +1660,26 @@ ${BASE_CSS}
     header { margin-left: -284px; padding-left: 284px; } #newSide { margin-bottom: 8px; } .wrap { max-width: 1000px; padding: 0 24px; } }
   @media (max-width: 1099px) { #side:not(.open) { display: none; } #sideBtn { display: inline-flex; }
     #side { padding: 10px; border: 1px solid var(--edge); border-radius: 18px; background: rgba(14, 12, 40, .96); backdrop-filter: blur(14px); } }
-  /* The wizard's moves (mascot.js has his parts): the newest answer's wizard and the one on the welcome screen move. */
-  .wizard :is(.eyes, .halo, .mustache, .hat, .braid) { transform-box: fill-box; transform-origin: center; }
+  /* The mage's moves (mascot.js has his parts): the newest answer's mage and the one on the welcome screen move. */
+  .wizard :is(.eyes, .halo, .mouth, .hat, .locks, .tails) { transform-box: fill-box; transform-origin: center; }
   .wizard.head .staff, .wizard.head .orb { display: none; }
   .hero .wizard .bob { animation: bob 3.2s ease-in-out infinite alternate; }
-  .wizard .eyes { animation: blinkeye 5s infinite; }
+  .wizard .eyes { animation: blinkeye 5s infinite, glow 1.8s ease-in-out infinite alternate; }
   .wizard .hat { transform-origin: 50% 100%; animation: tilt 5s ease-in-out infinite alternate; }
+  .wizard .locks { transform-origin: 100% 0; animation: wind 2.6s ease-in-out infinite alternate; }
+  .wizard .tails { transform-origin: 100% 0; animation: flutter 1.3s ease-in-out infinite alternate; }
   .wizard .led { animation: led 2.2s infinite; }
   .wizard .led:nth-child(2) { animation-delay: .2s; } .wizard .led:nth-child(3) { animation-delay: .4s; }
   .wizard .led:nth-child(4) { animation-delay: .6s; } .wizard .led:nth-child(5) { animation-delay: .8s; }
-  .wizard .emblem { filter: drop-shadow(0 0 3px rgba(245, 184, 61, .8)); }
-  .wizard .twinkle { animation: pulse 2.4s ease-in-out infinite; } .wizard .twinkle + .twinkle { animation-delay: 1.2s; }
   .wizard .halo { animation: halo 2.4s ease-in-out infinite; }
-  .wizard .arcs path { animation: flick 1.1s steps(1) infinite; }
-  .wizard .arcs path:nth-child(2) { animation-delay: .35s; } .wizard .arcs path:nth-child(3) { animation-delay: .7s; }
+  .wizard :is(.arcs, .coil) path { animation: flick 1.1s steps(1) infinite; }
+  .wizard :is(.arcs, .coil) path:nth-child(2) { animation-delay: .35s; } .wizard :is(.arcs, .coil) path:nth-child(3) { animation-delay: .7s; }
+  .wizard .rim { animation: pulse 2.4s ease-in-out infinite; }
   .wizard .traces { stroke-dasharray: 3 4; animation: flow 1s linear infinite; }
   .wizard .nodes circle { animation: pulse 2s infinite; } .wizard .nodes circle:nth-child(odd) { animation-delay: 1s; }
-  .wizard .braid { transform-origin: 50% 0; animation: sway 2.8s ease-in-out infinite alternate; }
   .casting .wizard .led, .casting .wizard .halo { animation-duration: .7s; }
-  .talking .hero .wizard .mustache, .talking .bot:last-child .wizard .mustache { animation: talk .16s ease-in-out infinite alternate; }
+  .casting .wizard .eyes { animation-duration: 5s, .35s; }
+  .talking .hero .wizard .mouth, .talking .bot:last-child .wizard .mouth { animation: talk .16s ease-in-out infinite alternate; }
   .bot:not(:last-child) .wizard * { animation: none !important; }
   @keyframes materialize { from { opacity: 0; transform: translateX(var(--from, 0)); filter: blur(6px); } }
   @keyframes powerup { from { opacity: 0; transform: scale(.85); filter: brightness(2.2); } }
@@ -1700,11 +1701,13 @@ ${BASE_CSS}
   @keyframes halo { 50% { transform: scale(1.18); opacity: .7; } }
   @keyframes flick { 0% { opacity: 1; } 25% { opacity: 0; } 50% { opacity: .8; } 75% { opacity: 0; } }
   @keyframes flow { to { stroke-dashoffset: -14; } }
-  @keyframes sway { from { transform: rotate(-8deg); } to { transform: rotate(8deg); } }
-  @keyframes talk { to { transform: translateY(1.8px) scaleY(.92); } }
+  @keyframes wind { from { transform: rotate(-2deg); } to { transform: rotate(3deg) skewY(2deg); } }
+  @keyframes flutter { from { transform: rotate(-3deg) skewX(3deg); } to { transform: rotate(3deg) skewX(-4deg); } }
+  @keyframes glow { from { opacity: .7; } }
+  @keyframes talk { to { stroke-width: 3.4px; } }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } .circle .electron { display: none; } }
   @media (max-width: 560px) { .zones { grid-template-columns: 1fr 1fr; } .chips { grid-template-columns: 1fr; }
-    .hero { height: 186px; } .hero .circle { width: 200px; height: 200px; } .hero .wizard { width: 112px; }
+    .hero { height: 236px; } .hero .circle { width: 230px; height: 230px; } .hero .wizard { width: 184px; }
     form { flex-wrap: wrap; } #text { flex-basis: 100%; } form > .picker:first-of-type { margin-left: auto; }
     .name, #llmName { display: none; } .today svg { height: 110px; } #new span { display: none; }
     .today > div { display: contents; } .today .zones { grid-column: 1 / -1; } .today .cover { margin: 0; }
@@ -1975,7 +1978,7 @@ function meter(stream) {
 
 // Reads text aloud with the voice from /api/speak, or the browser's own voice (a natural or female one if it has one) when
 // that fails. Resolves when done or stopped by hush().
-// While it reads, the page has class talking (the wizard's mustache moves and the voice orb turns violet).
+// While it reads, the page has class talking (the mage's mouth moves and the voice orb turns violet).
 let player = null, talkId = 0, talk = Promise.resolve();
 const quiet = (id) => id === talkId && document.body.classList.remove("talking");
 async function say(text, lang = "en-US") {
@@ -2339,6 +2342,11 @@ openChat(current);
 labelMap();
 loadToday().catch(() => {});
 loadUntil().catch(() => {});
+// Lightning strikes the staff of the mage on the welcome screen every few seconds while he is in view.
+setInterval(() => {
+  const tip = document.querySelector(".hero .tip"), r = tip.getBoundingClientRect();
+  if (!document.hidden && r.top > 0 && r.bottom < innerHeight) window.zap?.(tip);
+}, 8000);
 text.focus();
 </script>
 </body>

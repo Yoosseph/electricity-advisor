@@ -1,65 +1,79 @@
-// Electrosave's mascot, an electric wizard drawn in SVG, and the magic circle he stands in on the chat's welcome screen.
-// The chat page's CSS animates his parts by class: the eyes blink, the LEDs on his hat band charge, the orb on his staff
-// crackles, current runs along the circuit traces on his robe and the plug at the end of his beard swings. The parts with
-// class xmas-only (pompom, snow, holly, a bauble for the orb) show in December. The gradients are in DEFS, once per page,
-// so a page can hold any number of wizards.
+// Electrosave's mascot, an electric mage drawn in SVG in an anime style, and the magic circle he stands in on the chat's
+// welcome screen. The chat page's CSS animates his parts by class: his coat tails and hair blow in the wind, his eyes glow,
+// the LEDs on his hat band charge, the plasma orb in his hand and the coil on his staff crackle, and current runs along the
+// circuit traces on his coat. The gradients are in DEFS, once per page, so a page can hold any number of mages.
 
 export const DEFS = `<svg width="0" height="0" style="position: absolute" aria-hidden="true"><defs>
-  <linearGradient id="wz-hat" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5a48e0"/><stop offset=".55" stop-color="#2c2085"/><stop offset="1" stop-color="#170f4d"/></linearGradient>
-  <linearGradient id="wz-robe" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3d2fae"/><stop offset="1" stop-color="#150e47"/></linearGradient>
+  <linearGradient id="wz-hat" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6a58f0"/><stop offset=".5" stop-color="#2e2290"/><stop offset="1" stop-color="#150e48"/></linearGradient>
+  <linearGradient id="wz-coat" x1="0" y1="0" x2=".6" y2="1"><stop offset="0" stop-color="#4a3ad0"/><stop offset=".45" stop-color="#271b80"/><stop offset="1" stop-color="#110b3a"/></linearGradient>
   <linearGradient id="wz-gold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff0b3"/><stop offset=".5" stop-color="#f5b83d"/><stop offset="1" stop-color="#b97a12"/></linearGradient>
-  <linearGradient id="wz-beard" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#cfcaf2"/></linearGradient>
-  <radialGradient id="wz-skin" cx=".45" cy=".4" r=".7"><stop offset="0" stop-color="#ffdcc0"/><stop offset="1" stop-color="#eeb28a"/></radialGradient>
+  <linearGradient id="wz-hair" x1="1" y1="0" x2="0" y2=".4"><stop offset="0" stop-color="#fff"/><stop offset=".5" stop-color="#e2eaff"/><stop offset="1" stop-color="#8eefff"/></linearGradient>
+  <linearGradient id="wz-metal" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#2a2c5e"/><stop offset=".45" stop-color="#c9cdf5"/><stop offset="1" stop-color="#3b3f80"/></linearGradient>
+  <linearGradient id="wz-skin" x1="0" y1="0" x2=".4" y2="1"><stop offset="0" stop-color="#ffe3cc"/><stop offset="1" stop-color="#eab28f"/></linearGradient>
   <radialGradient id="wz-orb" cx=".4" cy=".35" r=".65"><stop offset="0" stop-color="#fff"/><stop offset=".3" stop-color="#b9f6ff"/><stop offset=".7" stop-color="#5ce1ff"/><stop offset="1" stop-color="#1b8fb8"/></radialGradient>
-  <radialGradient id="wz-bauble" cx=".38" cy=".35" r=".7"><stop offset="0" stop-color="#ffd0d8"/><stop offset=".35" stop-color="#ff4d6d"/><stop offset="1" stop-color="#9c0f2e"/></radialGradient>
-  <radialGradient id="wz-halo"><stop offset="0" stop-color="#5ce1ff" stop-opacity=".6"/><stop offset="1" stop-color="#5ce1ff" stop-opacity="0"/></radialGradient>
+  <radialGradient id="wz-halo"><stop offset="0" stop-color="#5ce1ff" stop-opacity=".7"/><stop offset="1" stop-color="#5ce1ff" stop-opacity="0"/></radialGradient>
   <radialGradient id="mc-floor"><stop offset="0" stop-color="#a78bfa" stop-opacity=".6"/><stop offset="1" stop-color="#a78bfa" stop-opacity="0"/></radialGradient>
+  <filter id="wz-glow" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="1.6" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
 </defs></svg>`;
 
-const STAR = "M0 -4 1 -1 4 0 1 1 0 4 -1 1 -4 0 -1 -1z";  // a four-pointed star around 0,0
+const INK = 'stroke="#0a0820" stroke-linejoin="round"';  // the outline of the anime style
 const PARTS = `<g class="bob">
-  <g class="staff"><rect x="155" y="92" width="6" height="160" rx="3" fill="url(#wz-gold)"/>
-    <path d="M149 97c-4-12 0-25 9-30 9 5 13 18 9 30" fill="none" stroke="url(#wz-gold)" stroke-width="3" stroke-linecap="round"/></g>
-  <path d="M72 154c12-8 44-8 56 0 12 26 22 62 30 94q-58 14-116 0c8-32 18-68 30-94z" fill="url(#wz-robe)"/>
-  <path d="M44 241q56 16 112 0" fill="none" stroke="url(#wz-gold)" stroke-width="5" stroke-linecap="round"/>
-  <g class="traces" fill="none" stroke="#f5b83d" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M62 238v-12l10-10"/><path d="M138 238v-14l-10-10"/><path d="M82 245v-13"/><path d="M118 245v-15l-6-6"/></g>
-  <g class="nodes" fill="#5ce1ff"><circle cx="72" cy="216" r="2.2"/><circle cx="128" cy="214" r="2.2"/><circle cx="82" cy="232" r="2.2"/><circle cx="112" cy="224" r="2.2"/></g>
-  <path d="M74 158c-12 14-18 32-18 46 7 4 15 2 20-4 0-14 2-28 6-38z" fill="#2a2088"/><circle cx="60" cy="207" r="7" fill="url(#wz-skin)"/>
-  <path d="M126 158c12 4 22 10 28 16-2 8-8 12-14 10-6-8-12-14-18-18z" fill="#2a2088"/><circle cx="156" cy="177" r="7" fill="url(#wz-skin)"/>
-  <g class="braid"><path d="M100 208c-1 12-5 20-11 27" fill="none" stroke="#e4e0fb" stroke-width="6" stroke-linecap="round"/>
-    <path d="M100 208c-1 12-5 20-11 27" fill="none" stroke="#bdb6ee" stroke-width="6" stroke-dasharray="2 3"/>
-    <g transform="translate(89 236) rotate(35)"><rect x="-6" y="-1" width="12" height="9" rx="2" fill="#d9d6f2" stroke="#8f88c9"/>
-      <rect x="-4" y="8" width="2.4" height="6" rx="1.2" fill="url(#wz-gold)"/><rect x="1.6" y="8" width="2.4" height="6" rx="1.2" fill="url(#wz-gold)"/></g></g>
-  <ellipse cx="100" cy="120" rx="25" ry="23" fill="url(#wz-skin)"/>
-  <circle cx="83" cy="128" r="5" fill="#ff8f9c" opacity=".45"/><circle cx="117" cy="128" r="5" fill="#ff8f9c" opacity=".45"/>
-  <g class="eyes"><ellipse cx="91" cy="118" rx="3.2" ry="4.2" fill="#1b1440"/><ellipse cx="109" cy="118" rx="3.2" ry="4.2" fill="#1b1440"/>
-    <circle cx="92.2" cy="116.6" r="1.1" fill="#fff"/><circle cx="110.2" cy="116.6" r="1.1" fill="#fff"/></g>
-  <path d="M83 111q7-6 13-1M104 110q6-5 13 1" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round"/>
-  <path d="M70 128c-8 20-6 42 2 58 6 14 18 24 28 28 10-4 22-14 28-28 8-16 10-38 2-58-6 10-18 14-30 14s-24-4-30-14z" fill="url(#wz-beard)"/>
-  <path d="M84 160q4 14 10 22M116 160q-4 14-10 22M100 170v20" fill="none" stroke="#d9d4f7" stroke-width="1.6" stroke-linecap="round"/>
-  <path class="mustache" d="M100 130c-6-2-16-1-22 6 8 4 16 3 22-2 6 5 14 6 22 2-6-7-16-8-22-6z" fill="#fff"/>
-  <ellipse cx="100" cy="126" rx="5" ry="4.2" fill="#eaa57f"/>
-  <g class="hat"><ellipse cx="100" cy="97" rx="52" ry="10" fill="#1d155c"/><path d="M50 96q50-12 100 0" fill="none" stroke="#6a5df0" stroke-width="1.5" opacity=".6"/>
-    <path d="M66 96c6-24 14-44 26-62 7-11 18-21 34-26-5 9-9 20-9 32 1 20 10 38 17 56z" fill="url(#wz-hat)"/>
-    <path d="M68 88q32-8 64 0l1.5 6q-33-7-67 0z" fill="url(#wz-gold)"/>
-    <g class="leds" fill="#5ce1ff"><circle class="led" cx="84" cy="90.5" r="1.7"/><circle class="led" cx="92" cy="89.6" r="1.7"/><circle class="led" cx="100" cy="89.3" r="1.7"/>
-      <circle class="led" cx="108" cy="89.6" r="1.7"/><circle class="led" cx="116" cy="90.5" r="1.7"/></g>
-    <path class="emblem" d="M104 44 94 62h7l-3 14 11-20h-7z" fill="url(#wz-gold)"/>
-    <path class="twinkle" d="${STAR}" transform="translate(84 74) scale(1.1)" fill="#bfe8ff"/><path class="twinkle" d="${STAR}" transform="translate(113 31) scale(.8)" fill="#bfe8ff"/>
-    <g class="xmas-only"><path d="M48 97c1-5 5-8 10-8 3-3 7-3 9 0v3c-6 1-13 3-19 5zM152 97c-1-5-5-8-10-8-3-3-7-3-9 0v3c6 1 13 3 19 5z" fill="#fff"/>
-      <circle cx="126" cy="9" r="6.5" fill="#fff"/>
-      <g transform="translate(76 89)"><path d="M0 0c-6-6-14-4-16 2 6-2 12 1 16-2zM0 0c2-7 10-10 15-6-6 2-10 5-15 6z" fill="#2f9e5b"/>
-        <circle cx="-1" cy="-3" r="2.6" fill="#ff3b5c"/><circle cx="3" cy="-1" r="2.4" fill="#ff3b5c"/><circle cx="0" cy="2" r="2.3" fill="#e2183f"/></g></g></g>
-  <g class="orb"><circle class="halo" cx="158" cy="80" r="26" fill="url(#wz-halo)"/><circle class="core" cx="158" cy="80" r="12.5" fill="url(#wz-orb)"/>
-    <g class="arcs" fill="none" stroke="#f2fdff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M152 74l4 4-3 3 5 4"/><path d="M165 73l-3 5 3 2-4 5"/><path d="M151 86l5-2 2 3 5-2"/></g>
-    <g class="xmas-only"><circle cx="158" cy="81" r="12" fill="url(#wz-bauble)"/><rect x="154" y="66" width="8" height="5" rx="1.5" fill="url(#wz-gold)"/>
-      <ellipse cx="153.5" cy="76" rx="3" ry="4.5" fill="#fff" opacity=".55" transform="rotate(25 153.5 76)"/></g></g>
+  <path class="locks" d="M100 86C90 100 76 112 50 120l18 4c-10 12-22 20-38 26l26 2c-6 10-14 18-26 24l34-6c14-10 26-30 40-58z" fill="url(#wz-hair)" ${INK} stroke-width="1.2"/>
+  <path class="locks" d="M140 88c6 16 10 30 22 46l-12-2c4 12 8 20 16 28l-20-10c-4-18-6-40-8-54z" fill="url(#wz-hair)" ${INK} stroke-width="1.2"/>
+  <path class="locks" d="M96 96c-10 10-24 18-40 24M98 108c-12 14-26 24-46 32M100 120c-10 14-20 26-34 34" fill="none" stroke="#a9b6e8" stroke-width="1" stroke-linecap="round" opacity=".8"/>
+  <path class="tails" d="M66 206 20 250h26l-22 34 46-16 22 24 4-42z" fill="url(#wz-coat)" ${INK} stroke-width="1.4"/>
+  <path d="M86 136c-12 24-20 60-24 94l-6 40 28 22 36-8 36 10 16-24 12 16-6-50c-6-40-12-76-22-100z" fill="url(#wz-coat)" ${INK} stroke-width="1.4"/>
+  <path d="M146 140c10 26 18 60 24 100l2 30-16 24-10-16c0-42 0-92 0-138z" fill="#0f0a34" opacity=".55"/>
+  <path class="rim" d="M84 140c-10 22-17 56-21 88l-5 40" fill="none" stroke="#7fe9ff" stroke-width="1.6" stroke-linecap="round" opacity=".7"/>
+  <path d="M100 200l-6 84M140 200l6 86" stroke="#0a0820" stroke-width="1" opacity=".45"/>
+  <path d="M112 132h16l10 152-18-2-18 2z" fill="#0c0928"/>
+  <path d="M112 132 102 284M128 132l10 152M62 270l22 22 36-8 36 10 16-24" fill="none" stroke="url(#wz-gold)" stroke-width="2.6" stroke-linejoin="round"/>
+  <g class="traces" fill="none" stroke="#f5b83d" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M100 204 88 216v30"/><path d="M98 230 80 248v14"/><path d="M140 204l12 12v28"/><path d="M142 232l18 18v12"/></g>
+  <g class="nodes" fill="#5ce1ff"><circle cx="88" cy="246" r="2.2"/><circle cx="80" cy="262" r="2.2"/><circle cx="152" cy="244" r="2.2"/><circle cx="160" cy="262" r="2.2"/></g>
+  <path d="M103 186h34l1 9h-36z" fill="#2b2290" ${INK}/><circle cx="120" cy="190.5" r="6" fill="#0c0928" stroke="url(#wz-gold)" stroke-width="1.5"/>
+  <path class="led" d="M121.5 186.5 117.5 191h3l-2 4 4.5-5.5h-3z" fill="#8ff6ff" filter="url(#wz-glow)"/>
+  <g class="staff"><path d="M186 66h6l6 232h-6z" fill="url(#wz-metal)" ${INK}/><path d="M186.5 150h8M189 232h8" stroke="url(#wz-gold)" stroke-width="4"/>
+    <path d="M189 64V40" stroke="#cfd6ff" stroke-width="2"/><ellipse cx="189" cy="58" rx="15" ry="5.5" fill="url(#wz-metal)" stroke="url(#wz-gold)" stroke-width="1.2"/>
+    <circle class="halo" cx="189" cy="38" r="12" fill="url(#wz-halo)"/><circle class="tip" cx="189" cy="38" r="4" fill="#e8fdff" filter="url(#wz-glow)"/>
+    <g class="coil" fill="none" stroke="#c9f7ff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" filter="url(#wz-glow)">
+      <path d="M174 57l-8-6 5-1-9-8"/><path d="M204 57l7-7-4-1 8-9"/><path d="M189 33l-3-9 4 1-2-10"/></g></g>
+  <path d="M150 138c14 8 26 18 34 26l12-4 2 16-14 6c-10-6-22-14-38-22z" fill="url(#wz-coat)" ${INK} stroke-width="1.3"/>
+  <path d="M196 160l2 16" stroke="url(#wz-gold)" stroke-width="3"/>
+  <ellipse cx="190" cy="172" rx="7" ry="8.5" fill="url(#wz-skin)" ${INK}/><path d="M184 170h12M184 174h12" stroke="#b9826a" stroke-width=".7"/>
+  <path d="M90 138c-14 10-26 22-34 34l-16 8 10 12 20-6c8-10 18-20 30-28z" fill="url(#wz-coat)" ${INK} stroke-width="1.3"/>
+  <path d="M40 180l10 12" stroke="url(#wz-gold)" stroke-width="3"/><path class="rim" d="M88 141c-13 9-24 20-32 31" fill="none" stroke="#7fe9ff" stroke-width="1.5" stroke-linecap="round" opacity=".7"/>
+  <path d="M34 172c4-6 14-8 24-4-2 6-10 10-18 10z" fill="url(#wz-skin)" ${INK}/>
+  <path d="M36 170l-3-7M41 167l-1-7M47 166l1-7M53 167l3-6" stroke="#0a0820" stroke-width="4.4" stroke-linecap="round"/>
+  <path d="M36 170l-3-7M41 167l-1-7M47 166l1-7M53 167l3-6" stroke="#f3c6a6" stroke-width="2.8" stroke-linecap="round"/>
+  <path d="M92 138 86 104l18 12 16-6 16 6 18-14-6 36z" fill="#1c1560" ${INK} stroke-width="1.3"/>
+  <path d="M96 132l-4-20 14 8 14-6 14 6 14-10-4 22z" fill="#3a2c9e"/>
+  <path d="M86 104l18 12 16-6 16 6 18-14" fill="none" stroke="url(#wz-gold)" stroke-width="2.2" stroke-linejoin="round"/>
+  <path d="M112 118h16l-1 16h-14z" fill="url(#wz-skin)" ${INK}/><path d="M112 118h16v8c-6 2-10 2-16 0z" fill="#c58f73" opacity=".5"/>
+  <path class="led" d="M120 135l-4 6h3l-2 6 6-8h-3l2-4z" fill="#8ff6ff" filter="url(#wz-glow)"/>
+  <path d="M101 84c0 16 6 29 15 37q4 3.5 8 0c9-8 15-21 15-37z" fill="url(#wz-skin)" ${INK} stroke-width="1.2"/>
+  <path d="M131 104c-1 8-5 14-8 17l4-4c4-5 6-9 7-15z" fill="#d9a184" opacity=".6"/>
+  <path d="M101 84h38v13c-9 4-29 4-38 0z" fill="#2a1b5a" opacity=".5"/>
+  <path d="M104 91l11-2.5M125 88.5l11 2.5" stroke="#e8eeff" stroke-width="1.6" stroke-linecap="round"/>
+  <g class="eyes" fill="#9ff7ff" filter="url(#wz-glow)"><path d="m105.5 95.5 9.5-2.7 1 3.2-9.5 1.6z"/><path d="m124 96 1-3.2 9.5 2.7-1 2.1z"/></g>
+  <path d="M120.5 101 118.8 107.5l2.2.5" fill="none" stroke="#b77e65" stroke-width="1"/>
+  <path class="mouth" d="M115.5 114q4 1.6 9-.6" fill="none" stroke="#7a4636" stroke-width="1.4" stroke-linecap="round"/>
+  <path d="M102 84 94 118l6-6-2 14 8-22-2-18zM138 84l8 34-6-6 2 14-8-22 2-18zM115 84l5 15 5-15z" fill="url(#wz-hair)" ${INK}/>
+  <g class="hat"><g transform="translate(0 -6)"><ellipse cx="120" cy="84" rx="62" ry="11" transform="rotate(-5 120 84)" fill="#150f48" ${INK} stroke-width="1.4"/>
+    <path d="M62 88q58-22 116-10" fill="none" stroke="#6a5df0" stroke-width="1.4" opacity=".7"/>
+    <path d="M84 82c8-20 18-36 28-46-12-8-28-14-46-20 26-8 52-4 66 8 10 18 18 36 24 54z" fill="url(#wz-hat)" ${INK} stroke-width="1.4"/>
+    <path d="M132 24c10 18 18 36 24 54l-14 2c-2-18-8-38-16-50z" fill="#0d0933" opacity=".55"/>
+    <path d="M86 76c22-6 48-6 68-4l2 8c-22-3-48-2-72 4z" fill="url(#wz-gold)" ${INK} stroke-width=".8"/>
+    <g class="leds" fill="#5ce1ff" filter="url(#wz-glow)"><circle class="led" cx="97" cy="78.4" r="1.7"/><circle class="led" cx="107" cy="76.9" r="1.7"/><circle class="led" cx="117" cy="76.2" r="1.7"/>
+      <circle class="led" cx="127" cy="76" r="1.7"/><circle class="led" cx="137" cy="76.3" r="1.7"/></g>
+    <path class="emblem" d="M121 40 111 57h7l-3 13 11-18h-7z" fill="url(#wz-gold)" filter="url(#wz-glow)"/></g></g>
+  <g class="orb"><circle class="halo" cx="44" cy="152" r="30" fill="url(#wz-halo)"/><circle class="core" cx="44" cy="152" r="13" fill="url(#wz-orb)"/>
+    <g class="arcs" fill="none" stroke="#f2fdff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" filter="url(#wz-glow)">
+      <path d="M38 146l5 4-4 3 6 4"/><path d="M51 144l-3 6 3 2-4 6"/><path d="M37 158l6-2 2 3 6-2"/><path d="M44 165l-2 5 3 1-1 4"/></g></g>
 </g>`;
 
-// The whole wizard (kind "full"), or his head and hat for the chat's avatars (kind "head").
-export const wizard = (kind) => `<svg class="wizard ${kind}" viewBox="${kind === "head" ? "54 50 92 92" : "0 0 200 260"}" aria-hidden="true">${PARTS}</svg>`;
+// The whole mage (kind "full"), or his head and hat for the chat's avatars (kind "head").
+export const wizard = (kind) => `<svg class="wizard ${kind}" viewBox="${kind === "head" ? "74 42 92 92" : "0 0 240 300"}" aria-hidden="true">${PARTS}</svg>`;
 
 // Ticks around the magic circle that read as runes and as circuitry: bars, crosses, x's and diamonds.
 const GLYPHS = ["M-1.5-4h3v8h-3z", "M0-5v10M-3 0h6", "M-3-3l6 6M3-3l-6 6", "M0-5l4 5-4 5-4-5z", "M-3-4h6M-3 4h6"];
