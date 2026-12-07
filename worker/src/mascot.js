@@ -1,7 +1,8 @@
 // Electrosave's mascot, an electric mage drawn in SVG in an anime style, and the magic circle he stands in on the chat's
 // welcome screen. The chat page's CSS animates his parts by class: his coat tails and hair blow in the wind, his eyes glow,
 // the LEDs on his hat band charge, the plasma orb in his hand and the coil on his staff crackle, and current runs along the
-// circuit traces on his coat. The gradients are in DEFS, once per page, so a page can hold any number of mages.
+// circuit traces on his coat. The parts with class xmas-only (a red scarf, snow and holly on his hat) show in December.
+// The gradients are in DEFS, once per page, so a page can hold any number of mages.
 
 export const DEFS = `<svg width="0" height="0" style="position: absolute" aria-hidden="true"><defs>
   <linearGradient id="wz-hat" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6a58f0"/><stop offset=".5" stop-color="#2e2290"/><stop offset="1" stop-color="#150e48"/></linearGradient>
@@ -59,6 +60,10 @@ const PARTS = `<g class="bob">
   <path d="M120.5 101 118.8 107.5l2.2.5" fill="none" stroke="#b77e65" stroke-width="1"/>
   <path class="mouth" d="M115.5 114q4 1.6 9-.6" fill="none" stroke="#7a4636" stroke-width="1.4" stroke-linecap="round"/>
   <path d="M102 84 94 118l6-6-2 14 8-22-2-18zM138 84l8 34-6-6 2 14-8-22 2-18zM115 84l5 15 5-15z" fill="url(#wz-hair)" ${INK}/>
+  <g class="xmas-only"><path class="scarf" d="M106 132c-16 6-34 4-56-4l6 12c18 6 36 6 50 0z" fill="#e11d48" ${INK}/>
+    <path class="scarf" d="M104 138c-12 12-24 18-42 22l8 8c16-4 28-12 38-24z" fill="#be123c" ${INK}/>
+    <path d="M54 131l5 11M66 136l4 9M66 161l6 6" stroke="#fff" stroke-width="3"/>
+    <path d="M106 126c6 6 22 6 30-2l2 10c-10 8-26 8-34 2z" fill="#e11d48" ${INK}/><path d="M108 129c8 4 18 4 26-1" stroke="#fff" stroke-width="2.5" fill="none"/></g>
   <g class="hat"><g transform="translate(0 -6)"><ellipse cx="120" cy="84" rx="62" ry="11" transform="rotate(-5 120 84)" fill="#150f48" ${INK} stroke-width="1.4"/>
     <path d="M62 88q58-22 116-10" fill="none" stroke="#6a5df0" stroke-width="1.4" opacity=".7"/>
     <path d="M84 82c8-20 18-36 28-46-12-8-28-14-46-20 26-8 52-4 66 8 10 18 18 36 24 54z" fill="url(#wz-hat)" ${INK} stroke-width="1.4"/>
@@ -66,7 +71,10 @@ const PARTS = `<g class="bob">
     <path d="M86 76c22-6 48-6 68-4l2 8c-22-3-48-2-72 4z" fill="url(#wz-gold)" ${INK} stroke-width=".8"/>
     <g class="leds" fill="#5ce1ff" filter="url(#wz-glow)"><circle class="led" cx="97" cy="78.4" r="1.7"/><circle class="led" cx="107" cy="76.9" r="1.7"/><circle class="led" cx="117" cy="76.2" r="1.7"/>
       <circle class="led" cx="127" cy="76" r="1.7"/><circle class="led" cx="137" cy="76.3" r="1.7"/></g>
-    <path class="emblem" d="M121 40 111 57h7l-3 13 11-18h-7z" fill="url(#wz-gold)" filter="url(#wz-glow)"/></g></g>
+    <path class="emblem" d="M121 40 111 57h7l-3 13 11-18h-7z" fill="url(#wz-gold)" filter="url(#wz-glow)"/>
+    <g class="xmas-only"><path d="M60 86c8-6 18-4 26-7 10-3 18 0 26-2 8-2 16 0 24-2 10-2 20 0 30-1 6 0 12 2 14 5-20 1-60 3-120 9z" fill="#fff"/>
+      <g transform="translate(92 81)"><path d="M0 0c-6-6-14-4-16 2 6-2 12 1 16-2zM0 0c2-7 10-10 15-6-6 2-10 5-15 6z" fill="#2f9e5b"/>
+        <circle cx="-1" cy="-3" r="2.6" fill="#ff3b5c"/><circle cx="3" cy="-1" r="2.4" fill="#ff3b5c"/><circle cx="0" cy="2" r="2.3" fill="#e2183f"/></g></g></g></g>
   <g class="orb"><circle class="halo" cx="44" cy="152" r="30" fill="url(#wz-halo)"/><circle class="core" cx="44" cy="152" r="13" fill="url(#wz-orb)"/>
     <g class="arcs" fill="none" stroke="#f2fdff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" filter="url(#wz-glow)">
       <path d="M38 146l5 4-4 3 6 4"/><path d="M51 144l-3 6 3 2-4 6"/><path d="M37 158l6-2 2 3 6-2"/><path d="M44 165l-2 5 3 1-1 4"/></g></g>

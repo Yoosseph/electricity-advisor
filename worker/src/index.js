@@ -1661,13 +1661,14 @@ ${BASE_CSS}
   @media (max-width: 1099px) { #side:not(.open) { display: none; } #sideBtn { display: inline-flex; }
     #side { padding: 10px; border: 1px solid var(--edge); border-radius: 18px; background: rgba(14, 12, 40, .96); backdrop-filter: blur(14px); } }
   /* The mage's moves (mascot.js has his parts): the newest answer's mage and the one on the welcome screen move. */
-  .wizard :is(.eyes, .halo, .mouth, .hat, .locks, .tails) { transform-box: fill-box; transform-origin: center; }
+  .wizard :is(.eyes, .halo, .mouth, .hat, .locks, .tails, .scarf) { transform-box: fill-box; transform-origin: center; }
   .wizard.head .staff, .wizard.head .orb { display: none; }
   .hero .wizard .bob { animation: bob 3.2s ease-in-out infinite alternate; }
   .wizard .eyes { animation: blinkeye 5s infinite, glow 1.8s ease-in-out infinite alternate; }
   .wizard .hat { transform-origin: 50% 100%; animation: tilt 5s ease-in-out infinite alternate; }
   .wizard .locks { transform-origin: 100% 0; animation: wind 2.6s ease-in-out infinite alternate; }
-  .wizard .tails { transform-origin: 100% 0; animation: flutter 1.3s ease-in-out infinite alternate; }
+  .wizard .tails, .wizard .scarf { transform-origin: 100% 0; animation: flutter 1.3s ease-in-out infinite alternate; }
+  .wizard .scarf { animation-duration: .7s; }
   .wizard .led { animation: led 2.2s infinite; }
   .wizard .led:nth-child(2) { animation-delay: .2s; } .wizard .led:nth-child(3) { animation-delay: .4s; }
   .wizard .led:nth-child(4) { animation-delay: .6s; } .wizard .led:nth-child(5) { animation-delay: .8s; }
