@@ -2,10 +2,11 @@
 // a canvas of its own and moved by CSS), then on a canvas redrawn every frame: current crackling round the vortex, magic
 // circles turning slowly, twinkling stars joined into a power grid with pulses of current, sparks rising and lightning now
 // and then. In December it is a winter night in the navy of the painted bar: blue and icy glows, a soft icy light for the
-// vortex, ice and gold instead of violet and magenta, and falling snow. It answers the pointer: the sky shifts a
-// little as it moves, electricity jumps from the nearest stars to it, and a click on the background casts a spell (lightning
-// from the vortex, a magic circle opening and a burst of sparks). The chat calls zap(element) to strike an element, such
-// as the mage of a new answer, and beam(element) for a beam of light from the vortex to an element while it is in view.
+// vortex, ice and gold instead of violet and magenta, falling snow and now and then Santa's sleigh (fly() below). It
+// answers the pointer: the sky shifts a little as it moves, electricity jumps from the nearest stars to it, and a click on
+// the background casts a spell (lightning from the vortex, a magic circle opening and a burst of sparks). The chat calls
+// zap(element) to strike an element, such as the mage of a new answer, and beam(element) for a beam of light from the
+// vortex to an element while it is in view.
 // Only one still frame is drawn when the browser asks for reduced motion. A computer that cannot keep up (under 40 frames a
 // second a few seconds after the page opens) gets the lite page: see slow() below.
 export const SKY = `<canvas id="nebula" aria-hidden="true"></canvas><canvas id="vortex" aria-hidden="true"></canvas><canvas id="sky" aria-hidden="true"></canvas>
@@ -160,6 +161,75 @@ export const SKY = `<canvas id="nebula" aria-hidden="true"></canvas><canvas id="
     });
   }
 
+  // December: now and then Santa's sleigh and four reindeer fly across the sky, each way in turn, on a gentle arc: the
+  // reindeer gallop one after another (leaping as they rise, tucked as they fall), golden reins run from Santa's hands
+  // through their collars, the lantern flickers and gold dust trails behind. The first flight is 8 s after the page opens,
+  // then one every 40 to 70 s; the pictures load 3 s after the page opens. Lengths are in picture pixels (art/sleigh.webp,
+  // deer-leap.webp and deer-tuck.webp share one scale) times k; HOLD is where each is held: the sleigh by its middle, a
+  // reindeer by its collar.
+  const HOLD = [[180, 141], [200, 142], [164, 144]], GAP = 200, TEAM = 1200;  // collar to collar; lead's nose to sleigh's back
+  let pics = null, ride = null, nextRide = performance.now() + 8000, rideDir = -1, dust = [];
+  function fly(now, dt) {
+    if (!pics) {
+      if (now > nextRide - 5000) pics = ["sleigh", "deer-leap", "deer-tuck"].map((name) => Object.assign(new Image(), { src: "/art/" + name + ".webp" }));
+      return;
+    }
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    dust = dust.filter((d) => (d.life -= .012 * dt) > 0);
+    for (const d of dust) {
+      d.x += d.vx * dt; d.y += d.vy * dt;
+      ctx.fillStyle = "hsla(" + d.hue + ", 100%, 75%, " + .9 * d.life + ")";
+      ctx.beginPath(); ctx.arc(d.x, d.y, d.r, 0, 7); ctx.fill();
+    }
+    ctx.restore();
+    if (!ride) {
+      if (now < nextRide || !pics.every((p) => p.naturalWidth)) return;
+      const k = .3 * Math.min(1, Math.max(.6, w / 1920));
+      ride = { born: now, dir: rideDir = -rideDir, k, y: h * rand(.2, .34), life: 6000 + (w + TEAM * k) * 3 };
+    }
+    const { born, dir, k, y, life } = ride, t = (now - born) / life;
+    if (t > 1) { ride = null; nextRide = now + rand(40000, 70000); return; }
+    const lead = dir > 0 ? (w + TEAM * k) * t - 60 * k : w + 60 * k - (w + TEAM * k) * t;  // the lead reindeer's collar
+    const lift = (x) => y - h * .05 * Math.sin(Math.PI * Math.min(1, Math.max(0, x / w))) + 30 * k * Math.sin(x / 160);
+    // Where a picture held lag behind the lead goes: x, y (raised by bob) and its tilt along the arc.
+    const at = (lag, bob) => { const x = lead - dir * lag * k; return [x, lift(x) - bob * k, Math.atan((lift(x + 1) - lift(x - 1)) / 2 * dir) * .8]; };
+    const spot = ([hx, hy], [x, yy, a], px, py) => {  // a point of a placed picture, on the page
+      const u = (px - hx) * k, v = (py - hy) * k;
+      return [x + dir * (u * Math.cos(a) - v * Math.sin(a)), yy + u * Math.sin(a) + v * Math.cos(a)];
+    };
+    const put = (i, [x, yy, a]) => {
+      ctx.save();
+      ctx.translate(x, yy); ctx.scale(dir, 1); ctx.rotate(a);
+      ctx.drawImage(pics[i], -HOLD[i][0] * k, -HOLD[i][1] * k, pics[i].naturalWidth * k, pics[i].naturalHeight * k);
+      ctx.restore();
+    };
+    // The reindeer from the back one to the lead, each with its pose and place; then the sleigh, Santa's hands and the lantern.
+    const deer = [3, 2, 1, 0].map((i) => { const up = Math.sin(now / 100 - i * 1.3); return [up > 0 ? 1 : 2, at(GAP * i, 6 * up)]; });
+    const sled = at(3 * GAP + 340, 3 * Math.sin(now / 500)), hands = spot(HOLD[0], sled, 243, 103), lamp = spot(HOLD[0], sled, 330, 168);
+    for (let i = 0; i < 2; i++) {  // gold dust off the runners
+      const [x, yy] = spot(HOLD[0], sled, rand(20, 200), 268);
+      dust.push({ x, y: yy, vx: rand(-.3, .3), vy: rand(.1, .5), r: rand(.6, 1.6), life: 1, hue: pick([45, 50, 200]) });
+    }
+    ctx.strokeStyle = "rgba(230, 190, 110, .75)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(...hands);
+    let from = hands;
+    for (const [, [x, yy]] of deer) { ctx.quadraticCurveTo((from[0] + x) / 2, (from[1] + yy) / 2 + 12 * k, x, yy); from = [x, yy]; }
+    ctx.stroke();
+    put(0, sled);
+    for (const [pose, place] of deer) put(pose, place);
+    const flicker = .75 + .25 * Math.sin(now / 70) * Math.sin(now / 23), glow = ctx.createRadialGradient(...lamp, 0, ...lamp, 34 * k);
+    glow.addColorStop(0, "rgba(255, 214, 140, " + .55 * flicker + ")");
+    glow.addColorStop(1, "rgba(255, 214, 140, 0)");
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(...lamp, 34 * k, 0, 7); ctx.fill();
+    ctx.restore();
+  }
+
   function draw(now) {
     const dt = Math.min(now - last, 50) / 16.7;
     last = now;
@@ -295,6 +365,7 @@ export const SKY = `<canvas id="nebula" aria-hidden="true"></canvas><canvas id="
       path(b.paths[0]);
       ctx.restore();
     }
+    if (snowing && !still) fly(now, dt);
     ctx.fillStyle = "#fff";
     for (const f of flakes) {
       if (!still) {

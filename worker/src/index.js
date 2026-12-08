@@ -2065,11 +2065,11 @@ async function loadToday() {
 // Santa's tips (December): what an everyday job costs on average in its cheapest hours, against the other hours of the day,
 // with tax and fees (allIn) in the default zone. Tomorrow once its prices are out, otherwise the hours left today. Each job:
 // what it is, kWh, the hours it runs, and the hours of the day it may run in.
-const JOBS = [["🚗", "Charging your electric car (40 kWh)", 40, 4, 0, 24], ["🍽️", "Running the dishwasher (1 kWh)", 1, 2, 0, 24],
-  ["🍪", "Baking gingerbread, an hour in the oven (1.2 kWh)", 1.2, 1, 8, 22], ["🧺", "A wash at 40° (0.8 kWh)", 0.8, 2, 0, 24],
-  ["🍖", "Roasting the Christmas ham, 3 hours in the oven (3 kWh)", 3, 3, 8, 22], ["🧖", "An hour in the sauna (7 kWh)", 7, 1, 8, 23],
-  ["🧦", "Drying a load in the tumble dryer (2.5 kWh)", 2.5, 2, 0, 24], ["🚿", "Heating 100 litres of hot water (6 kWh)", 6, 2, 0, 24],
-  ["🔥", "Warming a room with a 1 kW radiator for 4 hours (4 kWh)", 4, 4, 0, 24], ["🚲", "Charging an e-bike (0.5 kWh)", 0.5, 3, 0, 24]];
+const JOBS = [["Charging your electric car (40 kWh)", 40, 4, 0, 24], ["Running the dishwasher (1 kWh)", 1, 2, 0, 24],
+  ["Baking gingerbread, an hour in the oven (1.2 kWh)", 1.2, 1, 8, 22], ["A wash at 40° (0.8 kWh)", 0.8, 2, 0, 24],
+  ["Roasting the Christmas ham, 3 hours in the oven (3 kWh)", 3, 3, 8, 22], ["An hour in the sauna (7 kWh)", 7, 1, 8, 23],
+  ["Drying a load in the tumble dryer (2.5 kWh)", 2.5, 2, 0, 24], ["Heating 100 litres of hot water (6 kWh)", 6, 2, 0, 24],
+  ["Warming a room with a 1 kW radiator for 4 hours (4 kWh)", 4, 4, 0, 24], ["Charging an e-bike (0.5 kWh)", 0.5, 3, 0, 24]];
 let tips = [], tipAt = 0;
 
 function showTips(rows) {
@@ -2081,7 +2081,7 @@ function showTips(rows) {
   const h = (r) => +r.Time.slice(11, 13), at = (n) => n === 24 ? "midnight" : String(n).padStart(2, "0") + ":00";
   const mean = (list) => list.reduce((s, r) => s + r.SEK_per_kWh * 100, 0) / list.length;
   const kr = (v) => v < 1 ? Math.round(v * 100) + " öre" : (v < 10 ? v.toFixed(1) : Math.round(v)) + " kr";
-  tips = JOBS.map(([icon, what, kwh, hours, from, to]) => {
+  tips = JOBS.map(([what, kwh, hours, from, to]) => {
     const ok = day.filter((r) => h(r) >= from && h(r) < to);
     let best = null;
     for (let i = 0; i + hours <= ok.length; i++) {
@@ -2094,7 +2094,7 @@ function showTips(rows) {
     const when = later ? (h(best[0]) < 6 ? "tonight" : "tomorrow") : h(best[0]) >= 18 ? "tonight" : "today";
     const others = from === 0 && to === 24 ? (later ? "the other hours of the day" : "the other hours left today")
       : "other times between " + at(h(ok[0])) + " and " + at(h(ok.at(-1)) + 1);
-    return icon + " <b>Did you know?</b> " + what + " " + when + " between <b>" + at(h(best[0])) + "</b> and <b>" + at(h(best.at(-1)) + 1) +
+    return "<b>Did you know?</b> " + what + " " + when + " between <b>" + at(h(best[0])) + "</b> and <b>" + at(h(best.at(-1)) + 1) +
       "</b> costs on average <b class=cheap>" + kr(kwh * allIn(mean(best)) / 100) + "</b>, against <b class=dear>" + kr(kwh * allIn(mean(rest)) / 100) + "</b> at " + others + ".";
   }).filter(Boolean);
   if (!tips.length) return;
