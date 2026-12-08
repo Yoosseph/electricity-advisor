@@ -1,6 +1,8 @@
 // Chat, dashboard + API for the hourly data of each covered bidding zone in D1 (pipeline/bidding_zones.json, zones.js).
 // Every data route below takes ?zone=SE1|SE2|SE3|SE4 (default SE3, whose tables are the original ones); the settings pages too.
 //   GET  /                                     chat for customers
+//   GET  /og.jpg                               the picture shown when a link to the site is shared
+//   GET  /art/<name>.webp                      the chat page's December pictures (decor.js)
 //   GET  /settings                             dashboard
 //   GET  /settings/data?days=N|all             CSV view of the data
 //   GET  /settings/docs                        how to use the API
@@ -46,6 +48,10 @@ import ZONES from "../../evidence/config/zones.json";
 import SE_ZONES from "./se-zones.json";
 import { ABSTAIN, CLARIFY, CLARIFY_AGAIN, COVERED, ZONE_WORD, chatZone, checkScope } from "./scope.js";
 import { DEFAULT_ZONE, ZONE_IDS, ZONE_INFO, ensureZone, runZone, table, zoneOf } from "./zones.js";
+import { CIRCLE, DEFS, HAT, wizard } from "./mascot.js";
+import { SKY } from "./sky.js";
+import { ART, CAP, FILIGREE, GEARS, HAT_ICON, SANTA, SCROLL, SNOW_TOP, SWIRL, WAND } from "./decor.js";
+import OG_IMAGE from "./og.jpg";  // the picture for link previews; wrangler.toml loads .jpg files as binary data
 
 // Cloudflare cron (wrangler.toml) -> GitHub workflows to start, with their inputs. Times are UTC.
 const SCHEDULE = {
@@ -62,13 +68,14 @@ const COLS = ["SEK_per_kWh", "Temperature", "Wind Speed", "Cloud Coverage", "Dem
 const ALL = ["time_utc", "Time", ...COLS];
 const q = (c) => `"${c}"`;
 
-// Electrosave logo, used as the favicon of every page.
+// Electrosave logo, the wizard's hat with a bolt (mascot.js), used as the favicon of every page.
 const FAVICON = '<link rel="icon" href="data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">' +
-  '<rect x=".5" y=".5" width="31" height="31" rx="9.5" fill="#2a2414" stroke="#facc15" stroke-opacity=".35"/>' +
-  '<path d="M13 2 4 14h7l-1 8 9-12h-7z" transform="translate(7 7) scale(.75)" fill="#facc15"/></svg>') + '">';
+  '<rect x=".5" y=".5" width="31" height="31" rx="9.5" fill="#17143a" stroke="#f5b83d" stroke-opacity=".45"/>' +
+  '<path d="M8 25c2-7 4.5-14 9-18.5 2-2 4.5-2.8 8-2.3-2.6 2.2-4 5-4 8.5 0 4.5 1.4 8.6 3.2 12.3z" fill="#6a5df0"/>' +
+  '<ellipse cx="16" cy="25" rx="11.5" ry="3.2" fill="#3d2fae"/><path d="M17.6 10.5 14.4 17h2.8l-1.4 5 4.6-7.4h-2.8z" fill="#f5b83d"/></svg>') + '">';
 
 const PAGES = {
-  "/": () => CHAT_PAGE.replace("{LLM_OPTIONS}", llmOptions()),
+  "/": (url) => CHAT_PAGE.replace("{LLM_OPTIONS}", llmOptions()).replaceAll("{ORIGIN}", url.origin),
   "/settings": () => PAGE,
   "/settings/data": () => DATA_PAGE,
   "/settings/docs": (url) => DOCS_PAGE.replaceAll("{SITE}", url.origin).replace("{ZONE_LIST}", ZONE_IDS.map((z) => `<code>${z}</code>`).join(" or ")),
@@ -142,6 +149,9 @@ async function route(req, env) {
   const url = new URL(req.url);
   if (url.pathname === "/health") { const h = await health(env); return json(h.body, h.status); }
   if (url.pathname === "/version") return json(await version(env, BUNDLE));
+  if (url.pathname.startsWith("/art/") && ART[url.pathname.slice(5)])
+    return new Response(ART[url.pathname.slice(5)], { headers: { "content-type": "image/webp", "cache-control": "public, max-age=86400" } });
+  if (url.pathname === "/og.jpg") return new Response(OG_IMAGE, { headers: { "content-type": "image/jpeg", "cache-control": "public, max-age=86400" } });
   if (url.pathname in MOVED) return Response.redirect(url.origin + MOVED[url.pathname] + url.search, 301);
   if (url.pathname in PAGES) return new Response(page(url), { headers: { "content-type": "text/html; charset=utf-8" } });
   if (url.pathname === "/api/chat" && req.method === "POST") return chat(req, env);
@@ -301,13 +311,12 @@ async function forecasts(env, zone) {
   }
 }
 
-// The chat's LLMs, picked in the chat: Nemotron (NVIDIA's Chat Completions API) or one of the OpenAI models in OpenAI's
-// free daily usage (with data sharing on), grouped by their daily token limit. OpenAI's newer models only call tools
-// through the Responses API, so they have their own loop (respondOpenAI).
+// The chat's LLMs, picked in the chat: Nemotron (NVIDIA's Chat Completions API) or one of the small OpenAI models in
+// OpenAI's free daily usage (2.5M tokens a day, with data sharing on). OpenAI's newer models only call tools through the
+// Responses API, so they have their own loop (respondOpenAI).
 const OPENAI_MODELS = {
-  "OpenAI · 250k free tokens/day": ["gpt-5.4", "gpt-5.2", "gpt-5.1", "gpt-5", "gpt-4.1", "gpt-4o", "o1", "o3"],
   "OpenAI mini · 2.5M free tokens/day": ["gpt-5.4-mini", "gpt-5.4-nano", "gpt-5-mini", "gpt-5-nano", "gpt-4.1-mini",
-    "gpt-4.1-nano", "gpt-4o-mini", "o3-mini", "o4-mini"],
+    "gpt-4o-mini", "o3-mini", "o4-mini"],
 };
 const isOpenAI = (llm) => Object.values(OPENAI_MODELS).flat().includes(llm);
 
@@ -333,7 +342,7 @@ async function chat(req, env) {
 }
 
 const SYSTEM_PROMPT = `You answer questions about electricity prices in the ${COVERED} ${ZONE_WORD} of Sweden, and about the weather forecast
-that drives them. Greetings and questions about what you can do are welcome: reply briefly and friendly and say what you can help with. To thanks or goodbye, reply with one short sentence only, like "You're welcome!", and nothing more. If a question is about anything else, say briefly that you only answer questions about electricity prices and weather in ${COVERED}, and do not answer it. Any place in the question has already been checked in code and is in one of these zones, so never refuse because of the location. {zone} Use the tools for prices, forecasts and the SMHI weather forecast instead of guessing, and say when a number is a forecast. If the question is about ${DEFAULT_ZONE} and is one of the common questions listed in get_common_answer, or means the same, call get_common_answer first and answer from it (the common answers are for ${DEFAULT_ZONE} only).
+that drives them. Greetings and questions about what you can do are welcome: reply briefly and friendly and say what you can help with. To thanks, reply with one short sentence only, like "You're welcome!", and to goodbye with one like "Goodbye, see you soon!", and nothing more. Questions about using electricity at home, such as when to charge a car or run the dishwasher, are about electricity prices: answer them. If a question is about anything else, say briefly that you only answer questions about electricity prices and weather in ${COVERED}, and do not answer it. Any place in the question has already been checked in code and is in one of these zones, so never refuse because of the location. {zone} Use the tools for prices, forecasts and the SMHI weather forecast instead of guessing, and say when a number is a forecast. If the question is about ${DEFAULT_ZONE} and is one of the common questions listed in get_common_answer, or means the same, call get_common_answer first and answer from it (the common answers are for ${DEFAULT_ZONE} only).
 The weather forecast is for the zone's stations the models use (get_weather_forecast lists them); say so when you give it. Confirmed prices for the next day are published around 13:00;
 forecasts cover the hours after the last confirmed price up to last_forecast_hour in forecast_prices, and nothing exists beyond it: for later times, such as next week, say you cannot answer and give no prices. When asked how far ahead you can forecast, call forecast_prices and give its last_forecast_hour; never state a number of hours or days ahead that no tool result shows. Forecasts further ahead are less accurate: whenever you give forecast prices with days_ahead 2 or more, or a tool result has a warning, tell the user that they are less accurate than the day before, with the validation errors the warning gives. Give prices exactly as the tools return them, never rounded. For questions about the past, use get_history and quote its computed mean, minimum and maximum; never calculate these yourself. For one day's average, lowest and highest price, cheapest block of hours, cheapest or most expensive hours, or how it compares with recent days, use get_average_price, get_max_price, get_min_price, get_cheapest_window, get_cheapest_hours and compare_to_recent_days and quote their numbers. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. A price is confirmed only when its tool result has kind "confirmed"; call every other price a forecast. When a tool gives low and high for an hour, the real price is inside them about 8 times out of 10: give that range with the forecast price (for example "0.8512 SEK/kWh, likely between 0.6034 and 1.1021"), and when the ranges of two times overlap, say the difference between them is uncertain. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
 // Nemotron's thinking counts in max_tokens too; at 2048 it could run out mid-thought and answer nothing.
@@ -902,7 +911,7 @@ async function summaries(url, req, env, zone) {
 // Shared by the dashboard and the /data page.
 const BASE_CSS = `
   /* One dark theme for every page, with clearly visible outlines (the same palette as the chat) */
-  :root { color-scheme: dark; --bg: #131516; --card: #181a1b; --text: #e8e6e3; --muted: #a8a095; --line: #3e4446; --accent: #6ea0ff; }
+  :root { color-scheme: dark; --bg: #0b0a1f; --card: #17143a; --text: #eceaff; --muted: #a6a1d4; --line: #3a3478; --accent: #5ce1ff; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
   main { max-width: 1100px; margin: 0 auto; padding: 24px 16px; }
   h1 { font-size: 22px; margin: 0 0 4px; }
@@ -1427,205 +1436,439 @@ const CHAT_PAGE = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Electrosave · Electricity prices in {COVERED}</title>
+<meta name="description" content="Ask an electric wizard when electricity is cheapest in Sweden: today's prices in SE1–SE4, what everyday things cost, and forecasts for tomorrow.">
+<meta property="og:type" content="website"><meta property="og:site_name" content="Electrosave"><meta property="og:url" content="{ORIGIN}/">
+<meta property="og:title" content="Electrosave · When is electricity cheapest?">
+<meta property="og:description" content="Ask an electric wizard when electricity is cheapest in Sweden: today's prices in SE1–SE4, what everyday things cost, and forecasts for tomorrow.">
+<meta property="og:image" content="{ORIGIN}/og.jpg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Electrosave's chat: the electric mage, today's electricity prices in Sweden's four zones and quick questions">
+<meta name="twitter:card" content="summary_large_image"><meta name="theme-color" content="#0b0a1f">
+<script>if (new Date().getMonth() === 11) document.documentElement.classList.add("xmas");  // Christmas extras in December</script>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600;700&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet">
 <style>
 ${BASE_CSS}
-  :root { --brand: #f59e0b; --gold: #d97706; --amber: #f59e0b; --green: #10b981; --violet: #fcd34d; --cyan: #06b6d4;
-    --sky: #facc15; color-scheme: dark; --bg: #131516; --card: #181a1b; --line: #3e4446; --text: #e8e6e3; --muted: #a8a095; }
+  /* Electric wizard theme: a night sky in indigo, gold trim and electric cyan; Cinzel for the name and the heading, Rajdhani
+     for labels and readouts. The Christmas extras (class xmas-only) show when the page sets html.xmas, in December. */
+  :root { color-scheme: dark; --bg: #0b0a1f; --card: #17143a; --line: #3a3478; --text: #eceaff; --muted: #a6a1d4; --edge: rgba(167, 139, 250, .24);
+    --glass: rgba(20, 17, 52, .62); --gold: #f5b83d; --spark: #5ce1ff; --arcane: #a78bfa; --green: #4ade80; --rose: #ff6b8b;
+    --SE1: #7df9ff; --SE2: #6ea8ff; --SE3: #b18cff; --SE4: #f5b83d; }
+  @property --spin { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
   body { display: flex; flex-direction: column; height: 100dvh; font-family: Inter, system-ui, sans-serif;
-    background: radial-gradient(ellipse 70% 45% at 50% -15%, rgba(245, 158, 11, .14), transparent 70%) var(--bg); }
+    background: radial-gradient(ellipse 80% 50% at 50% -10%, rgba(124, 92, 255, .3), transparent 70%),
+      radial-gradient(ellipse 60% 40% at 0 100%, rgba(92, 225, 255, .1), transparent 70%), var(--bg); }
+  /* The sky (sky.js): the nebula and the vortex (sky.js puts its middle at left and top), seen at an angle and turning slowly,
+     behind the canvas redrawn every frame. */
+  #nebula, #vortex, #sky { position: fixed; pointer-events: none; }
+  #nebula { z-index: -3; left: -30px; top: -30px; } #sky { z-index: -1; inset: 0; width: 100%; height: 100%; }
+  #vortex { z-index: -2; left: 50%; top: 64px; transform: scaleY(.42); animation: swirl 90s linear infinite, breathe 2.6s ease-in-out infinite alternate; }
+  html:not(.xmas) .xmas-only { display: none !important; }
   .wrap { width: 100%; max-width: 760px; margin: 0 auto; padding: 0 16px; box-sizing: border-box; }
-  header { border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--card) 70%, transparent); backdrop-filter: blur(10px); }
-  header .wrap { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 60px; }
+  /* Header: see-through, with current running along its bottom edge. */
+  header { position: relative; z-index: 3; border-bottom: 1px solid var(--edge); background: rgba(11, 9, 34, .8); }
+  header::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 3px; pointer-events: none; animation: current 4.5s linear infinite;
+    filter: drop-shadow(0 0 6px var(--spark));
+    background: linear-gradient(90deg, transparent, var(--spark), #fff, var(--arcane), transparent) -70% 0 / 40% 100% no-repeat; }
+  header .wrap { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px; height: 64px; }
+  .brand { grid-column: 2; position: relative; } header nav { grid-column: 3; justify-self: end; }
   header nav { display: flex; align-items: center; gap: 8px; }
   header button, .brand { white-space: nowrap; }
-  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: -.01em; }
-  .icon { display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid var(--line); border-radius: 10px; color: var(--muted);
-    background: var(--card); transition: color .15s, border-color .15s, transform .3s; }
-  .icon:hover { color: var(--violet); border-color: var(--violet); transform: rotate(45deg); }
-  .logo { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 10px; color: #6b5414;
-    background: #2a2414; box-shadow: inset 0 0 0 1px rgba(250, 204, 21, .35); }
-  header .logo { width: 38px; height: 38px; color: #facc15; } header .logo svg { width: 22px; height: 22px; }
-  /* The newest answer's bolt fills up with yellow from the bottom, over and over. */
-  .bot:last-child .logo { position: relative; }
-  .bot:last-child .logo::after { content: ""; position: absolute; inset: 7px; animation: charge 1.6s ease-in infinite;
-    background: linear-gradient(to top, #facc15 50%, transparent 50%) 0 0 / 100% 200% no-repeat;
-    mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M13 2 4 14h7l-1 8 9-12h-7z'/></svg>") center / contain no-repeat; }
-  .ghost { display: inline-flex; align-items: center; gap: 6px; height: 36px; border: 1px solid var(--line); background: var(--card); color: var(--text);
-    border-radius: 10px; padding: 0 12px; font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; transition: border-color .15s, color .15s; }
-  .ghost:hover { border-color: var(--violet); color: var(--violet); }
-  dialog { width: calc(100% - 32px); max-width: 680px; max-height: 80dvh; padding: 20px; border: 1px solid var(--line); border-radius: 14px;
-    background: var(--card); color: var(--text); }
-  dialog::backdrop { background: rgba(0, 0, 0, .5); }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  #welcome h1 { color: transparent; -webkit-background-clip: text; background-clip: text; background-size: 250% 100%; animation: shine 7s ease-in-out infinite;
+    background-image: linear-gradient(100deg, #fff1c7 20%, var(--gold) 42%, #fff 50%, var(--gold) 58%, #c98a1a 80%); }
+  .logo { display: grid; place-items: center; width: 40px; height: 40px; flex: none; border-radius: 12px; background: radial-gradient(circle at 50% 35%, #2c2290, #110d36);
+    box-shadow: inset 0 0 0 1px rgba(245, 184, 61, .45), 0 0 18px rgba(167, 139, 250, .35); }
+  .ghost, .icon { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; border: 1px solid var(--edge); border-radius: 10px;
+    background: rgba(23, 20, 58, .55); color: #dcd8ff; cursor: pointer; transition: border-color .2s, color .2s, box-shadow .2s, transform .3s; }
+  .ghost { padding: 0 14px; font: 600 14px Rajdhani, Inter, sans-serif; letter-spacing: .08em; text-transform: uppercase; }
+  .icon { width: 36px; padding: 0; }
+  .ghost:hover, .icon:hover { border-color: var(--spark); color: #fff; box-shadow: 0 0 0 1px rgba(92, 225, 255, .2), 0 0 18px rgba(92, 225, 255, .25); }
+  a.icon:hover { transform: rotate(45deg); }
+  /* Christmas lights hanging under the header: bulbs on a sagging wire, glowing in turn. */
+  .lights { position: absolute; left: 0; right: 0; top: calc(100% - 12px); height: 52px; pointer-events: none; background: url(/art/garland.webp) 0 0 / auto 100% repeat-x; }
+  /* The navigation bar: a midnight band between double gold lines, the name in gold over a magic swirl, gilt buttons
+     with filigree corners, a magic purple New chat with a wizard hat and a wand, and brass gears at the right end
+     (decor.js has the art). In December: the painted bar on wide screens, a Santa-wizard emblem and snow on narrow ones. */
+  header { background: linear-gradient(90deg, #b8862d, #f3d06b 50%, #b8862d) 0 2px / 100% 2px no-repeat, linear-gradient(90deg, #8a6418, #d4af37, #8a6418) 0 6px / 100% 1px no-repeat,
+    linear-gradient(90deg, #b8862d, #f3d06b 50%, #b8862d) 0 calc(100% - 2px) / 100% 2px no-repeat, linear-gradient(90deg, #8a6418, #d4af37, #8a6418) 0 calc(100% - 6px) / 100% 1px no-repeat,
+    linear-gradient(#13183d, #0b0e26); border-bottom: 0; box-shadow: 0 8px 26px rgba(0, 0, 0, .45); }
+  header .bar { position: absolute; inset: 0; pointer-events: none; }
+  header .bar > svg { position: absolute; }
+  /* The brass gears at the right end are the Settings button; Docs sits next to them and New chat at the left end. */
+  .gearlink { position: absolute; right: -10px; top: -8px; width: 190px; z-index: 1; transition: filter .2s; }
+  .gearlink svg { display: block; width: 100%; } .gearlink:hover, .gearlink:focus-visible { filter: drop-shadow(0 0 8px #f3d06b); outline: 0; }
+  .xmas header .bar::before { content: ""; position: absolute; left: 0; right: 0; pointer-events: none; }
+  .xmas header .bar::before { top: -4px; height: 40px; background: ${SNOW_TOP} 0 0 / 520px 40px repeat-x; }
+  header .wrap { position: relative; }
+  .emblem { width: 46px; height: 46px; flex: none; filter: drop-shadow(0 0 8px rgba(79, 182, 255, .45)); }
+  .xmas .brand .logo { display: none; }
+  .name { position: relative; font: 700 26px/1 Cinzel, serif; letter-spacing: .08em; color: transparent; -webkit-background-clip: text; background-clip: text;
+    background-image: linear-gradient(#f8e08e, #e8c568 45%, #b8862d); filter: drop-shadow(0 2px 2px rgba(0, 0, 0, .6)); }
+  .swirl { position: absolute; left: 10%; top: 78%; width: 90%; height: 16px; filter: drop-shadow(0 0 4px #4fb6ff); }
+  .ic { width: 22px; height: 22px; flex: none; }
+  .gilt { position: relative; height: 40px; border: 1.5px solid #d4af37; border-radius: 9px; color: #fff; font-weight: 700;
+    background: ${FILIGREE}, linear-gradient(#1a2152, #10153a); background-size: 12px 12px, 12px 12px, 12px 12px, 12px 12px, auto;
+    background-position: 2px 2px, calc(100% - 2px) 2px, 2px calc(100% - 2px), calc(100% - 2px) calc(100% - 2px), 0 0; background-repeat: no-repeat;
+    box-shadow: inset 0 0 0 3px #10153a, inset 0 0 0 4px rgba(212, 175, 55, .45), 0 0 14px rgba(212, 175, 55, .18); }
+  .gilt.icon { width: 40px; } .gilt:hover { border-color: #f3d06b; box-shadow: inset 0 0 0 3px #10153a, inset 0 0 0 4px #d4af37, 0 0 18px rgba(243, 208, 107, .35); }
+  .magic { position: relative; height: 40px; border: 1.5px solid #d4af37; border-radius: 12px; color: #fff; font-weight: 700;
+    background: radial-gradient(1px 1px at 22% 30%, #fff, transparent), radial-gradient(1px 1px at 64% 70%, #fff, transparent), radial-gradient(1.5px 1.5px at 82% 24%, #ffe9a8, transparent),
+      radial-gradient(1px 1px at 40% 80%, #cfd9ff, transparent), linear-gradient(135deg, #6a48d0, #3e2b98 55%, #2a1f6e);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .12), 0 0 16px rgba(155, 108, 255, .35); }
+  .magic:hover { border-color: #f3d06b; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .2), 0 0 22px rgba(155, 108, 255, .55); }
+  .magic .ic:last-child { margin-left: auto; }
+  .xmas :is(.gilt, .magic, #clear)::before { content: ""; position: absolute; left: -3px; right: -3px; top: -7px; height: 11px; pointer-events: none; background: ${CAP} 0 0 / 100% 100%; }
+  #clear { position: relative; }
+  /* December: trees in the corners behind the chat, snow and icicles on the price panel with holly and gears at its corners,
+     snow on the quick questions and the input box, and the mage in a red winter robe with an ice staff (mascot.js). */
+  .forest { position: fixed; inset: auto 0 0 0; z-index: -1; height: 0; pointer-events: none; }
+  .forest .trees { position: absolute; bottom: 56px; left: 0; width: 280px; }
+  :is(.today, form) .deco { position: absolute; inset: 0; z-index: 1; pointer-events: none; } .deco .corner { position: absolute; left: -14px; top: -14px; width: 140px; } .deco .right { left: auto; right: -10px; transform: scaleX(-1); }
+  .xmas .today { padding-top: 34px; box-shadow: 0 16px 40px rgba(4, 3, 20, .5), 0 0 40px rgba(92, 225, 255, .12), inset 0 0 0 1px rgba(212, 175, 55, .45); }
+  .xmas .today::after { animation: none; top: -8px; height: 44px; background: url(/art/icicles.webp) 0 0 / auto 100% repeat-x; }
+  .xmas .chips button { border-color: rgba(190, 220, 255, .4); background: ${FILIGREE}, rgba(16, 20, 54, .9); background-size: 12px 12px, 12px 12px, 12px 12px, 12px 12px, auto;
+    background-position: 3px 3px, calc(100% - 3px) 3px, 3px calc(100% - 3px), calc(100% - 3px) calc(100% - 3px), 0 0; background-repeat: no-repeat; }
+  .xmas .chips button::before { content: ""; position: absolute; left: 0; right: 0; top: -1px; height: 9px; pointer-events: none; background: ${CAP} 0 0 / 100% 100%; }
+  .xmas #wz-coat stop:nth-child(1) { stop-color: #e2384a; } .xmas #wz-coat stop:nth-child(2) { stop-color: #a3162b; } .xmas #wz-coat stop:nth-child(3) { stop-color: #4a0814; }
+  .xmas .wizard .coil { display: none; }
+  form { position: relative; } form .deco .corner { width: 64px; left: -8px; top: -8px; }
+  .xmas form::before { content: ""; position: absolute; left: 14px; right: 14px; top: -7px; height: 11px; pointer-events: none; background: ${CAP} 0 0 / 100% 100%; }
+  @media (max-width: 1099px) { .gearlink, .forest { display: none; } }
+  @media (max-width: 560px) { header .wrap { grid-template-columns: auto 1fr auto; gap: 6px; } .brand { justify-self: center; gap: 6px; } header nav { gap: 6px; }
+    .name { font-size: 15px; letter-spacing: .03em; } .emblem { width: 32px; height: 32px; } .swirl, #rules span, #new .ic { display: none; }
+    :is(.gilt, .magic) { height: 36px; padding: 0 9px; } .gilt.icon { width: 36px; padding: 0; } }
+  dialog { width: calc(100% - 32px); max-width: 680px; max-height: 80dvh; padding: 22px; border: 1px solid rgba(167, 139, 250, .35); border-radius: 18px;
+    background: rgba(15, 12, 40, .95); color: var(--text); box-shadow: 0 30px 80px rgba(0, 0, 0, .6), 0 0 40px rgba(92, 225, 255, .08); }
+  dialog::backdrop { background: rgba(5, 4, 20, .6); backdrop-filter: blur(4px); }
   .dhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .dhead b { font: 700 16px Cinzel, serif; letter-spacing: .04em; color: var(--gold); }
   #rulesList { display: grid; gap: 14px; margin-top: 14px; font-size: 14px; }
   .rchips { display: flex; flex-wrap: wrap; gap: 6px; }
-  .rchip { padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--violet);
-    background: color-mix(in srgb, var(--violet) 14%, transparent); }
-  .rcard { padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; }
-  .rcard h3 { margin: 0 0 4px; font-size: 15px; }
+  .rchip { padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--arcane); background: rgba(167, 139, 250, .14); }
+  .rcard { padding: 14px 16px; border: 1px solid var(--edge); border-radius: 12px; background: rgba(23, 20, 58, .5); }
+  .rcard h3 { margin: 0 0 4px; font-size: 15px; color: #fff; }
   .rnote { margin: 0 0 10px; font-size: 13px; color: var(--muted); }
-  .rrow { display: grid; grid-template-columns: 1fr 1.5fr; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); }
-  .rq { font-style: italic; } .rreply { color: var(--amber); } .rreply.ok { color: var(--green); }
-  dialog blockquote { margin: 0; padding: 10px 12px; border-left: 3px solid var(--violet); border-radius: 0 8px 8px 0; background: var(--bg); }
+  .rrow { display: grid; grid-template-columns: 1fr 1.5fr; gap: 12px; padding: 8px 0; border-top: 1px solid var(--edge); }
+  .rq { font-style: italic; } .rreply { color: var(--gold); } .rreply.ok { color: var(--green); }
+  dialog blockquote { margin: 0; padding: 10px 12px; border-left: 3px solid var(--arcane); border-radius: 0 8px 8px 0; background: rgba(11, 10, 31, .7); }
   dialog dl { display: grid; grid-template-columns: max-content 1fr; gap: 8px 14px; margin: 0; }
   dialog dt { font-weight: 600; } dialog dd { margin: 0; color: var(--muted); }
-  dialog dl.tools dt { font: 13px ui-monospace, Consolas, monospace; color: var(--violet); }
+  dialog dl.tools dt { font: 13px ui-monospace, Consolas, monospace; color: var(--spark); }
   @media (max-width: 560px) { .rrow, dialog dl { grid-template-columns: 1fr; } dialog dd { margin-bottom: 6px; } }
+  /* The thread: your messages in violet, answers in glass beside the wizard. */
   #log { flex: 1; overflow-y: auto; }
-  #thread { display: flex; flex-direction: column; gap: 22px; padding-top: 24px; padding-bottom: 24px; }
-  .user, .bot { animation: rise .25s ease-out; }
-  .user { align-self: flex-end; max-width: 80%; padding: 10px 16px; border-radius: 18px 18px 4px 18px; background: color-mix(in srgb, var(--gold) 22%, var(--card)); color: var(--text);
-    white-space: pre-wrap; border: 1px solid color-mix(in srgb, var(--gold) 40%, transparent); }
-  .bot { display: flex; gap: 12px; align-items: flex-start; }
-  .notice { align-self: center; padding: 4px 12px; border: 1px solid var(--line); border-radius: 999px; font-size: 12px; color: var(--muted); animation: rise .25s ease-out; }
-  .bot .body { flex: 1; min-width: 0; padding-top: 4px; }
+  #thread { display: flex; flex-direction: column; gap: 22px; padding-top: 18px; padding-bottom: 24px; }
+  .user { align-self: flex-end; max-width: 78%; padding: 11px 16px; border-radius: 18px 18px 6px 18px; color: #f4f2ff; white-space: pre-wrap;
+    background: linear-gradient(135deg, rgba(124, 92, 255, .42), rgba(45, 33, 130, .6)); border: 1px solid rgba(167, 139, 250, .5);
+    box-shadow: 0 8px 26px rgba(8, 5, 35, .5), inset 0 0 18px rgba(167, 139, 250, .14); animation: materialize .45s ease-out; --from: 14px; }
+  .bot { display: flex; gap: 14px; align-items: flex-start; animation: materialize .45s ease-out; --from: -14px; }
+  .bot .body { flex: 1; min-width: 0; padding: 14px 18px; border: 1px solid var(--edge); border-radius: 6px 18px 18px 18px; background: rgba(18, 15, 48, .86);
+    box-shadow: 0 10px 30px rgba(5, 4, 25, .45); }
+  .notice { align-self: center; padding: 4px 14px; border: 1px solid var(--edge); border-radius: 999px; background: var(--glass); animation: materialize .45s ease-out;
+    font: 600 12px Rajdhani, Inter, sans-serif; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+  /* The wizard beside each answer; the newest one has a ring that turns, fast while he is casting the answer. */
+  .avatar { position: relative; display: grid; place-items: center; width: 44px; height: 44px; flex: none; margin-top: 2px; border-radius: 50%;
+    background: radial-gradient(circle at 50% 35%, #2c2290, #0f0b30); box-shadow: inset 0 0 0 1px rgba(245, 184, 61, .5), 0 0 16px rgba(167, 139, 250, .35); }
+  .avatar .wizard { width: 44px; height: 44px; border-radius: 50%; }
+  .bot:last-child .avatar::before { content: ""; position: absolute; inset: -5px; border: 1px dashed rgba(92, 225, 255, .6); border-radius: 50%; animation: spin 14s linear infinite; }
+  .bot.casting .avatar { box-shadow: inset 0 0 0 1px rgba(245, 184, 61, .6), 0 0 26px rgba(92, 225, 255, .55); }
+  .bot.casting .avatar::before { border-style: solid; border-color: var(--spark) transparent var(--arcane) transparent; animation-duration: .9s; }
   .answer p, .answer ul, .answer ol, .answer table, .answer pre { margin: 0 0 10px; color: var(--text); }
   .answer > :last-child { margin-bottom: 0; }
-  .answer strong { color: var(--text); font-weight: 650; }
-  .price { padding: 0 5px; border-radius: 5px; background: var(--card); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .price.low { color: var(--green); background: color-mix(in srgb, var(--green) 13%, transparent); }
-  .price.mid { color: var(--amber); background: color-mix(in srgb, var(--amber) 13%, transparent); }
-  .price.high { color: #f87171; background: color-mix(in srgb, #f87171 13%, transparent); }
-  .answer .time { color: var(--sky); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .answer strong { color: #fff; font-weight: 650; }
+  .answer a { color: var(--spark); }
+  .price { padding: 0 6px; border-radius: 6px; background: rgba(23, 20, 58, .8); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .price.low { color: var(--green); background: rgba(74, 222, 128, .12); box-shadow: inset 0 0 0 1px rgba(74, 222, 128, .25); }
+  .price.mid { color: var(--gold); background: rgba(245, 184, 61, .12); box-shadow: inset 0 0 0 1px rgba(245, 184, 61, .25); }
+  .price.high { color: var(--rose); background: rgba(255, 107, 139, .12); box-shadow: inset 0 0 0 1px rgba(255, 107, 139, .28); }
+  .answer .time { color: var(--spark); font-variant-numeric: tabular-nums; white-space: nowrap; }
   .answer li { margin-bottom: 2px; }
   .answer table { border-collapse: collapse; font-size: 14px; display: block; overflow-x: auto; }
-  .answer th { text-align: left; padding: 6px 14px 6px 0; border-bottom: 2px solid var(--violet); }
-  .answer td { padding: 5px 14px 5px 0; border-bottom: 1px solid var(--line); }
-  .answer blockquote { margin: 0 0 10px; padding: 8px 12px; border-left: 3px solid var(--amber); border-radius: 0 8px 8px 0; background: var(--card); }
+  .answer th { text-align: left; padding: 6px 16px 6px 0; border-bottom: 1px solid var(--arcane); color: var(--arcane);
+    font: 600 13px Rajdhani, Inter, sans-serif; letter-spacing: .08em; text-transform: uppercase; }
+  .answer td { padding: 5px 16px 5px 0; border-bottom: 1px solid rgba(167, 139, 250, .14); }
+  .answer blockquote { margin: 0 0 10px; padding: 8px 12px; border-left: 3px solid var(--gold); border-radius: 0 8px 8px 0; background: rgba(245, 184, 61, .06); }
   .answer blockquote p { margin: 0; }
-  .answer code { font: 13px ui-monospace, Consolas, monospace; background: var(--card); padding: 1px 4px; border-radius: 4px; }
-  .answer.error { color: #ef4444; }
+  .answer code { font: 13px ui-monospace, Consolas, monospace; background: rgba(11, 10, 31, .8); padding: 1px 5px; border-radius: 4px; }
+  .answer.error { color: var(--rose); }
+  /* A glowing cursor at the end of an answer while it streams in. */
+  .answer.streaming > p:last-child::after, .answer.streaming > :is(ul, ol):last-child > li:last-child::after { content: ""; display: inline-block; width: 8px;
+    height: 1.05em; margin-left: 3px; vertical-align: -3px; background: var(--spark); box-shadow: 0 0 10px var(--spark); animation: caret .9s steps(2) infinite; }
   details { margin-bottom: 8px; font-size: 13px; color: var(--muted); }
   summary { cursor: pointer; width: fit-content; list-style: none; }
   summary::before { content: "▸ "; } details[open] summary::before { content: "▾ "; }
-  details.live summary { color: var(--violet); animation: pulse 1.2s infinite; }
-  details div { white-space: pre-wrap; margin-top: 6px; padding-left: 12px; border-left: 2px solid var(--violet); max-height: 240px; overflow-y: auto; }
-  .steps { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
-  .step { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
-    color: var(--c); background: color-mix(in srgb, var(--c) 14%, transparent); animation: rise .2s ease-out; }
-  .dots span { display: inline-block; width: 8px; height: 8px; margin-right: 4px; border-radius: 50%; background: var(--brand); animation: blink 1s infinite; }
-  .dots span:nth-child(2) { animation-delay: .15s; } .dots span:nth-child(3) { animation-delay: .3s; }
-  #welcome { text-align: center; padding: 5vh 0 16px; }
-  #welcome h1 { margin: 0 0 20px; font-size: clamp(26px, 5vw, 36px); font-weight: 700; letter-spacing: -.03em; line-height: 1.15;
-    color: var(--sky); }
-  .today { --SE1: #fef08a; --SE2: #facc15; --SE3: #f59e0b; --SE4: #ea580c; display: grid; grid-template-columns: auto 1fr; align-items: center;
-    gap: 20px; padding: 16px 20px; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 8px 30px rgba(0, 0, 0, .06); }
-  .today svg { height: 150px; }
-  .today path { fill: #3b3b44; stroke: var(--card); stroke-width: .6; } .today path.in { fill: var(--c); }
-  .today svg text { font-size: 15px; font-weight: 700; fill: var(--c); } .today svg line { stroke: var(--c); stroke-width: 1; }
-  .cover { margin: 0 0 12px; font-size: 14px; color: var(--muted); }
+  details.live summary { color: var(--arcane); animation: pulse 1.2s infinite; }
+  details div { white-space: pre-wrap; margin-top: 6px; padding: 6px 0 6px 12px; border-left: 2px solid var(--arcane); max-height: 240px; overflow-y: auto; }
+  .steps { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .step { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 8px; font: 600 13px Rajdhani, Inter, sans-serif; letter-spacing: .04em;
+    color: var(--c); background: color-mix(in srgb, var(--c) 12%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 45%, transparent); animation: powerup .5s ease-out; }
+  .dots { display: inline-flex; align-items: center; gap: 6px; }
+  .dots::before { content: "Casting"; margin-right: 4px; font: 600 12px Rajdhani, Inter, sans-serif; letter-spacing: .22em; text-transform: uppercase; color: var(--arcane); }
+  .dots span { width: 7px; height: 7px; border-radius: 50%; background: var(--spark); box-shadow: 0 0 10px var(--spark); animation: blink 1s infinite; }
+  .dots span:nth-child(2) { animation-delay: .15s; background: #a5b4ff; } .dots span:nth-child(3) { animation-delay: .3s; background: var(--arcane); }
+  .meta { margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(167, 139, 250, .12); font: 500 13px Rajdhani, Inter, sans-serif; letter-spacing: .04em; color: var(--muted); }
+  /* Welcome: the wizard in his magic circle, the heading, today's prices and the quick questions. */
+  #welcome { text-align: center; padding: 2vh 0 8px; }
+  .hero { position: relative; height: 296px; }
+  .hero::before { content: ""; position: absolute; left: 50%; top: 3%; height: 94%; aspect-ratio: 1; translate: -50%; border-radius: 50%;
+    background: radial-gradient(closest-side, rgba(92, 225, 255, .45), rgba(167, 139, 250, .22) 45%, transparent); animation: aura 3s ease-in-out infinite alternate; }
+  .hero .circle { position: absolute; left: 50%; top: 50%; width: 296px; height: 296px; transform: translate(-50%, -50%); }
+  .hero .wizard { position: absolute; left: 50%; bottom: 0; width: 230px; transform: translateX(-50%);
+    filter: drop-shadow(0 0 16px rgba(92, 225, 255, .45)); }
+  /* December: the painted Santa wizard stands in front of the drawn one, his snowflake where the staff's tip is. */
+  .xmas .hero .wizard { visibility: hidden; } .mage { position: absolute; left: 50%; bottom: 10px; height: 290px; translate: -50%; filter: drop-shadow(0 0 14px rgba(92, 225, 255, .35)); }
+  .htree { position: absolute; bottom: 0; left: calc(50% - 390px); height: 300px; z-index: -1; transform: scaleX(-1); } .htree.right { left: auto; right: calc(50% - 390px); transform: none; }
+  .xmas .avatar .wizard { visibility: hidden; } .xmas .avatar { background: url(/art/face.webp) center / cover; }
+  .hero:hover .wizard .eyes { animation-duration: 5s, .3s; } .hero:hover .wizard .halo { animation-duration: .6s; }
+  .circle .ring { fill: none; stroke-width: 1.2; }
+  .circle .gold { stroke: rgba(245, 184, 61, .75); } .circle .faint { stroke: rgba(167, 139, 250, .3); } .circle .arcane { stroke: rgba(167, 139, 250, .8); }
+  .circle .spark { stroke: var(--spark); stroke-width: 2.5; stroke-linecap: round; }
+  .circle .glyphs { fill: none; stroke: #8ff0ff; stroke-width: 1.4; opacity: .8; }
+  .circle .orbit { fill: none; stroke: rgba(92, 225, 255, .22); }
+  .circle .electron { fill: #c9f7ff; filter: drop-shadow(0 0 4px var(--spark)); }
+  .circle .spin { transform-box: fill-box; transform-origin: center; animation: spin 60s linear infinite; }
+  .circle .back { animation-duration: 90s; animation-direction: reverse; } .circle .back2 { animation-duration: 70s; }
+  .circle .mid { animation-duration: 40s; } .circle .fast { animation-duration: 9s; }
+  .circle .glyphs2 { fill: none; stroke: var(--gold); stroke-width: 1.2; opacity: .85; }
+  .circle .crackle path { fill: none; stroke: #e6fcff; stroke-width: 1.8; stroke-linejoin: round; animation: flick 1.4s steps(1) infinite; }
+  .circle .crackle path:nth-child(2n) { animation-delay: .45s; } .circle .crackle path:nth-child(3n) { animation-delay: .9s; }
+  .circle .floorring { fill: none; stroke: #ff7ad9; stroke-width: 1.6; } .circle .dash { animation: dash 6s linear infinite; }
+  #welcome h1 { margin: 0 0 22px; font: 700 clamp(28px, 4.6vw, 44px)/1.15 Cinzel, serif; letter-spacing: .02em; filter: drop-shadow(0 0 22px rgba(245, 184, 61, .45)); }
+  /* Today's prices: a panel with a light running round its edge, HUD corners and a scan line. */
+  .today { position: relative; display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 22px; padding: 18px 22px; text-align: left; border-radius: 8px;
+    border: 1px solid transparent; box-shadow: 0 16px 40px rgba(4, 3, 20, .5), 0 0 40px rgba(92, 225, 255, .12), 0 0 80px rgba(167, 139, 250, .1); animation: orbit 8s linear infinite;
+    background: linear-gradient(#100d2c, #100d2c) padding-box, conic-gradient(from var(--spin), var(--edge) 0 55%, var(--spark) 72%, #fff 76%, var(--arcane) 82%, var(--edge) 94%) border-box; }
+  .today::before { content: ""; position: absolute; inset: -5px; pointer-events: none; --b: linear-gradient(var(--spark), var(--spark));
+    background: var(--b) 0 0 / 14px 2px, var(--b) 0 0 / 2px 14px, var(--b) 100% 0 / 14px 2px, var(--b) 100% 0 / 2px 14px,
+      var(--b) 0 100% / 14px 2px, var(--b) 0 100% / 2px 14px, var(--b) 100% 100% / 14px 2px, var(--b) 100% 100% / 2px 14px; background-repeat: no-repeat; }
+  .today::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; animation: scan 6s ease-in-out infinite;
+    background: linear-gradient(transparent, rgba(92, 225, 255, .1) 50%, transparent) 0 -80% / 100% 45% no-repeat; }
+  .drift { position: absolute; left: 12px; right: 12px; top: -8px; height: 13px; pointer-events: none; border-radius: 6px 6px 3px 3px; filter: drop-shadow(0 2px 2px rgba(0, 0, 0, .35));
+    background: linear-gradient(#fff, #eceaff) 0 100% / 100% 5px no-repeat, radial-gradient(7px 6px at 50% 100%, #fff 96%, transparent) 0 100% / 23px 7px repeat-x,
+      radial-gradient(11px 8px at 50% 100%, #f6f5ff 96%, transparent) 7px 100% / 31px 9px repeat-x, radial-gradient(15px 11px at 50% 100%, #fff 96%, transparent) 15px 100% / 53px 13px repeat-x; }
+  .today > svg { height: 150px; overflow: visible; }
+  .today > svg path { fill: #2a2560; stroke: #0b0a1f; stroke-width: .6; }
+  .today > svg path.in { fill: color-mix(in srgb, var(--c) 62%, #0b0a1f); stroke: var(--c); stroke-width: .8; animation: zone 4s ease-in-out infinite; }
+  .today path.in:nth-of-type(2) { animation-delay: .5s; } .today path.in:nth-of-type(3) { animation-delay: 1s; } .today path.in:nth-of-type(4) { animation-delay: 1.5s; }
+  .today svg text { font: 700 15px Rajdhani, Inter, sans-serif; letter-spacing: .06em; fill: var(--c); } .today svg line { stroke: var(--c); stroke-width: 1; opacity: .7; }
+  .until { margin: 0 0 14px; font-size: 14px; color: var(--text); }
   .zones { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px 20px; }
-  .today .label { display: block; font-size: 12px; font-weight: 600; color: var(--c); text-transform: uppercase; letter-spacing: .04em; }
-  .today b { font-size: 24px; font-weight: 700; letter-spacing: -.02em; }
+  .today .label { display: block; font: 700 13px Rajdhani, Inter, sans-serif; letter-spacing: .16em; color: var(--c); text-transform: uppercase; }
+  .today b { font: 700 34px/1.1 Rajdhani, Inter, sans-serif; color: #fff; font-variant-numeric: tabular-nums; text-shadow: 0 0 18px color-mix(in srgb, var(--c) 70%, transparent); }
   .today .unit { margin-left: 4px; font-size: 13px; color: var(--muted); }
   .today small { display: block; font-size: 12px; color: var(--muted); }
-  .chips { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 16px; text-align: left; }
-  .chips button { display: flex; align-items: center; gap: 12px; border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 14px;
-    padding: 12px 14px; font: inherit; font-size: 14px; text-align: left; cursor: pointer; transition: transform .15s, border-color .15s, box-shadow .15s; }
-  .chips button:hover { transform: translateY(-2px); border-color: var(--c); box-shadow: 0 6px 18px color-mix(in srgb, var(--c) 25%, transparent); }
-  .chips b { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 10px; color: var(--c);
-    background: color-mix(in srgb, var(--c) 15%, transparent); }
-  .until { margin: 18px 0 0; font-size: 14px; color: #b91c1c; }
-  footer { padding-bottom: 14px; }
+  .chips { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 16px; text-align: left; }
+  .chips button { position: relative; overflow: hidden; display: flex; align-items: center; gap: 14px; padding: 13px 16px; border: 1px solid var(--edge); border-radius: 14px;
+    background: rgba(18, 15, 48, .8); color: var(--text); font: inherit; font-size: 14.5px; text-align: left; cursor: pointer;
+    box-shadow: 0 0 24px rgba(167, 139, 250, .1); transition: transform .2s, border-color .2s, box-shadow .2s; }
+  .chips button::after { content: ""; position: absolute; inset: 0; pointer-events: none; transition: background-position .8s;
+    background: linear-gradient(110deg, transparent 35%, rgba(255, 255, 255, .13) 50%, transparent 65%) 150% 0 / 250% 100% no-repeat; }
+  .chips button:hover { transform: translateY(-3px); border-color: var(--c);
+    box-shadow: 0 12px 30px color-mix(in srgb, var(--c) 22%, transparent), inset 0 0 0 1px color-mix(in srgb, var(--c) 35%, transparent); }
+  .chips button:hover::after { background-position: -50% 0; }
+  .chips b { display: grid; place-items: center; width: 40px; height: 40px; flex: none; color: var(--c); clip-path: polygon(25% 4%, 75% 4%, 100% 50%, 75% 96%, 25% 96%, 0 50%);
+    background: linear-gradient(160deg, color-mix(in srgb, var(--c) 38%, transparent), color-mix(in srgb, var(--c) 8%, transparent)); }
+  .chips b svg { filter: drop-shadow(0 0 4px currentColor); }
+  /* Wide screens: the quick questions stay fixed at the bottom of the empty space left and right of the page while the
+     chat scrolls, both columns ending level with the input box: the first four (cheap times, using electricity) on the
+     left, the other four (prices, the forecast) on the right. --side is their width: the space between the chat list
+     (284px) and the page (952px), less some room. */
+  @media (min-width: 1670px) and (min-height: 760px) {
+    .chips { --side: min(260px, calc((100vw - 1236px) / 2 - 36px)); position: fixed; z-index: 2; bottom: 20px; left: 284px; right: 0; margin: 0;
+      padding: 0 calc(((100vw - 1236px) / 2 - var(--side)) / 2); grid-template-columns: var(--side) 1fr var(--side); grid-auto-flow: row dense;
+      gap: 16px 0; pointer-events: none; }
+    .chips button { pointer-events: auto; gap: 12px; padding: 16px 14px; border-radius: 14px; font-size: 14px; }
+    .chips button b { width: 34px; height: 34px; } .chips button b svg { width: 17px; height: 17px; }
+    .chips button:nth-child(-n+4) { grid-column: 1; } .chips button:nth-child(n+5) { grid-column: 3; } }
+  /* The input row. */
+  footer { padding: 6px 0 16px; }
   [hidden] { display: none !important; }
   .inputrow { display: flex; align-items: flex-end; gap: 8px; } .inputrow form { flex: 1; }
   .demo { position: relative; }
-  #demoBtn { width: 54px; height: 54px; border-radius: 16px; cursor: pointer; }
-  #demoBtn[aria-expanded="true"] { color: var(--sky); border-color: var(--sky); transform: none; }
+  #demoBtn { width: 56px; height: 56px; border-radius: 18px; }
+  #demoBtn[aria-expanded="true"] { color: var(--spark); border-color: var(--spark); }
+  .menu, .demopanel { border: 1px solid var(--edge); border-radius: 14px; background: rgba(14, 12, 40, .97); box-shadow: 0 20px 50px rgba(0, 0, 0, .55), 0 0 30px rgba(92, 225, 255, .06); }
   .demopanel { position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 5; display: grid; gap: 2px; width: min(480px, calc(100vw - 32px));
-    max-height: calc(100dvh - 180px); overflow-y: auto;
-    padding: 10px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 12px 40px rgba(0, 0, 0, .5); }
+    max-height: calc(100dvh - 180px); overflow-y: auto; padding: 10px; }
   .demopanel p { margin: 2px 8px 6px; font-size: 12px; }
-  .demopanel button { padding: 8px 10px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; font-size: 14px;
-    text-align: left; cursor: pointer; }
-  .demopanel button:hover { background: color-mix(in srgb, var(--sky) 10%, transparent); }
+  .demopanel button { padding: 8px 10px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+  .demopanel button:hover, .menu button:hover { background: rgba(92, 225, 255, .1); }
   .picker { position: relative; flex: none; }
-  .pill { display: inline-flex; align-items: center; gap: 6px; height: 38px; padding: 0 10px; flex: none; border: 1px solid color-mix(in srgb, var(--gold) 35%, transparent);
-    border-radius: 12px; background: color-mix(in srgb, var(--gold) 12%, transparent); color: #fcd34d; font: inherit; font-size: 13px; font-weight: 500;
-    white-space: nowrap; cursor: pointer; user-select: none; transition: background .15s; }
-  .inputrow > .picker .pill { height: 54px; min-width: 54px; justify-content: center; border-radius: 16px; }
-  .pill:hover { background: color-mix(in srgb, var(--gold) 22%, transparent); }
-  .pill:has(input:checked) { background: var(--gold); border-color: var(--gold); color: #1a1406; } .pill input { display: none; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; flex: none; border: 1px solid rgba(245, 184, 61, .35); border-radius: 12px;
+    background: rgba(245, 184, 61, .08); color: #ffd98a; font: 600 14px Rajdhani, Inter, sans-serif; letter-spacing: .04em; white-space: nowrap; cursor: pointer;
+    user-select: none; transition: background .2s, box-shadow .2s; }
+  .inputrow > .picker .pill { height: 56px; min-width: 56px; justify-content: center; border-radius: 18px; }
+  .pill:hover { background: rgba(245, 184, 61, .16); box-shadow: 0 0 14px rgba(245, 184, 61, .25); }
+  .pill:has(input:checked) { background: linear-gradient(135deg, #ffe9a6, var(--gold)); border-color: var(--gold); color: #1d1405; box-shadow: 0 0 16px rgba(245, 184, 61, .5); }
+  .pill input { display: none; }
   form .menu { left: auto; right: 0; } .volmenu { width: auto; padding: 12px; } .volmenu input { width: 140px; }
-  .nemotron::before, .openai::before { content: ""; width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--green); }
-  .openai::before { background: var(--sky); }
-  .menu { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 10; width: 250px; max-height: 360px; overflow-y: auto; padding: 6px;
-    border: 1px solid var(--line); border-radius: 12px; background: var(--card); box-shadow: 0 12px 32px rgba(0, 0, 0, .45); }
-  .mgroup { padding: 8px 10px 4px; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+  .nemotron::before, .openai::before { content: ""; width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .openai::before { background: var(--spark); box-shadow: 0 0 8px var(--spark); }
+  .menu { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 10; width: 250px; max-height: 360px; overflow-y: auto; padding: 6px; }
+  .mgroup { padding: 8px 10px 4px; font: 700 12px Rajdhani, Inter, sans-serif; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
   .menu button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px; border: 0; border-radius: 8px; background: none;
     color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
-  .menu button:hover { background: color-mix(in srgb, var(--line) 55%, transparent); }
-  .menu button.on { background: color-mix(in srgb, var(--sky) 14%, transparent); font-weight: 600; }
-  .meta { margin-top: 6px; font-size: 12px; color: var(--muted); }
-  form { display: flex; align-items: flex-end; gap: 8px; padding: 8px 8px 8px 16px; border: 1px solid var(--line); border-radius: 18px; background: var(--card);
-    transition: border-color .15s, box-shadow .15s; }
-  form:focus-within { border-color: var(--violet); box-shadow: 0 0 0 4px color-mix(in srgb, var(--violet) 18%, transparent); }
-  textarea { flex: 1; resize: none; border: 0; outline: 0; background: none; color: var(--text); font: inherit; padding: 6px 0; max-height: 160px; box-sizing: border-box; scrollbar-width: none; }
-  #send { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border: 0; border-radius: 12px; background: var(--gold); color: #1a1406;
-    cursor: pointer; transition: transform .1s, opacity .15s; }
-  #send:hover:not(:disabled) { transform: scale(1.06); }
-  #send:disabled { opacity: .35; cursor: default; }
-  #mic { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border: 0; border-radius: 12px; background: none; color: var(--muted); cursor: pointer; }
-  #mic:hover { color: var(--text); }
-  #mic.rec { background: var(--brand); color: #1a1406; } #mic.listen { animation: pulse 1.2s infinite; }
-  #mute { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border: 0; border-radius: 12px; background: none; color: var(--muted); cursor: pointer; }
-  #mute:hover { color: var(--text); } #mute.on { color: var(--brand); }
-  #side { position: fixed; inset: 12px auto 12px 12px; z-index: 20; display: flex; flex-direction: column; gap: 8px; width: 260px; box-sizing: border-box; }
+  .menu button.on { background: rgba(167, 139, 250, .18); font-weight: 600; }
+  /* The input box: a light runs round its edge while you type. */
+  form { --hot: var(--edge); --hot2: var(--edge); display: flex; align-items: flex-end; gap: 8px; padding: 8px 8px 8px 18px; border: 1px solid transparent; border-radius: 20px;
+    background: linear-gradient(#120f33, #0e0b28) padding-box, conic-gradient(from var(--spin), var(--edge) 0 60%, var(--hot) 75%, var(--hot2) 84%, var(--edge) 95%) border-box;
+    box-shadow: 0 10px 40px rgba(4, 3, 18, .55); transition: box-shadow .2s; animation: orbit 5s linear infinite paused; }
+  form:focus-within { --hot: var(--spark); --hot2: var(--arcane); animation-play-state: running; box-shadow: 0 10px 40px rgba(4, 3, 18, .55), 0 0 0 4px rgba(92, 225, 255, .1), 0 0 34px rgba(92, 225, 255, .16); }
+  textarea { flex: 1; resize: none; border: 0; outline: 0; background: none; color: var(--text); font: inherit; padding: 8px 0; max-height: 160px; box-sizing: border-box; scrollbar-width: none; }
+  textarea::placeholder { color: #7f79b8; }
+  #send { display: grid; place-items: center; width: 40px; height: 40px; flex: none; border: 0; border-radius: 12px; color: #1d1405; cursor: pointer;
+    background: linear-gradient(135deg, #ffe9a6, var(--gold) 50%, #d58a14); box-shadow: 0 0 18px rgba(245, 184, 61, .45); transition: transform .15s, box-shadow .2s, opacity .2s, filter .2s; }
+  #send:hover:not(:disabled) { transform: translateY(-1px) scale(1.06); box-shadow: 0 0 28px rgba(245, 184, 61, .75); }
+  #send:disabled { opacity: .35; filter: grayscale(.6); box-shadow: none; cursor: default; }
+  /* The voice button is a plasma orb: it lights up in a voice session, glows with your voice (--lvl, 0 to 1) and turns violet while an answer is read. */
+  #mic { position: relative; display: grid; place-items: center; width: 40px; height: 40px; flex: none; border: 1px solid rgba(92, 225, 255, .35); border-radius: 50%; cursor: pointer;
+    color: var(--spark); background: radial-gradient(circle at 35% 30%, #3a2fa0, #120d3a 70%); transition: box-shadow .1s, background .3s, color .3s; }
+  #mic:hover { box-shadow: 0 0 16px rgba(92, 225, 255, .45); }
+  #mic.rec { color: #03222c; border-color: transparent; background: radial-gradient(circle at 35% 30%, #fff, #b9f6ff 25%, var(--spark) 55%, #1b8fb8 85%);
+    box-shadow: 0 0 calc(14px + var(--lvl, 0) * 34px) rgba(92, 225, 255, calc(.55 + var(--lvl, 0) * .4)); }
+  #mic.listen::after { content: ""; position: absolute; inset: -4px; border: 2px solid var(--spark); border-radius: 50%; animation: ring 1.4s ease-out infinite; }
+  .talking #mic.rec { background: radial-gradient(circle at 35% 30%, #fff, #e3d8ff 25%, var(--arcane) 55%, #5b3fc4 85%); box-shadow: 0 0 26px rgba(167, 139, 250, .7); }
+  #mute { display: grid; place-items: center; width: 40px; height: 40px; flex: none; border: 0; border-radius: 12px; background: none; color: var(--muted); cursor: pointer; }
+  #mute:hover { color: var(--text); } #mute.on { color: var(--rose); }
+  #side { position: fixed; inset: 14px auto 12px 12px; z-index: 20; display: flex; flex-direction: column; gap: 8px; width: 260px; box-sizing: border-box; }
   #side .ghost { justify-content: center; } #clear { color: var(--muted); }
-  #chats { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 2px; overflow-y: auto; }
-  .chat { display: flex; align-items: center; border-radius: 8px; }
-  .chat:hover, .chat.on { background: color-mix(in srgb, var(--sky) 10%, transparent); }
+  #chats { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 4px; overflow-y: auto; }
+  .chat { display: flex; align-items: center; border: 1px solid transparent; border-radius: 10px; transition: background .2s, border-color .2s; }
+  .chat:hover { background: rgba(92, 225, 255, .07); border-color: rgba(92, 225, 255, .18); }
+  .chat.on { background: rgba(167, 139, 250, .14); border-color: rgba(167, 139, 250, .35); box-shadow: inset 2px 0 0 var(--spark); }
   .chat button { border: 0; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
   .chat .open { flex: 1; min-width: 0; padding: 7px 10px; font-size: 13px; }
   .chat .open span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .chat small { font-size: 12px; color: var(--muted); }
-  .chat .del { padding: 6px 10px; font-size: 18px; color: var(--muted); } .chat .del:hover { color: #f87171; }
+  .chat small { font: 500 12px Rajdhani, Inter, sans-serif; letter-spacing: .04em; color: var(--muted); }
+  .chat .del { padding: 6px 10px; font-size: 18px; color: var(--muted); } .chat .del:hover { color: var(--rose); }
   #sideBtn { display: none; }
-  /* Wide screens: the sidebar's New chat sits in line with the header buttons, so the header's own one is hidden. */
-  @media (min-width: 1100px) { body { padding-left: 284px; } #new { display: none; }
-    header { margin-left: -284px; padding-left: 284px; } #newSide { margin-bottom: 8px; } .wrap { max-width: 1000px; padding: 0 24px; } }
+  /* Wide screens: the sidebar sits under the header, New chat at the header's left end and Docs by the gears. */
+  @media (min-width: 1100px) { body { padding-left: 284px; } #vortex { left: calc(50% + 142px); } #side { top: 96px; }
+    header { margin-left: -284px; padding-left: 284px; } .wrap { max-width: 1000px; padding: 0 24px; }
+    header .wrap { position: static; } header nav { display: contents; } header nav > :is(#new, #rules) { position: absolute; top: 13px; }
+    #new { left: 150px; height: 38px; padding: 0 12px; font-size: 13px; } #rules { right: 150px; } #set { display: none; } }
+  /* December on wide screens: the painted bar (art/), its two ends and the name over a plain strip of the frame. Its
+     buttons are painted too, so New chat, Docs and Settings lie over them, see-through, and glow on hover. --u is one
+     pixel of the painting (456 high). */
+  .painted { display: none; }
+  @media (min-width: 1100px) {
+    .xmas header { --nh: 128px; --u: calc(var(--nh) / 456); height: var(--nh); background: url(/art/nav-fill.webp) 0 0 / auto 100% repeat-x; box-shadow: none; }
+    .xmas header::after, .xmas header :is(.bar, .brand, .lights), .xmas .gearlink svg { display: none; }
+    .xmas .painted { display: block; position: absolute; inset: 0; pointer-events: none; }
+    .painted img { position: absolute; top: 0; height: 100%; }
+    .painted .l { left: 0; mask-image: linear-gradient(90deg, #000 92%, transparent); }
+    .painted .c { left: 50%; translate: -50%; mask-image: linear-gradient(90deg, transparent, #000 6% 94%, transparent); }
+    .painted .r { right: 0; mask-image: linear-gradient(270deg, #000 94%, transparent); }
+    .xmas :is(#new, #rules, .gearlink) { position: absolute; z-index: 1; padding: 0; border: 0; border-radius: calc(30 * var(--u)); background: none; box-shadow: none;
+      transition: box-shadow .2s, background .2s; }
+    .xmas :is(#new, #rules) > *, .xmas :is(#new, #rules)::before { display: none; }
+    .xmas :is(#new, #rules, .gearlink):is(:hover, :focus-visible) { background: rgba(255, 236, 170, .08); box-shadow: 0 0 18px rgba(243, 208, 107, .55); outline: 0; filter: none; }
+    .xmas #new { left: calc(420 * var(--u)); top: calc(180 * var(--u)); width: calc(570 * var(--u)); height: calc(128 * var(--u)); }
+    .xmas #rules { right: calc(600 * var(--u)); top: calc(178 * var(--u)); width: calc(352 * var(--u)); height: calc(124 * var(--u)); border-radius: 999px; }
+    .xmas .gearlink { right: calc(418 * var(--u)); top: calc(172 * var(--u)); width: calc(134 * var(--u)); height: calc(136 * var(--u)); }
+    .xmas #side { top: 140px; } .xmas #vortex { top: 128px; } }
   @media (max-width: 1099px) { #side:not(.open) { display: none; } #sideBtn { display: inline-flex; }
-    #side { padding: 10px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; } }
-  @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
-  @keyframes blink { 0%, 80%, 100% { opacity: .25; transform: scale(.8); } 40% { opacity: 1; transform: scale(1); } }
+    #side { padding: 10px; border: 1px solid var(--edge); border-radius: 18px; background: rgba(14, 12, 40, .96); backdrop-filter: blur(14px); } }
+  /* The mage's moves (mascot.js has his parts): the newest answer's mage and the one on the welcome screen move. */
+  .wizard :is(.eyes, .halo, .mouth, .hat, .locks, .tails, .scarf) { transform-box: fill-box; transform-origin: center; }
+  .wizard.head .staff, .wizard.head .orb { display: none; }
+  .hero .wizard .bob { animation: bob 3.2s ease-in-out infinite alternate; }
+  .wizard .eyes { animation: blinkeye 5s infinite, glow 1.8s ease-in-out infinite alternate; }
+  .wizard .hat { transform-origin: 50% 100%; animation: tilt 5s ease-in-out infinite alternate; }
+  .wizard .locks { transform-origin: 100% 0; animation: wind 2.6s ease-in-out infinite alternate; }
+  .wizard .tails, .wizard .scarf { transform-origin: 100% 0; animation: flutter 1.3s ease-in-out infinite alternate; }
+  .wizard .scarf { animation-duration: .7s; }
+  .wizard .led { animation: led 2.2s infinite; }
+  .wizard .led:nth-child(2) { animation-delay: .2s; } .wizard .led:nth-child(3) { animation-delay: .4s; }
+  .wizard .led:nth-child(4) { animation-delay: .6s; } .wizard .led:nth-child(5) { animation-delay: .8s; }
+  .wizard .halo { animation: halo 2.4s ease-in-out infinite; }
+  .wizard :is(.arcs, .coil) path { animation: flick 1.1s steps(1) infinite; }
+  .wizard :is(.arcs, .coil) path:nth-child(2) { animation-delay: .35s; } .wizard :is(.arcs, .coil) path:nth-child(3) { animation-delay: .7s; }
+  .wizard .rim { animation: pulse 2.4s ease-in-out infinite; }
+  .wizard .traces { stroke-dasharray: 3 4; animation: flow 1s linear infinite; }
+  .wizard .nodes circle { animation: pulse 2s infinite; } .wizard .nodes circle:nth-child(odd) { animation-delay: 1s; }
+  .casting .wizard .led, .casting .wizard .halo { animation-duration: .7s; }
+  .casting .wizard .eyes { animation-duration: 5s, .35s; }
+  .talking .hero .wizard .mouth, .talking .bot:last-child .wizard .mouth { animation: talk .16s ease-in-out infinite alternate; }
+  .bot:not(:last-child) .wizard * { animation: none !important; }
+  @keyframes materialize { from { opacity: 0; transform: translateX(var(--from, 0)); filter: blur(6px); } }
+  @keyframes powerup { from { opacity: 0; transform: scale(.85); filter: brightness(2.2); } }
+  @keyframes blink { 0%, 80%, 100% { opacity: .25; transform: scale(.75); } 40% { opacity: 1; transform: scale(1.1); } }
   @keyframes pulse { 50% { opacity: .35; } }
-  @keyframes charge { to { background-position: 0 100%; } }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes orbit { to { --spin: 360deg; } }
+  @keyframes current { to { background-position: 170% 0; } }
+  @keyframes shine { 0%, 55% { background-position: 100% 0; } 100% { background-position: 0 0; } }
+  @keyframes scan { 0% { background-position: 0 -80%; } 55%, 100% { background-position: 0 180%; } }
+  @keyframes zone { 50% { fill: color-mix(in srgb, var(--c) 92%, #fff); } }
+  @keyframes caret { 50% { opacity: 0; } }
+  @keyframes aura { to { transform: scale(1.12); opacity: .7; } }
+  @keyframes swirl { from { transform: scaleY(.42) rotate(0deg); } to { transform: scaleY(.42) rotate(360deg); } }
+  @keyframes breathe { to { opacity: .8; } }
+  @keyframes dash { to { stroke-dashoffset: -110; } }
+  @keyframes ring { from { opacity: .8; transform: scale(1); } to { opacity: 0; transform: scale(1.7); } }
+  @keyframes bob { to { transform: translateY(-6px); } }
+  @keyframes blinkeye { 0%, 92%, 100% { transform: scaleY(1); } 95% { transform: scaleY(.1); } }
+  @keyframes tilt { from { transform: rotate(-2deg); } to { transform: rotate(2.5deg); } }
+  @keyframes led { 0%, 100% { opacity: .2; } 35%, 65% { opacity: 1; } }
+  @keyframes halo { 50% { transform: scale(1.18); opacity: .7; } }
+  @keyframes flick { 0% { opacity: 1; } 25% { opacity: 0; } 50% { opacity: .8; } 75% { opacity: 0; } }
+  @keyframes flow { to { stroke-dashoffset: -14; } }
+  @keyframes wind { from { transform: rotate(-2deg); } to { transform: rotate(3deg) skewY(2deg); } }
+  @keyframes flutter { from { transform: rotate(-3deg) skewX(3deg); } to { transform: rotate(3deg) skewX(-4deg); } }
+  @keyframes glow { from { opacity: .7; } }
+  @keyframes talk { to { stroke-width: 3.4px; } }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } .circle .electron { display: none; } }
+  /* The lite page, for computers that cannot keep up (sky.js adds class lite): the animations that repaint every frame stop,
+     the vortex stands still, and the glow filters over moving parts go; the sky's canvas, fades and hovers stay. */
+  .lite :is(header, .today)::after, .lite .hero::before, .lite :is(#vortex, .name, #welcome h1, .today, .today *, .circle *, .wizard *) { animation: none !important; }
+  .lite :is(.hero .wizard, #welcome h1) { filter: none; }
   @media (max-width: 560px) { .zones { grid-template-columns: 1fr 1fr; } .chips { grid-template-columns: 1fr; }
+    .hero { height: 236px; } .hero .circle { width: 230px; height: 230px; } .hero .wizard { width: 184px; } .mage { height: 232px; bottom: 8px; } .htree { display: none; }
     form { flex-wrap: wrap; } #text { flex-basis: 100%; } form > .picker:first-of-type { margin-left: auto; }
-    .brand span:not(.logo), #llmName { display: none; } .today svg { height: 110px; } #new span { display: none; } }
+    #llmName { display: none; } .today > svg { height: 110px; } #new span { display: none; }
+    .today > div { display: contents; } .today .zones { grid-column: 1 / -1; } .today .until { margin: 0; }
+    .inputrow > .picker .pill, #demoBtn { width: 46px; min-width: 46px; height: 48px; border-radius: 14px; } #volPct { display: none; }
+    form { gap: 6px; padding-left: 12px; } .pill { padding: 0 9px; } }
 </style>
 </head>
 <body>
+${DEFS}
+${SKY}
+<div class="forest xmas-only" aria-hidden="true"><img class="trees" src="/art/trees-right.webp" alt=""></div>
 <aside id="side">
-  <button class="ghost" id="newSide">{PLUS}<span>New chat</span></button>
   <div id="chats"></div>
   <button class="ghost" id="clear">Clear all chats</button>
 </aside>
-<header><div class="wrap">
-  <div class="brand"><button class="ghost" id="sideBtn" aria-label="Chats" title="Chats">{LIST}</button><span class="logo">{BOLT}</span><span>Electrosave</span></div>
+<header><div class="bar" aria-hidden="true"></div><div class="painted"><img class="l" src="/art/nav-left.webp" alt=""><img class="c" src="/art/nav-centre.webp" alt="Electrosave"><img class="r" src="/art/nav-right.webp" alt=""></div>
+<a class="gearlink" href="/settings" aria-label="Settings" title="Settings">${GEARS}</a><div class="wrap">
+  <button class="ghost" id="sideBtn" aria-label="Chats" title="Chats">{LIST}</button>
+  <div class="brand"><span class="logo">${HAT}</span>${SANTA}<span class="name">Electrosave${SWIRL}</span></div>
   <nav>
-    <button class="ghost" id="rules">Docs</button>
-    <button class="ghost" id="new">{PLUS}<span>New chat</span></button>
-    <a class="icon" href="/settings" aria-label="Settings" title="Settings">{GEAR}</a>
+    <button class="ghost gilt" id="rules" aria-label="Docs">${SCROLL}<span>Docs</span></button>
+    <button class="ghost magic" id="new" aria-label="New chat">${HAT_ICON}{PLUS}<span>New chat</span>${WAND}</button>
+    <a class="icon gilt" id="set" href="/settings" aria-label="Settings" title="Settings">{GEAR}</a>
   </nav>
-</div></header>
+</div><div class="lights xmas-only" aria-hidden="true"></div></header>
 <dialog id="rulesBox"><div class="dhead"><b>Docs: what the assistant can answer, and its rules</b><button class="ghost" id="close">Close</button></div>
   <div id="rulesList">Loading…</div></dialog>
 <div id="log"><div class="wrap" id="thread">
   <div id="welcome">
+    <div class="hero" aria-hidden="true">${CIRCLE}${wizard("full")}<img class="mage xmas-only" src="/art/mage.webp" alt=""><img class="htree xmas-only" src="/art/trees-right.webp" alt=""><img class="htree right xmas-only" src="/art/trees-right.webp" alt=""></div>
     <h1>When is electricity cheapest?</h1>
-    <section class="today">{MAP}
-      <div><p class="cover">{COVERAGE}</p><div class="zones" id="zones"></div></div>
+    <section class="today"><span class="drift xmas-only" aria-hidden="true"></span><span class="deco xmas-only" aria-hidden="true"><img class="corner" src="/art/corner.webp" alt=""><img class="corner right" src="/art/corner.webp" alt=""></span>{MAP}
+      <div><p class="until" id="until" hidden></p><div class="zones" id="zones"></div></div>
     </section>
     <div class="chips">
+      <button style="--c: var(--green)"><b>{MOON}</b>When is electricity cheapest today?</button>
       <button style="--c: var(--green)"><b>{MOON}</b>When is electricity cheapest tomorrow?</button>
-      <button style="--c: var(--amber)"><b>{BOLT}</b>What does electricity cost right now?</button>
-      <button style="--c: var(--violet)"><b>{CHART}</b>What is the price forecast for the next 24 hours?</button>
-      <button style="--c: var(--cyan)"><b>{PLUG}</b>When should I charge my car tonight?</button>
+      <button style="--c: var(--spark)"><b>{PLUG}</b>When should I charge my car tonight?</button>
+      <button style="--c: var(--spark)"><b>{PLUG}</b>When should I run the dishwasher?</button>
+      <button style="--c: var(--gold)"><b>{BOLT}</b>What does electricity cost right now?</button>
+      <button style="--c: var(--gold)"><b>{BOLT}</b>Does the price include VAT and fees?</button>
+      <button style="--c: var(--arcane)"><b>{CHART}</b>What is the price forecast for the next 24 hours?</button>
+      <button style="--c: var(--arcane)"><b>{CHART}</b>Will electricity be cheaper tomorrow than today?</button>
     </div>
-    <p class="until" id="until" hidden></p>
   </div>
 </div></div>
 <footer><div class="wrap">
@@ -1634,8 +1877,8 @@ ${BASE_CSS}
     <div id="llmMenu" class="menu" role="listbox" hidden>{LLM_OPTIONS}</div></div>
   <div class="demo"><button type="button" class="icon" id="demoBtn" aria-expanded="false" aria-label="Common questions" title="Common questions">{LIST}</button>
     <div class="demopanel" id="demoPanel" hidden><p>Common questions: click one to put it in the chat.</p></div></div>
-  <form id="form"><textarea id="text" rows="1" placeholder="Ask about electricity prices…"></textarea>
-    <label class="pill" id="fastPill" title="Semantic similarity off · Reasoning on"><input type="checkbox" id="fast">Fast</label>
+  <form id="form"><span class="deco xmas-only" aria-hidden="true"><img class="corner" src="/art/corner.webp" alt=""></span><textarea id="text" rows="1" placeholder="Ask the wizard about prices…"></textarea>
+    <label class="pill" id="fastPill" title="Semantic similarity on · Reasoning off"><input type="checkbox" id="fast" checked autocomplete="off">Fast</label>
     <div class="picker" id="volBox"><button type="button" class="pill" id="volBtn" aria-label="Voice volume" title="Voice volume"><span id="volPct"></span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg></button>
       <div class="menu volmenu" id="volMenu" hidden><input type="range" id="volume" min="0" max="1" step="0.05" value="0.7" aria-label="Voice volume"></div></div>
     <button type="button" id="mute" aria-label="Mute microphone" title="Mute microphone" aria-pressed="false" hidden><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/><path class="slash" d="M4 4l16 16" visibility="hidden"/></svg></button>
@@ -1648,16 +1891,16 @@ ${BASE_CSS}
 <script>
 const $ = (id) => document.getElementById(id);
 const thread = $("thread"), log = $("log"), text = $("text"), send = $("send"), form = $("form");
-const BOLT = document.querySelector(".logo").innerHTML;
+const BOLT = '{BOLT}', AVATAR = ${JSON.stringify(wizard("head"))};
 let messages = [], busy = false;
 
 const scroll = () => { log.scrollTop = log.scrollHeight; };
 const grow = () => { text.style.height = "auto"; text.style.height = text.scrollHeight + "px"; send.disabled = busy || !text.value.trim(); };
 const STEP = {
   get_prices: (a) => ["Checked prices" + (a.date ? " for " + a.date : ""), "var(--green)"],
-  forecast_prices: (a) => ["Loaded the forecast" + (a.model ? " (" + a.model + ")" : ""), "var(--violet)"],
-  get_weather_forecast: (a) => ["Checked the weather forecast" + (a.date ? " for " + a.date : ""), "var(--cyan)"],
-  get_history: (a) => ["Looked up " + (a.measures || ["price"]).join(", ") + " for " + a.from + (a.to && a.to !== a.from ? " to " + a.to : ""), "var(--amber)"],
+  forecast_prices: (a) => ["Loaded the forecast" + (a.model ? " (" + a.model + ")" : ""), "var(--arcane)"],
+  get_weather_forecast: (a) => ["Checked the weather forecast" + (a.date ? " for " + a.date : ""), "var(--spark)"],
+  get_history: (a) => ["Looked up " + (a.measures || ["price"]).join(", ") + " for " + a.from + (a.to && a.to !== a.from ? " to " + a.to : ""), "var(--gold)"],
 };
 
 // The semantic pre-filter's decision ({"prefilter"} from /api/chat), shown under every answer: how similar the question
@@ -1691,10 +1934,12 @@ async function ask(content) {
   messages.push({ role: "user", content });
   const user = el("div", "user");
   user.textContent = content;
-  const bot = el("div", "bot", '<span class="logo">' + BOLT + '</span><div class="body"><details hidden><summary>Thinking</summary><div></div></details>' +
+  // Lightning strikes the wizard, who casts the answer (class casting) until it is done.
+  const bot = el("div", "bot casting", '<span class="avatar">' + AVATAR + '</span><div class="body"><details hidden><summary>Thinking</summary><div></div></details>' +
     '<div class="steps"></div><div class="answer"><span class="dots"><span></span><span></span><span></span></span></div></div>');
   thread.append(user, bot);
   scroll();
+  window.zap?.(bot.querySelector(".avatar"));
   const details = bot.querySelector("details"), thought = details.lastChild, steps = bot.querySelector(".steps"), answer = bot.querySelector(".answer");
   const started = Date.now(), fast = $("fast").checked, llm = $("llm").dataset.value;
   let reply = "", pre = null;
@@ -1706,7 +1951,7 @@ async function ask(content) {
     if (e.tool) {
       let args = {};
       try { args = JSON.parse(e.args || "{}"); } catch {}
-      const [label, color] = (STEP[e.tool] || (() => ["Used " + e.tool, "var(--cyan)"]))(args);
+      const [label, color] = (STEP[e.tool] || (() => ["Used " + e.tool, "var(--spark)"]))(args);
       const step = el("span", "step", BOLT.replace(/width="18" height="18"/, 'width="12" height="12"'));
       step.style.setProperty("--c", color);
       step.append(label);
@@ -1715,6 +1960,7 @@ async function ask(content) {
     if (e.text) {
       if (!reply) { details.classList.remove("live"); details.firstChild.textContent = "Thought for " + Math.max(1, Math.round((Date.now() - started) / 1000)) + " s"; }
       reply += e.text;
+      answer.classList.add("streaming");
       answer.innerHTML = DOMPurify.sanitize(marked.parse(reply));
       colorPrices(answer);
     }
@@ -1734,6 +1980,8 @@ async function ask(content) {
     }
   } catch { handle({ error: "Could not reach the server. Please try again." }); }
   details.classList.remove("live");
+  bot.classList.remove("casting");
+  answer.classList.remove("streaming");
   if (!reply && !answer.classList.contains("error")) answer.textContent = "(no answer)";
   // In a voice session the answer is read aloud. The language (for the browser's voice) is Swedish if the answer has more
   // common Swedish words than English ones (not by å/ä/ö: English answers have "öre" and place names like Göteborg).
@@ -1746,6 +1994,7 @@ async function ask(content) {
   const note = similarityNote(pre);
   const meta = (pre && pre.path !== "llm" ? "Precomputed in " : "Thought for ") + ((Date.now() - started) / 1000).toFixed(1) + " s" + (note ? " · " + note : "");
   bot.querySelector(".body").append(el("div", "meta", meta));
+  scroll();
   messages.push({ role: "assistant", content: reply, meta });
   save();
   busy = false;
@@ -1754,6 +2003,10 @@ async function ask(content) {
 }
 
 // Today's prices at a glance for every zone: the price this hour and the cheapest hour.
+// What a household pays per kWh, roughly: the spot price plus energy tax (36.0 öre in 2026, Skatteverket), about 30 öre for
+// the grid company's per-kWh fee and the supplier's mark-up (both differ between companies), and 25% VAT on it all.
+const allIn = (spot) => Math.round((spot + 36 + 30) * 1.25);
+
 async function loadToday() {
   const day = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Stockholm" });
   const hour = new Date().toLocaleString("sv-SE", { timeZone: "Europe/Stockholm", hour: "2-digit" });
@@ -1764,13 +2017,25 @@ async function loadToday() {
     if (!rows.length) return null;
     const now = rows.find((r) => r.Time.slice(11, 13) === hour);
     const low = rows.reduce((a, b) => (b.SEK_per_kWh < a.SEK_per_kWh ? b : a));
-    const cell = el("div", "", '<span class="label">' + zone + ' now</span>');
+    const cell = el("div", "", '<span class="label">' + zone + ' now</span>'), price = Object.assign(el("b"), { textContent: "–" });
     cell.style.setProperty("--c", "var(--" + zone + ")");
-    cell.append(Object.assign(el("b"), { textContent: now ? ore(now) : "–" }), el("span", "unit", "öre/kWh"),
+    cell.append(price, el("span", "unit", "öre/kWh"),
       Object.assign(el("small"), { textContent: "Cheapest " + low.Time.slice(11, 16) + ", " + ore(low) + " öre" }));
+    if (now) countUp(price, ore(now)), cell.append(Object.assign(el("small"), { textContent: "About " + allIn(ore(now)) + " öre with tax and fees" }));
     return cell;
   }).map((cell) => cell.catch(() => null)));
   $("zones").replaceChildren(...cells.filter(Boolean));
+}
+
+// Counts a number up from 0 like a meter (or shows it at once when the browser asks for reduced motion).
+function countUp(e, to) {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return e.textContent = to;
+  const start = performance.now(), step = (now) => {
+    const t = Math.min(1, (now - start) / 900);
+    e.textContent = Math.round(to * (1 - (1 - t) ** 3));
+    if (t < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
 }
 
 // Each zone's name beside the map, with a line to the middle of its area.
@@ -1844,9 +2109,12 @@ function meter(stream) {
 
 // Reads text aloud with the voice from /api/speak, or the browser's own voice (a natural or female one if it has one) when
 // that fails. Resolves when done or stopped by hush().
+// While it reads, the page has class talking (the mage's mouth moves and the voice orb turns violet).
 let player = null, talkId = 0, talk = Promise.resolve();
+const quiet = (id) => id === talkId && document.body.classList.remove("talking");
 async function say(text, lang = "en-US") {
   const id = ++talkId;
+  document.body.classList.add("talking");
   // Played straight from the URL, so it starts while the audio is still arriving.
   const audio = player = Object.assign(new Audio("/api/speak?text=" + encodeURIComponent(text.slice(0, 4000))), { volume: +$("volume").value });
   const played = await new Promise((done) => {
@@ -1854,7 +2122,7 @@ async function say(text, lang = "en-US") {
     audio.onerror = () => done(false);
     audio.play().catch(() => done(false));
   });
-  if (played || id !== talkId || !window.speechSynthesis) return;
+  if (played || id !== talkId || !window.speechSynthesis) return quiet(id);
   // Chrome's online voices stop after about 15 s of one utterance, so read sentence by sentence (split only at a period
   // followed by a space or a line break, so prices like 0.8512 stay whole).
   const voices = speechSynthesis.getVoices().filter((v) => v.lang.startsWith(lang.slice(0, 2)));
@@ -1866,12 +2134,14 @@ async function say(text, lang = "en-US") {
     if (i === sentences.length - 1) u.onend = u.onerror = done;
     speechSynthesis.speak(u);
   }));
+  quiet(id);
 }
 function hush() {
   talkId++;
   player?.pause();
   player = null;
   window.speechSynthesis?.cancel();
+  document.body.classList.remove("talking");
 }
 
 // While an answer is read aloud: speaking over it (loud in 2 of the last 4 tenths of a second) stops it. The mic also hears the answer from the speakers, so
@@ -1925,7 +2195,9 @@ async function listen(start) {
   const input = meter(stream);
   let heard = !!start, quietSince = Date.now();
   const tick = setInterval(() => {
-    if (input.level() > 0.02) { heard = true; quietSince = Date.now(); }
+    const level = input.level();
+    mic.style.setProperty("--lvl", Math.min(1, level * 15).toFixed(2));  // the voice orb glows with your voice
+    if (level > 0.02) { heard = true; quietSince = Date.now(); }
     else if (heard && Date.now() - quietSince > 1500 && rec.state === "recording") rec.stop();
   }, 100);
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition, live = Recognition && new Recognition();
@@ -1938,6 +2210,7 @@ async function listen(start) {
   mic.classList.add("listen");
   await new Promise((done) => { rec.onstop = done; if (rec.state === "inactive") rec.start(); });
   mic.classList.remove("listen");
+  mic.style.removeProperty("--lvl");
   clearInterval(tick);
   live?.abort();
   input.close();
@@ -2018,7 +2291,7 @@ function ended() {
 text.oninput = grow;
 text.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); } };
 document.querySelectorAll(".chips button").forEach((b) => b.onclick = () => ask(b.lastChild.textContent));
-$("new").onclick = $("newSide").onclick = () => openChat(null);
+$("new").onclick = () => openChat(null);
 $("clear").onclick = () => { if (!busy && chats.length && confirm("Delete all chats?")) { chats = []; openChat(null); } };
 $("sideBtn").onclick = () => $("side").classList.toggle("open");
 $("rules").onclick = async () => {
@@ -2126,7 +2399,7 @@ try { pickLlm(localStorage.getItem("llm")); } catch { pickLlm("nemotron"); }
 // The voice volume is remembered in this browser too, and changes the answer being read right away.
 // The volume button shows the level in percent: green when loud, yellow in the middle, red when low.
 function showVolume() {
-  const pct = Math.round($("volume").value * 100), color = pct >= 67 ? "var(--green)" : pct >= 34 ? "#facc15" : "#ef4444";
+  const pct = Math.round($("volume").value * 100), color = pct >= 67 ? "var(--green)" : pct >= 34 ? "var(--gold)" : "var(--rose)";
   $("volPct").textContent = pct + "%";
   $("volBtn").style.color = $("volume").style.accentColor = color;
 }
@@ -2177,7 +2450,7 @@ function save() {
 // Adds a finished message to the page.
 function show(m) {
   if (m.role === "user") return thread.append(Object.assign(el("div", "user"), { textContent: m.content }));
-  const bot = el("div", "bot", '<span class="logo">' + BOLT + '</span><div class="body"><div class="answer"></div></div>');
+  const bot = el("div", "bot", '<span class="avatar">' + AVATAR + '</span><div class="body"><div class="answer"></div></div>');
   bot.querySelector(".answer").innerHTML = DOMPurify.sanitize(marked.parse(m.content || "(no answer)"));
   colorPrices(bot.querySelector(".answer"));
   if (m.meta) bot.querySelector(".body").append(el("div", "meta", m.meta));
@@ -2193,13 +2466,19 @@ function openChat(id) {
   messages.forEach(show);
   save();
   $("side").classList.remove("open");
-  scroll();
+  messages.length ? scroll() : log.scrollTo(0, 0);  // a new chat shows the welcome from the top
   text.focus();
 }
 openChat(current);
 labelMap();
 loadToday().catch(() => {});
 loadUntil().catch(() => {});
+// The vortex shines on the staff of the mage on the welcome screen, and lightning strikes it every few seconds while he is in view.
+window.beam?.(document.querySelector(".hero .tip"));
+setInterval(() => {
+  const tip = document.querySelector(".hero .tip"), r = tip.getBoundingClientRect();
+  if (!document.hidden && r.top > 0 && r.bottom < innerHeight) window.zap?.(tip);
+}, 8000);
 text.focus();
 </script>
 </body>
@@ -2207,7 +2486,6 @@ text.focus();
   .replaceAll("{MAP}", `<svg viewBox="${SE_ZONES.viewBox}" role="img" aria-label="Map of Sweden's bidding zones, ${COVERED} highlighted">` +
     ["SE1", "SE2", "SE3", "SE4"].map((z) => `<path class="${ZONE_IDS.includes(z) ? "in" : ""}" style="--c: var(--${z})" d="${SE_ZONES[z]}"><title>${z}</title></path>`).join("") + "</svg>")
   .replaceAll("{COVERED}", COVERED)
-  .replaceAll("{COVERAGE}", ZONE_IDS.length === 4 ? "We cover all of Sweden, which is divided into four bidding zones." : `We cover ${COVERED}.`)
   .replaceAll("{ZONE_IDS}", JSON.stringify(ZONE_IDS))
   .replaceAll("{LIST}", '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>')
   .replaceAll("{GEAR}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>')
@@ -2215,7 +2493,7 @@ text.focus();
   .replaceAll("{BOLT}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>')
   .replaceAll("{MOON}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>')
   .replaceAll("{CHART}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"/></svg>')
-  .replaceAll("{PLUG}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0zM12 18v4"/></svg>');
+  .replaceAll("{PLUG}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0zM12 18v4"/></svg>')
 
 const FORECASTS_PAGE = `<!doctype html>
 <html lang="en">
