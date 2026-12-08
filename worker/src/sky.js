@@ -5,7 +5,8 @@
 // little as it moves, electricity jumps from the nearest stars to it, and a click on the background casts a spell (lightning
 // from the vortex, a magic circle opening and a burst of sparks). The chat calls zap(element) to strike an element, such
 // as the mage of a new answer, and beam(element) for a beam of light from the vortex to an element while it is in view.
-// Only one still frame is drawn when the browser asks for reduced motion.
+// Only one still frame is drawn when the browser asks for reduced motion. A computer that cannot keep up (under 40 frames a
+// second a few seconds after the page opens) gets the lite page: see slow() below.
 export const SKY = `<canvas id="nebula" aria-hidden="true"></canvas><canvas id="vortex" aria-hidden="true"></canvas><canvas id="sky" aria-hidden="true"></canvas>
 <script>
 (() => {
@@ -15,7 +16,7 @@ export const SKY = `<canvas id="nebula" aria-hidden="true"></canvas><canvas id="
   const COLORS = ["92, 225, 255", "192, 132, 252", "255, 107, 214"];  // lightning: cyan, violet, magenta
   const rand = (a, b) => a + Math.random() * (b - a), pick = (list) => list[Math.floor(Math.random() * list.length)];
   let w = 0, h = 0, stars = [], sparks = [], flakes = [], pulses = [], bolts = [], spells = [], bits = [], circles = [], target = null;
-  let pointer = null, moved = 0, shift = [0, 0], nextStrike = performance.now() + 2500, last = performance.now();
+  let pointer = null, moved = 0, shift = [0, 0], nextStrike = performance.now() + 2500, last = performance.now(), lite = false;
 
   // Drawn once into a canvas of its own (a new one, or the page's), so a frame only copies or moves it.
   function layer(width, height, paint, c = document.createElement("canvas")) {
@@ -50,13 +51,13 @@ export const SKY = `<canvas id="nebula" aria-hidden="true"></canvas><canvas id="
   const spark = (y) => ({ x: rand(0, w), y: y ?? rand(0, h), rise: rand(.15, .5), r: rand(.6, 1.8), hue: pick([45, 190, 300]), phase: rand(0, 7) });
 
   function resize() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = lite ? 1 : Math.min(window.devicePixelRatio || 1, 2);
     w = innerWidth; h = innerHeight;
     canvas.width = w * dpr; canvas.height = h * dpr;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    stars = Array.from({ length: Math.round(w * h / 11000) }, () =>
+    stars = Array.from({ length: Math.round(w * h / (lite ? 22000 : 11000)) }, () =>
       ({ x: rand(0, w), y: rand(0, h * .75), r: rand(.4, 1.6), phase: rand(0, 7), vx: rand(-.05, .05), vy: rand(-.03, .03) }));
-    sparks = Array.from({ length: Math.round(w / 40) }, () => spark());
+    sparks = Array.from({ length: Math.round(w / (lite ? 80 : 40)) }, () => spark());
     flakes = snowing ? Array.from({ length: Math.round(w / 12) }, () => ({ x: rand(0, w), y: rand(0, h), r: rand(.7, 2.6), fall: rand(.25, .9), phase: rand(0, 7) })) : [];
     // Magic circles at the sides: violet on the left, gold and green on the right.
     circles = [[.07, .42, 240, "192, 132, 252", 1], [.93, .26, 280, "245, 184, 61", -1], [.9, .8, 200, "74, 222, 128", 1]]
@@ -235,7 +236,7 @@ export const SKY = `<canvas id="nebula" aria-hidden="true"></canvas><canvas id="
     if (fade > 0) {  // electricity jumping from the nearest stars to the pointer
       const [px, py] = pointer, near = stars.map((s) => [Math.hypot(s.x + sx - px, s.y + sy - py), s]).filter(([d]) => d < REACH).sort((a, b) => a[0] - b[0]).slice(0, 3);
       ctx.shadowColor = "#5ce1ff";
-      ctx.shadowBlur = 8;
+      ctx.shadowBlur = lite ? 0 : 8;
       ctx.lineWidth = 1.1;
       for (const [d, s] of near) { ctx.strokeStyle = "rgba(170, 240, 255, " + (1 - d / REACH) * .85 * fade + ")"; path(jagged(s.x + sx, s.y + sy, px, py, .18, 4)); }
       ctx.shadowBlur = 0;
@@ -298,7 +299,7 @@ export const SKY = `<canvas id="nebula" aria-hidden="true"></canvas><canvas id="
         ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
       }
       ctx.shadowColor = "rgb(" + b.rgb + ")";
-      ctx.shadowBlur = 16 + 14 * b.power;
+      ctx.shadowBlur = lite ? 0 : 16 + 14 * b.power;
       b.paths.forEach((pts, i) => {
         ctx.strokeStyle = "rgba(" + b.rgb + ", " + alpha * (i ? .65 : 1) + ")";
         ctx.lineWidth = (i ? 1.4 : 3.6) * b.power + .4;
@@ -323,7 +324,22 @@ export const SKY = `<canvas id="nebula" aria-hidden="true"></canvas><canvas id="
     ctx.globalAlpha = 1;
   }
 
-  function loop(now) { draw(now); requestAnimationFrame(loop); }
+  // The lite page: half the stars and sparks, no glow round lightning, a canvas at one pixel per CSS pixel, 30 frames a
+  // second, and class lite on the page, which stops the CSS animations that repaint every frame.
+  function slow() { lite = true; document.documentElement.classList.add("lite"); resize(); }
+  // The frame rate is measured once, for 2.5 s from 1.5 s after the page opens (the start is busy anyway), while it is shown.
+  const begun = performance.now();
+  let since = 0, frames = 0;
+  function loop(now) {
+    requestAnimationFrame(loop);
+    if (lite && frames++ % 2) return;
+    if (!lite && since >= 0) {
+      if (document.hidden) since = 0;
+      else if (!since) { if (now - begun > 1500) since = now, frames = 0; }
+      else if (++frames && now - since > 2500) { if (frames * 1000 / (now - since) < 40) slow(); since = -1; }
+    }
+    draw(now);
+  }
   addEventListener("resize", resize);
   resize();
   if (!still) requestAnimationFrame(loop);
