@@ -2,8 +2,7 @@
 // filigree corners for the gilt buttons, a blue magic swirl under the name, brass gears at the right end and, in
 // December on narrow screens, a Santa-wizard emblem and snow. Strings used in CSS are data: URLs (url()); the others
 // are markup. The painted December pictures are in art/ (ART, below).
-import TREES_LEFT from "./art/trees-left.webp";  // wrangler.toml loads .webp files as binary data
-import TREES_RIGHT from "./art/trees-right.webp";
+import TREES_RIGHT from "./art/trees-right.webp";  // wrangler.toml loads .webp files as binary data
 import GARLAND from "./art/garland.webp";
 import ICICLES from "./art/icicles.webp";
 import CORNER from "./art/corner.webp";
@@ -13,6 +12,11 @@ import NAV_LEFT from "./art/nav-left.webp";
 import NAV_CENTRE from "./art/nav-centre.webp";
 import NAV_RIGHT from "./art/nav-right.webp";
 import NAV_FILL from "./art/nav-fill.webp";
+import NAV_ORN_L from "./art/nav-orn-l.webp";
+import NAV_ORN_R from "./art/nav-orn-r.webp";
+import GROUND from "./art/ground.webp";
+import TIP from "./art/tip.webp";
+import NEXT from "./art/next.webp";
 
 const url = (svg) => `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 const f = (n) => +n.toFixed(1);
@@ -91,9 +95,11 @@ const corner = `<path d="M2 2h10M2 2v10M5 5q6-1 7 4q-4 1-4-3M5 5q-1 6 4 7q1-4-3-
 export const FILIGREE = ["", "scale(-1 1) translate(-24 0)", "scale(1 -1) translate(0 -24)", "scale(-1 -1) translate(-24 -24)"]
   .map((t) => url(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g transform="${t}">${corner}</g></svg>`)).join(", ");
 
-// The December scenery, painted pictures: on wide screens the navigation bar (its two ends and the name, joined by a
-// plain strip of the frame), snowy pines with fairy lights by the Santa wizard and in the chat list's corner, a garland
-// under the bar on phones, icicles and a gilt frame corner for the price panel, and the Santa wizard.
+// The December scenery, painted pictures: on wide screens the navigation bar (its two ends and the name, joined by the
+// frame with a garland of lights, and ornaments hanging in the gaps), snowy pines with fairy lights by the Santa wizard
+// and in the chat list's corner, snowy ground, a garland under the bar on phones, icicles and a gilt frame corner for the
+// price panel, the Santa wizard, and his speech bubble with its Next tip button.
 export const ART = { "nav-left.webp": NAV_LEFT, "nav-centre.webp": NAV_CENTRE, "nav-right.webp": NAV_RIGHT, "nav-fill.webp": NAV_FILL,
-  "trees-left.webp": TREES_LEFT, "trees-right.webp": TREES_RIGHT, "garland.webp": GARLAND, "icicles.webp": ICICLES, "corner.webp": CORNER,
+  "nav-orn-l.webp": NAV_ORN_L, "nav-orn-r.webp": NAV_ORN_R, "ground.webp": GROUND, "tip.webp": TIP, "next.webp": NEXT,
+  "trees-right.webp": TREES_RIGHT, "garland.webp": GARLAND, "icicles.webp": ICICLES, "corner.webp": CORNER,
   "mage.webp": MAGE, "face.webp": FACE };

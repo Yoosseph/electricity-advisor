@@ -4,19 +4,13 @@
 
 Forecasts the hourly electricity spot price in the SE1, SE2, SE3 and SE4 bidding zones (Sweden) and answers household questions such as "when is electricity cheapest tomorrow?". Confirmed prices and model forecasts are served to LLMs through an MCP server and a chat page.
 
-## Promo video
-
-[![Electrosave promo video: click to play](electro_advisor_promo.jpg)](electro_advisor_promo.mp4)
-
-A 20-second introduction for non-technical audiences ([electro_advisor_promo.mp4](electro_advisor_promo.mp4)). Click the picture to open the video.
-
 ## Screenshots
 
-The chat on `/`, with sample data (the Christmas extras it shows in December are left out).
+The chat on `/` in its December look, with sample data.
 
-The welcome screen: the electric mage, the quick questions on both sides, and today's price in every zone with an estimate of what a household pays, under how far ahead prices are confirmed and forecast.
+The welcome screen: the Santa wizard with his tips (what everyday jobs such as charging the car cost on average in the cheapest hours, from the real prices), the quick questions on both sides, and today's price in every zone with an estimate of what a household pays, under how far ahead prices are confirmed and forecast.
 
-![Welcome screen: the mage, quick questions, and today's prices with tax and fees](docs/screenshots/welcome.jpg)
+![Welcome screen: the Santa wizard with a tip, quick questions, and today's prices with tax and fees](docs/screenshots/welcome.jpg)
 
 An answer, with the tools the model used and its prices coloured from cheap to dear:
 
