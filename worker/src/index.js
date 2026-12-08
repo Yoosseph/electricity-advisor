@@ -2,6 +2,7 @@
 // Every data route below takes ?zone=SE1|SE2|SE3|SE4 (default SE3, whose tables are the original ones); the settings pages too.
 //   GET  /                                     chat for customers
 //   GET  /og.jpg                               the picture shown when a link to the site is shared
+//   GET  /art/<name>.webp                      the chat page's December pictures (decor.js)
 //   GET  /settings                             dashboard
 //   GET  /settings/data?days=N|all             CSV view of the data
 //   GET  /settings/docs                        how to use the API
@@ -49,7 +50,7 @@ import { ABSTAIN, CLARIFY, CLARIFY_AGAIN, COVERED, ZONE_WORD, chatZone, checkSco
 import { DEFAULT_ZONE, ZONE_IDS, ZONE_INFO, ensureZone, runZone, table, zoneOf } from "./zones.js";
 import { CIRCLE, DEFS, HAT, wizard } from "./mascot.js";
 import { SKY } from "./sky.js";
-import { CAP, FILIGREE, GEARS, GEAR_CORNER, HAT_ICON, HOLLY_CORNER, LANTERN, LIGHTS, ORNAMENTS_LEFT, ORNAMENTS_RIGHT, PINE_LEFT, SANTA, SCROLL, SNOW_BOTTOM, SNOW_TOP, SWIRL, TREES, WAND } from "./decor.js";
+import { ART, CAP, FILIGREE, GEARS, HAT_ICON, ORNAMENTS_LEFT, ORNAMENTS_RIGHT, PINE_LEFT, SANTA, SCROLL, SNOW_TOP, SWIRL, WAND } from "./decor.js";
 import OG_IMAGE from "./og.jpg";  // the picture for link previews; wrangler.toml loads .jpg files as binary data
 
 // Cloudflare cron (wrangler.toml) -> GitHub workflows to start, with their inputs. Times are UTC.
@@ -148,6 +149,8 @@ async function route(req, env) {
   const url = new URL(req.url);
   if (url.pathname === "/health") { const h = await health(env); return json(h.body, h.status); }
   if (url.pathname === "/version") return json(await version(env, BUNDLE));
+  if (url.pathname.startsWith("/art/") && ART[url.pathname.slice(5)])
+    return new Response(ART[url.pathname.slice(5)], { headers: { "content-type": "image/webp", "cache-control": "public, max-age=86400" } });
   if (url.pathname === "/og.jpg") return new Response(OG_IMAGE, { headers: { "content-type": "image/jpeg", "cache-control": "public, max-age=86400" } });
   if (url.pathname in MOVED) return Response.redirect(url.origin + MOVED[url.pathname] + url.search, 301);
   if (url.pathname in PAGES) return new Response(page(url), { headers: { "content-type": "text/html; charset=utf-8" } });
@@ -1475,8 +1478,7 @@ ${BASE_CSS}
   .ghost:hover, .icon:hover { border-color: var(--spark); color: #fff; box-shadow: 0 0 0 1px rgba(92, 225, 255, .2), 0 0 18px rgba(92, 225, 255, .25); }
   a.icon:hover { transform: rotate(45deg); }
   /* Christmas lights hanging under the header: bulbs on a sagging wire, glowing in turn. */
-  .lights { position: absolute; left: 0; right: 0; top: calc(100% - 2px); height: 30px; pointer-events: none; background: ${LIGHTS} 0 0 / 240px 30px repeat-x; }
-  .lights i { position: absolute; inset: 0; background: inherit; filter: blur(3px) brightness(1.6); animation: twinkle 2.4s ease-in-out infinite; }
+  .lights { position: absolute; left: 0; right: 0; top: calc(100% - 12px); height: 52px; pointer-events: none; background: url(/art/garland.webp) 0 0 / auto 100% repeat-x; }
   /* The navigation bar: a midnight band between double gold lines, the name in gold over a magic swirl, gilt buttons
      with filigree corners, a magic purple New chat with a wizard hat and a wand, and brass gears at the right end
      (decor.js has the art). In December: a Santa-wizard emblem, pine and holly, snow, icicles, ornaments and lanterns. */
@@ -1485,11 +1487,13 @@ ${BASE_CSS}
     linear-gradient(#13183d, #0b0e26); border-bottom: 0; box-shadow: 0 8px 26px rgba(0, 0, 0, .45); }
   header .bar { position: absolute; inset: 0; pointer-events: none; }
   header .bar > svg { position: absolute; }
-  .pine.left { left: -14px; top: -14px; width: 300px; } .gears { right: -10px; top: -8px; width: 190px; }
-  .lantern { top: 100%; width: 34px; } .lantern:nth-of-type(3) { left: calc(284px + 3%); } .lantern:nth-of-type(4) { right: 9%; }
-  .xmas header .bar::before, .xmas header .bar::after { content: ""; position: absolute; left: 0; right: 0; pointer-events: none; }
+  .pine.left { left: -14px; top: -14px; width: 300px; }
+  .lantern { position: absolute; top: calc(100% + 4px); width: 30px; } .lantern:nth-of-type(1) { left: calc(284px + 3%); } .lantern:nth-of-type(2) { right: 9%; }
+  /* The brass gears at the right end are the Settings button; Docs sits next to them and New chat at the left end. */
+  .gearlink { position: absolute; right: -10px; top: -8px; width: 190px; z-index: 1; transition: filter .2s; }
+  .gearlink svg { display: block; width: 100%; } .gearlink:hover, .gearlink:focus-visible { filter: drop-shadow(0 0 8px #f3d06b); outline: 0; }
+  .xmas header .bar::before { content: ""; position: absolute; left: 0; right: 0; pointer-events: none; }
   .xmas header .bar::before { top: -4px; height: 40px; background: ${SNOW_TOP} 0 0 / 520px 40px repeat-x; }
-  .xmas header .bar::after { top: calc(100% - 6px); height: 34px; background: ${SNOW_BOTTOM} 0 0 / 640px 34px repeat-x; }
   header .wrap { position: relative; }
   .brand .orn { position: absolute; top: -4px; width: 150px; height: 64px; } .orn.left { right: calc(100% + 18px); } .orn.right { left: calc(100% + 18px); }
   .emblem { width: 46px; height: 46px; flex: none; filter: drop-shadow(0 0 8px rgba(79, 182, 255, .45)); }
@@ -1508,24 +1512,24 @@ ${BASE_CSS}
       radial-gradient(1px 1px at 40% 80%, #cfd9ff, transparent), linear-gradient(135deg, #6a48d0, #3e2b98 55%, #2a1f6e);
     box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .12), 0 0 16px rgba(155, 108, 255, .35); }
   .magic:hover { border-color: #f3d06b; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .2), 0 0 22px rgba(155, 108, 255, .55); }
-  .magic .ic:last-child { margin-left: auto; } #newSide.magic { justify-content: flex-start; padding: 0 12px; }
+  .magic .ic:last-child { margin-left: auto; }
   .xmas :is(.gilt, .magic, #clear)::before { content: ""; position: absolute; left: -3px; right: -3px; top: -7px; height: 11px; pointer-events: none; background: ${CAP} 0 0 / 100% 100%; }
   #clear { position: relative; }
   /* December: trees in the corners behind the chat, snow and icicles on the price panel with holly and gears at its corners,
      snow on the quick questions and the input box, and the mage in a red winter robe with an ice staff (mascot.js). */
   .forest { position: fixed; inset: auto 0 0 0; z-index: -1; height: 0; pointer-events: none; }
   .trees { position: absolute; bottom: 0; width: min(24vw, 360px); } .trees.left { left: 270px; } .trees.right { right: 0; }
-  :is(.today, form) .deco { position: absolute; inset: 0; pointer-events: none; } .today .deco > svg { position: absolute; } .holly-corner { left: -16px; top: -26px; width: 90px; } .gear-corner { right: -22px; top: -34px; width: 90px; }
+  :is(.today, form) .deco { position: absolute; inset: 0; z-index: 1; pointer-events: none; } .deco .corner { position: absolute; left: -14px; top: -14px; width: 140px; } .deco .right { left: auto; right: -10px; transform: scaleX(-1); }
   .xmas .today { box-shadow: 0 16px 40px rgba(4, 3, 20, .5), 0 0 40px rgba(92, 225, 255, .12), inset 0 0 0 1px rgba(212, 175, 55, .45); }
-  .xmas .today::after { animation: none; background: ${SNOW_BOTTOM} 0 -4px / 640px 34px repeat-x; }
+  .xmas .today::after { animation: none; top: -8px; height: 44px; background: url(/art/icicles.webp) 0 0 / auto 100% repeat-x; }
   .xmas .chips button { border-color: rgba(190, 220, 255, .4); background: ${FILIGREE}, rgba(16, 20, 54, .9); background-size: 12px 12px, 12px 12px, 12px 12px, 12px 12px, auto;
     background-position: 3px 3px, calc(100% - 3px) 3px, 3px calc(100% - 3px), calc(100% - 3px) calc(100% - 3px), 0 0; background-repeat: no-repeat; }
   .xmas .chips button::before { content: ""; position: absolute; left: 0; right: 0; top: -1px; height: 9px; pointer-events: none; background: ${CAP} 0 0 / 100% 100%; }
   .xmas #wz-coat stop:nth-child(1) { stop-color: #e2384a; } .xmas #wz-coat stop:nth-child(2) { stop-color: #a3162b; } .xmas #wz-coat stop:nth-child(3) { stop-color: #4a0814; }
   .xmas .wizard .coil { display: none; }
-  form { position: relative; } form .deco > svg { position: absolute; left: -18px; bottom: -14px; width: 70px; transform: scaleY(-1); pointer-events: none; }
+  form { position: relative; } form .deco .corner { width: 64px; left: -8px; top: -8px; }
   .xmas form::before { content: ""; position: absolute; left: 14px; right: 14px; top: -7px; height: 11px; pointer-events: none; background: ${CAP} 0 0 / 100% 100%; }
-  @media (max-width: 1099px) { .pine, .gears, .lantern, .forest, .brand .orn { display: none; } }
+  @media (max-width: 1099px) { .pine, .gearlink, .lantern, .forest, .brand .orn { display: none; } }
   @media (max-width: 560px) { header .wrap { grid-template-columns: auto 1fr auto; gap: 6px; } .brand { justify-self: center; gap: 6px; } header nav { gap: 6px; }
     .name { font-size: 15px; letter-spacing: .03em; } .emblem { width: 32px; height: 32px; } .swirl, #rules span, #new .ic { display: none; }
     :is(.gilt, .magic) { height: 36px; padding: 0 9px; } .gilt.icon { width: 36px; padding: 0; } }
@@ -1607,6 +1611,9 @@ ${BASE_CSS}
   .hero .circle { position: absolute; left: 50%; top: 50%; width: 296px; height: 296px; transform: translate(-50%, -50%); }
   .hero .wizard { position: absolute; left: 50%; bottom: 0; width: 230px; transform: translateX(-50%);
     filter: drop-shadow(0 0 16px rgba(92, 225, 255, .45)); }
+  /* December: the painted Santa wizard stands in front of the drawn one, his snowflake where the staff's tip is. */
+  .xmas .hero .wizard { visibility: hidden; } .mage { position: absolute; left: 50%; bottom: 10px; height: 290px; translate: -50%; filter: drop-shadow(0 0 14px rgba(92, 225, 255, .35)); }
+  .xmas .avatar .wizard { visibility: hidden; } .xmas .avatar { background: url(/art/face.webp) center / cover; }
   .hero:hover .wizard .eyes { animation-duration: 5s, .3s; } .hero:hover .wizard .halo { animation-duration: .6s; }
   .circle .ring { fill: none; stroke-width: 1.2; }
   .circle .gold { stroke: rgba(245, 184, 61, .75); } .circle .faint { stroke: rgba(167, 139, 250, .3); } .circle .arcane { stroke: rgba(167, 139, 250, .8); }
@@ -1672,16 +1679,16 @@ ${BASE_CSS}
     background: linear-gradient(160deg, color-mix(in srgb, var(--c) 38%, transparent), color-mix(in srgb, var(--c) 8%, transparent)); }
   .chips b svg { filter: drop-shadow(0 0 4px currentColor); }
   /* Wide screens: the quick questions stay fixed at the bottom of the empty space left and right of the page while the
-     chat scrolls, both columns ending level with the input box: the first eight (cheap times, using electricity) on the
-     left, the other eight (prices, the forecast) on the right. --side is their width: the space between the chat list
+     chat scrolls, both columns ending level with the input box: the first four (cheap times, using electricity) on the
+     left, the other four (prices, the forecast) on the right. --side is their width: the space between the chat list
      (284px) and the page (952px), less some room. */
   @media (min-width: 1670px) and (min-height: 760px) {
     .chips { --side: min(260px, calc((100vw - 1236px) / 2 - 36px)); position: fixed; z-index: 2; bottom: 20px; left: 284px; right: 0; margin: 0;
       padding: 0 calc(((100vw - 1236px) / 2 - var(--side)) / 2); grid-template-columns: var(--side) 1fr var(--side); grid-auto-flow: row dense;
-      gap: 8px 0; pointer-events: none; }
-    .chips button { pointer-events: auto; gap: 10px; padding: 8px 12px; border-radius: 12px; font-size: 13px; }
-    .chips button b { width: 28px; height: 28px; } .chips button b svg { width: 15px; height: 15px; }
-    .chips button:nth-child(-n+8) { grid-column: 1; } .chips button:nth-child(n+9) { grid-column: 3; } }
+      gap: 16px 0; pointer-events: none; }
+    .chips button { pointer-events: auto; gap: 12px; padding: 16px 14px; border-radius: 14px; font-size: 14px; }
+    .chips button b { width: 34px; height: 34px; } .chips button b svg { width: 17px; height: 17px; }
+    .chips button:nth-child(-n+4) { grid-column: 1; } .chips button:nth-child(n+5) { grid-column: 3; } }
   .until { display: inline-block; margin: 18px 0 0; padding: 8px 14px; border: 1px solid rgba(255, 107, 139, .35); border-radius: 10px;
     background: rgba(255, 107, 139, .08); font-size: 13.5px; color: #ffb3c1; }
   /* The input row. */
@@ -1746,9 +1753,11 @@ ${BASE_CSS}
   .chat small { font: 500 12px Rajdhani, Inter, sans-serif; letter-spacing: .04em; color: var(--muted); }
   .chat .del { padding: 6px 10px; font-size: 18px; color: var(--muted); } .chat .del:hover { color: var(--rose); }
   #sideBtn { display: none; }
-  /* Wide screens: the sidebar's New chat sits in line with the header buttons, so the header's own one is hidden. */
-  @media (min-width: 1100px) { body { padding-left: 284px; } #new { display: none; } #vortex { left: calc(50% + 142px); }
-    header { margin-left: -284px; padding-left: 284px; } #newSide { margin-bottom: 8px; } .wrap { max-width: 1000px; padding: 0 24px; } }
+  /* Wide screens: the sidebar sits under the header, New chat at the header's left end and Docs by the gears. */
+  @media (min-width: 1100px) { body { padding-left: 284px; } #vortex { left: calc(50% + 142px); } #side { top: 96px; }
+    header { margin-left: -284px; padding-left: 284px; } .wrap { max-width: 1000px; padding: 0 24px; }
+    header .wrap { position: static; } header nav { display: contents; } header nav > :is(#new, #rules) { position: absolute; top: 13px; }
+    #new { left: 150px; height: 38px; padding: 0 12px; font-size: 13px; } #rules { right: 150px; } #set { display: none; } }
   @media (max-width: 1099px) { #side:not(.open) { display: none; } #sideBtn { display: inline-flex; }
     #side { padding: 10px; border: 1px solid var(--edge); border-radius: 18px; background: rgba(14, 12, 40, .96); backdrop-filter: blur(14px); } }
   /* The mage's moves (mascot.js has his parts): the newest answer's mage and the one on the welcome screen move. */
@@ -1788,7 +1797,6 @@ ${BASE_CSS}
   @keyframes swirl { from { transform: scaleY(.42) rotate(0deg); } to { transform: scaleY(.42) rotate(360deg); } }
   @keyframes breathe { to { opacity: .8; } }
   @keyframes dash { to { stroke-dashoffset: -110; } }
-  @keyframes twinkle { 50% { opacity: .3; } }
   @keyframes ring { from { opacity: .8; transform: scale(1); } to { opacity: 0; transform: scale(1.7); } }
   @keyframes bob { to { transform: translateY(-6px); } }
   @keyframes blinkeye { 0%, 92%, 100% { transform: scaleY(1); } 95% { transform: scaleY(.1); } }
@@ -1804,10 +1812,10 @@ ${BASE_CSS}
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } .circle .electron { display: none; } }
   /* The lite page, for computers that cannot keep up (sky.js adds class lite): the animations that repaint every frame stop,
      the vortex stands still, and the glow filters over moving parts go; the sky's canvas, fades and hovers stay. */
-  .lite :is(header, .today)::after, .lite .hero::before, .lite :is(#vortex, .name, #welcome h1, .lights i, .today, .today *, .circle *, .wizard *) { animation: none !important; }
-  .lite :is(.hero .wizard, #welcome h1, .lights i) { filter: none; }
+  .lite :is(header, .today)::after, .lite .hero::before, .lite :is(#vortex, .name, #welcome h1, .today, .today *, .circle *, .wizard *) { animation: none !important; }
+  .lite :is(.hero .wizard, #welcome h1) { filter: none; }
   @media (max-width: 560px) { .zones { grid-template-columns: 1fr 1fr; } .chips { grid-template-columns: 1fr; }
-    .hero { height: 236px; } .hero .circle { width: 230px; height: 230px; } .hero .wizard { width: 184px; }
+    .hero { height: 236px; } .hero .circle { width: 230px; height: 230px; } .hero .wizard { width: 184px; } .mage { height: 232px; bottom: 8px; }
     form { flex-wrap: wrap; } #text { flex-basis: 100%; } form > .picker:first-of-type { margin-left: auto; }
     #llmName { display: none; } .today > svg { height: 110px; } #new span { display: none; }
     .today > div:not(.cheat) { display: contents; } .today .zones { grid-column: 1 / -1; } .uses { grid-template-columns: 1fr; } .uses .head + .head { display: none; } .today .cover { margin: 0; }
@@ -1818,28 +1826,28 @@ ${BASE_CSS}
 <body>
 ${DEFS}
 ${SKY}
-<div class="forest" aria-hidden="true">${TREES("left")}${TREES("right")}</div>
+<div class="forest xmas-only" aria-hidden="true"><img class="trees left" src="/art/trees-left.webp" alt=""><img class="trees right" src="/art/trees-right.webp" alt=""></div>
 <aside id="side">
-  <button class="ghost magic" id="newSide">${HAT_ICON}{PLUS}<span>New chat</span>${WAND}</button>
   <div id="chats"></div>
   <button class="ghost" id="clear">Clear all chats</button>
 </aside>
-<header><div class="bar" aria-hidden="true">${PINE_LEFT}${GEARS}${LANTERN}${LANTERN}</div><div class="wrap">
+<header><div class="bar" aria-hidden="true">${PINE_LEFT}<img class="lantern xmas-only" src="/art/lantern.webp" alt=""><img class="lantern xmas-only" src="/art/lantern.webp" alt=""></div>
+<a class="gearlink" href="/settings" aria-label="Settings" title="Settings">${GEARS}</a><div class="wrap">
   <button class="ghost" id="sideBtn" aria-label="Chats" title="Chats">{LIST}</button>
   <div class="brand">${ORNAMENTS_LEFT}<span class="logo">${HAT}</span>${SANTA}<span class="name">Electrosave${SWIRL}</span>${ORNAMENTS_RIGHT}</div>
   <nav>
     <button class="ghost gilt" id="rules">${SCROLL}<span>Docs</span></button>
     <button class="ghost magic" id="new">${HAT_ICON}{PLUS}<span>New chat</span>${WAND}</button>
-    <a class="icon gilt" href="/settings" aria-label="Settings" title="Settings">{GEAR}</a>
+    <a class="icon gilt" id="set" href="/settings" aria-label="Settings" title="Settings">{GEAR}</a>
   </nav>
-</div><div class="lights xmas-only" aria-hidden="true"><i></i></div></header>
+</div><div class="lights xmas-only" aria-hidden="true"></div></header>
 <dialog id="rulesBox"><div class="dhead"><b>Docs: what the assistant can answer, and its rules</b><button class="ghost" id="close">Close</button></div>
   <div id="rulesList">Loading…</div></dialog>
 <div id="log"><div class="wrap" id="thread">
   <div id="welcome">
-    <div class="hero" aria-hidden="true">${CIRCLE}${wizard("full")}</div>
+    <div class="hero" aria-hidden="true">${CIRCLE}${wizard("full")}<img class="mage xmas-only" src="/art/mage.webp" alt=""></div>
     <h1>When is electricity cheapest?</h1>
-    <section class="today"><span class="drift xmas-only" aria-hidden="true"></span><span class="deco" aria-hidden="true">${HOLLY_CORNER}${GEAR_CORNER}</span>{MAP}
+    <section class="today"><span class="drift xmas-only" aria-hidden="true"></span><span class="deco xmas-only" aria-hidden="true"><img class="corner" src="/art/corner.webp" alt=""><img class="corner right" src="/art/corner.webp" alt=""></span>{MAP}
       <div><p class="cover">{COVERAGE}</p><div class="zones" id="zones"></div></div>
       <div class="cheat" id="cheat" hidden>
         <div class="top"><h2>What things cost today</h2><nav id="cheatZones"></nav></div>
@@ -1849,21 +1857,13 @@ ${SKY}
     </section>
     <div class="chips">
       <button style="--c: var(--green)"><b>{MOON}</b>When is electricity cheapest today?</button>
-      <button style="--c: var(--green)"><b>{MOON}</b>When is electricity cheapest tonight?</button>
       <button style="--c: var(--green)"><b>{MOON}</b>When is electricity cheapest tomorrow?</button>
-      <button style="--c: var(--green)"><b>{MOON}</b>When is the electricity price most expensive?</button>
       <button style="--c: var(--spark)"><b>{PLUG}</b>When should I charge my car tonight?</button>
-      <button style="--c: var(--spark)"><b>{PLUG}</b>Should I charge my car tonight or wait until tomorrow?</button>
       <button style="--c: var(--spark)"><b>{PLUG}</b>When should I run the dishwasher?</button>
-      <button style="--c: var(--spark)"><b>{PLUG}</b>Is now a good time to use electricity?</button>
       <button style="--c: var(--gold)"><b>{BOLT}</b>What does electricity cost right now?</button>
-      <button style="--c: var(--gold)"><b>{BOLT}</b>What does electricity cost today?</button>
-      <button style="--c: var(--gold)"><b>{BOLT}</b>What will electricity cost tomorrow?</button>
       <button style="--c: var(--gold)"><b>{BOLT}</b>Does the price include VAT and fees?</button>
       <button style="--c: var(--arcane)"><b>{CHART}</b>What is the price forecast for the next 24 hours?</button>
       <button style="--c: var(--arcane)"><b>{CHART}</b>Will electricity be cheaper tomorrow than today?</button>
-      <button style="--c: var(--arcane)"><b>{CHART}</b>How does the energy forecast look?</button>
-      <button style="--c: var(--arcane)"><b>{CHART}</b>Are tomorrow's electricity prices published yet?</button>
     </div>
     <p class="until" id="until" hidden></p>
   </div>
@@ -1874,7 +1874,7 @@ ${SKY}
     <div id="llmMenu" class="menu" role="listbox" hidden>{LLM_OPTIONS}</div></div>
   <div class="demo"><button type="button" class="icon" id="demoBtn" aria-expanded="false" aria-label="Common questions" title="Common questions">{LIST}</button>
     <div class="demopanel" id="demoPanel" hidden><p>Common questions: click one to put it in the chat.</p></div></div>
-  <form id="form"><span class="deco" aria-hidden="true">${HOLLY_CORNER}</span><textarea id="text" rows="1" placeholder="Ask the wizard about prices…"></textarea>
+  <form id="form"><span class="deco xmas-only" aria-hidden="true"><img class="corner" src="/art/corner.webp" alt=""></span><textarea id="text" rows="1" placeholder="Ask the wizard about prices…"></textarea>
     <label class="pill" id="fastPill" title="Semantic similarity on · Reasoning off"><input type="checkbox" id="fast" checked autocomplete="off">Fast</label>
     <div class="picker" id="volBox"><button type="button" class="pill" id="volBtn" aria-label="Voice volume" title="Voice volume"><span id="volPct"></span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg></button>
       <div class="menu volmenu" id="volMenu" hidden><input type="range" id="volume" min="0" max="1" step="0.05" value="0.7" aria-label="Voice volume"></div></div>
@@ -2313,7 +2313,7 @@ function ended() {
 text.oninput = grow;
 text.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); } };
 document.querySelectorAll(".chips button").forEach((b) => b.onclick = () => ask(b.lastChild.textContent));
-$("new").onclick = $("newSide").onclick = () => openChat(null);
+$("new").onclick = () => openChat(null);
 $("clear").onclick = () => { if (!busy && chats.length && confirm("Delete all chats?")) { chats = []; openChat(null); } };
 $("sideBtn").onclick = () => $("side").classList.toggle("open");
 $("rules").onclick = async () => {
