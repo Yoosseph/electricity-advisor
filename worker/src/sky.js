@@ -140,7 +140,7 @@ export const SKY = `<canvas id="nebula" aria-hidden="true"></canvas><canvas id="
   if (!still) {
     addEventListener("pointermove", (e) => { pointer = [e.clientX, e.clientY]; moved = performance.now(); });
     addEventListener("pointerdown", (e) => {
-      if (!e.target.closest("button, a, input, textarea, select, label, dialog, header, footer, aside, .bot, .user, .notice, .today, .chips, .until")) cast(e.clientX, e.clientY);
+      if (!e.target.closest("button, a, input, textarea, select, label, dialog, header, footer, aside, .bot, .user, .notice, .today, .chips, .cheat, .until")) cast(e.clientX, e.clientY);
     });
   }
 

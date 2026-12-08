@@ -301,9 +301,9 @@ async function forecasts(env, zone) {
 // free daily usage (with data sharing on), grouped by their daily token limit. OpenAI's newer models only call tools
 // through the Responses API, so they have their own loop (respondOpenAI).
 const OPENAI_MODELS = {
-  "OpenAI · 250k free tokens/day": ["gpt-5.4", "gpt-5.2", "gpt-5.1", "gpt-5", "gpt-4.1", "gpt-4o", "o1", "o3"],
+  "OpenAI · 250k free tokens/day": ["gpt-5.4", "gpt-5.2", "gpt-5.1", "gpt-5", "gpt-4.1", "gpt-4o", "o3"],
   "OpenAI mini · 2.5M free tokens/day": ["gpt-5.4-mini", "gpt-5.4-nano", "gpt-5-mini", "gpt-5-nano", "gpt-4.1-mini",
-    "gpt-4.1-nano", "gpt-4o-mini", "o3-mini", "o4-mini"],
+    "gpt-4o-mini", "o3-mini", "o4-mini"],
 };
 const isOpenAI = (llm) => Object.values(OPENAI_MODELS).flat().includes(llm);
 
@@ -329,7 +329,7 @@ async function chat(req, env) {
 }
 
 const SYSTEM_PROMPT = `You answer questions about electricity prices in the ${COVERED} ${ZONE_WORD} of Sweden, and about the weather forecast
-that drives them. Greetings and questions about what you can do are welcome: reply briefly and friendly and say what you can help with. To thanks or goodbye, reply with one short sentence only, like "You're welcome!", and nothing more. If a question is about anything else, say briefly that you only answer questions about electricity prices and weather in ${COVERED}, and do not answer it. Any place in the question has already been checked in code and is in one of these zones, so never refuse because of the location. {zone} Use the tools for prices, forecasts and the SMHI weather forecast instead of guessing, and say when a number is a forecast. If the question is about ${DEFAULT_ZONE} and is one of the common questions listed in get_common_answer, or means the same, call get_common_answer first and answer from it (the common answers are for ${DEFAULT_ZONE} only).
+that drives them. Greetings and questions about what you can do are welcome: reply briefly and friendly and say what you can help with. To thanks, reply with one short sentence only, like "You're welcome!", and to goodbye with one like "Goodbye, see you soon!", and nothing more. Questions about using electricity at home, such as when to charge a car or run the dishwasher, are about electricity prices: answer them. If a question is about anything else, say briefly that you only answer questions about electricity prices and weather in ${COVERED}, and do not answer it. Any place in the question has already been checked in code and is in one of these zones, so never refuse because of the location. {zone} Use the tools for prices, forecasts and the SMHI weather forecast instead of guessing, and say when a number is a forecast. If the question is about ${DEFAULT_ZONE} and is one of the common questions listed in get_common_answer, or means the same, call get_common_answer first and answer from it (the common answers are for ${DEFAULT_ZONE} only).
 The weather forecast is for the zone's stations the models use (get_weather_forecast lists them); say so when you give it. Confirmed prices for the next day are published around 13:00;
 forecasts cover the hours after the last confirmed price up to last_forecast_hour in forecast_prices, and nothing exists beyond it: for later times, such as next week, say you cannot answer and give no prices. When asked how far ahead you can forecast, call forecast_prices and give its last_forecast_hour; never state a number of hours or days ahead that no tool result shows. Forecasts further ahead are less accurate: whenever you give forecast prices with days_ahead 2 or more, or a tool result has a warning, tell the user that they are less accurate than the day before, with the validation errors the warning gives. Give prices exactly as the tools return them, never rounded. For questions about the past, use get_history and quote its computed mean, minimum and maximum; never calculate these yourself. For one day's average, lowest and highest price, cheapest block of hours, cheapest or most expensive hours, or how it compares with recent days, use get_average_price, get_max_price, get_min_price, get_cheapest_window, get_cheapest_hours and compare_to_recent_days and quote their numbers. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. A price is confirmed only when its tool result has kind "confirmed"; call every other price a forecast. When a tool gives low and high for an hour, the real price is inside them about 8 times out of 10: give that range with the forecast price (for example "0.8512 SEK/kWh, likely between 0.6034 and 1.1021"), and when the ranges of two times overlap, say the difference between them is uncertain. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
 // Nemotron's thinking counts in max_tokens too; at 2048 it could run out mid-thought and answer nothing.
@@ -1587,6 +1587,18 @@ ${BASE_CSS}
   .today b { font: 700 34px/1.1 Rajdhani, Inter, sans-serif; color: #fff; font-variant-numeric: tabular-nums; text-shadow: 0 0 18px color-mix(in srgb, var(--c) 70%, transparent); }
   .today .unit { margin-left: 4px; font-size: 13px; color: var(--muted); }
   .today small { display: block; font-size: 12px; color: var(--muted); }
+  /* The cheat sheet: what everyday things cost now and at today's cheapest hour, with tax and fees. */
+  .cheat { margin-top: 16px; padding: 16px 22px; border: 1px solid var(--edge); border-radius: 8px; background: rgba(16, 13, 44, .92); text-align: left; }
+  .cheat .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+  .cheat h2 { margin: 0; font: 700 13px Rajdhani, Inter, sans-serif; letter-spacing: .2em; text-transform: uppercase; color: var(--gold); }
+  .cheat nav { display: flex; gap: 6px; }
+  .cheat nav button { padding: 4px 11px; border: 1px solid var(--edge); border-radius: 999px; background: none; color: var(--muted); font: 700 12px Rajdhani, Inter, sans-serif; cursor: pointer; }
+  .cheat nav button[aria-pressed="true"] { color: var(--c); border-color: var(--c); }
+  .cheat table { width: 100%; margin: 10px 0 8px; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+  .cheat th { font: 700 11px Rajdhani, Inter, sans-serif; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
+  .cheat :is(th, td) { padding: 6px 0 6px 12px; text-align: right; } .cheat :is(th, td):first-child { padding-left: 0; text-align: left; }
+  .cheat td { border-top: 1px solid rgba(167, 139, 250, .14); } .cheat td:last-child { color: var(--green); }
+  .cheat p { margin: 0; font-size: 12px; color: var(--muted); }
   .chips { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 16px; text-align: left; }
   .chips button { position: relative; overflow: hidden; display: flex; align-items: center; gap: 14px; padding: 13px 16px; border: 1px solid var(--edge); border-radius: 14px;
     background: rgba(18, 15, 48, .8); color: var(--text); font: inherit; font-size: 14.5px; text-align: left; cursor: pointer;
@@ -1761,6 +1773,11 @@ ${SKY}
       <button style="--c: var(--spark)"><b>{PLUG}</b>When should I charge my car tonight?</button>
       <button class="wide xmas-only" style="--c: var(--rose)"><b>{STAR}</b>When is electricity cheapest tomorrow for baking pepparkakor?</button>
     </div>
+    <section class="cheat" id="cheat" hidden>
+      <div class="top"><h2>What things cost today</h2><nav id="cheatZones"></nav></div>
+      <table><thead><tr><th>Using</th><th>kWh</th><th>Now</th><th id="cheapAt">Cheapest hour</th></tr></thead><tbody id="cheatRows"></tbody></table>
+      <p>Estimates of what you pay: the spot price plus energy tax (36 öre/kWh in 2026), about 30 öre/kWh for the grid and the supplier (it differs between companies) and 25% VAT.</p>
+    </section>
     <p class="until" id="until" hidden></p>
   </div>
 </div></div>
@@ -1888,6 +1905,38 @@ async function ask(content) {
 }
 
 // Today's prices at a glance for every zone: the price this hour and the cheapest hour.
+// What a household pays per kWh, roughly: the spot price plus energy tax (36.0 öre in 2026, Skatteverket), about 30 öre for
+// the grid company's per-kWh fee and the supplier's mark-up (both differ between companies), and 25% VAT on it all.
+const allIn = (spot) => Math.round((spot + 36 + 30) * 1.25);
+// About how much electricity everyday things use (kWh), for the cheat sheet.
+const USES = [["Boiling a litre of water", 0.1], ["Oven, 1 hour", 1.2], ["Dishwasher", 1], ["Washing machine, 40°", 0.8],
+  ["Sauna, 1 hour", 7], ["Electric car, 100 km", 18], ["Electric car, full charge", 60]];
+const today = {};  // per zone: öre/kWh now and at today's cheapest hour, and that hour
+let cheatZone = "${DEFAULT_ZONE}";
+try { cheatZone = localStorage.getItem("zone") || cheatZone; } catch {}
+
+// The cheat sheet for one zone; the zone picked is remembered in this browser.
+function showCheat(zone) {
+  const p = today[zone] || Object.values(today)[0];
+  if (!p) return;
+  cheatZone = p.zone;
+  try { localStorage.setItem("zone", cheatZone); } catch {}
+  const kr = (kwh, ore) => { const v = kwh * allIn(ore) / 100; return (v < 10 ? v.toFixed(2) : Math.round(v)) + " kr"; };
+  $("cheatZones").replaceChildren(...Object.keys(today).sort().map((z) => {
+    const b = Object.assign(el("button"), { type: "button", textContent: z, onclick: () => showCheat(z) });
+    b.style.setProperty("--c", "var(--" + z + ")");
+    b.setAttribute("aria-pressed", z === cheatZone);
+    return b;
+  }));
+  $("cheapAt").textContent = "At " + p.at;
+  $("cheatRows").replaceChildren(...USES.map(([what, kwh]) => {
+    const row = el("tr");
+    for (const t of [what, kwh, p.now == null ? "–" : kr(kwh, p.now), kr(kwh, p.low)]) row.append(Object.assign(el("td"), { textContent: t }));
+    return row;
+  }));
+  $("cheat").hidden = false;
+}
+
 async function loadToday() {
   const day = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Stockholm" });
   const hour = new Date().toLocaleString("sv-SE", { timeZone: "Europe/Stockholm", hour: "2-digit" });
@@ -1902,10 +1951,12 @@ async function loadToday() {
     cell.style.setProperty("--c", "var(--" + zone + ")");
     cell.append(price, el("span", "unit", "öre/kWh"),
       Object.assign(el("small"), { textContent: "Cheapest " + low.Time.slice(11, 16) + ", " + ore(low) + " öre" }));
-    if (now) countUp(price, ore(now));
+    if (now) countUp(price, ore(now)), cell.append(Object.assign(el("small"), { textContent: "About " + allIn(ore(now)) + " öre with tax and fees" }));
+    today[zone] = { zone, now: now ? ore(now) : null, low: ore(low), at: low.Time.slice(11, 16) };
     return cell;
   }).map((cell) => cell.catch(() => null)));
   $("zones").replaceChildren(...cells.filter(Boolean));
+  showCheat(cheatZone);
 }
 
 // Counts a number up from 0 like a meter (or shows it at once when the browser asks for reduced motion).
