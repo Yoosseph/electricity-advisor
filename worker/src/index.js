@@ -1753,6 +1753,10 @@ ${BASE_CSS}
   @keyframes glow { from { opacity: .7; } }
   @keyframes talk { to { stroke-width: 3.4px; } }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } .circle .electron { display: none; } }
+  /* The lite page, for computers that cannot keep up (sky.js adds class lite): the animations that repaint every frame stop,
+     the vortex stands still, and the glow filters over moving parts go; the sky's canvas, fades and hovers stay. */
+  .lite :is(header, .today)::after, .lite .hero::before, .lite :is(#vortex, .name, #welcome h1, .lights i, .today, .today *, .circle *, .wizard *) { animation: none !important; }
+  .lite :is(.hero .wizard, #welcome h1, .lights i) { filter: none; }
   @media (max-width: 560px) { .zones { grid-template-columns: 1fr 1fr; } .chips { grid-template-columns: 1fr; }
     .hero { height: 236px; } .hero .circle { width: 230px; height: 230px; } .hero .wizard { width: 184px; }
     form { flex-wrap: wrap; } #text { flex-basis: 100%; } form > .picker:first-of-type { margin-left: auto; }
