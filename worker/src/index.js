@@ -49,6 +49,7 @@ import { ABSTAIN, CLARIFY, CLARIFY_AGAIN, COVERED, ZONE_WORD, chatZone, checkSco
 import { DEFAULT_ZONE, ZONE_IDS, ZONE_INFO, ensureZone, runZone, table, zoneOf } from "./zones.js";
 import { CIRCLE, DEFS, HAT, wizard } from "./mascot.js";
 import { SKY } from "./sky.js";
+import { CAP, FILIGREE, GEARS, GEAR_CORNER, HAT_ICON, HOLLY_CORNER, LANTERN, LIGHTS, ORNAMENTS_LEFT, ORNAMENTS_RIGHT, PINE_LEFT, SANTA, SCROLL, SNOW_BOTTOM, SNOW_TOP, SWIRL, TREES, WAND } from "./decor.js";
 import OG_IMAGE from "./og.jpg";  // the picture for link previews; wrangler.toml loads .jpg files as binary data
 
 // Cloudflare cron (wrangler.toml) -> GitHub workflows to start, with their inputs. Times are UTC.
@@ -1458,13 +1459,13 @@ ${BASE_CSS}
   header::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 3px; pointer-events: none; animation: current 4.5s linear infinite;
     filter: drop-shadow(0 0 6px var(--spark));
     background: linear-gradient(90deg, transparent, var(--spark), #fff, var(--arcane), transparent) -70% 0 / 40% 100% no-repeat; }
-  header .wrap { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 64px; }
+  header .wrap { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px; height: 64px; }
+  .brand { grid-column: 2; position: relative; } header nav { grid-column: 3; justify-self: end; }
   header nav { display: flex; align-items: center; gap: 8px; }
   header button, .brand { white-space: nowrap; }
   .brand { display: flex; align-items: center; gap: 12px; }
-  .name, #welcome h1 { color: transparent; -webkit-background-clip: text; background-clip: text; background-size: 250% 100%; animation: shine 7s ease-in-out infinite;
+  #welcome h1 { color: transparent; -webkit-background-clip: text; background-clip: text; background-size: 250% 100%; animation: shine 7s ease-in-out infinite;
     background-image: linear-gradient(100deg, #fff1c7 20%, var(--gold) 42%, #fff 50%, var(--gold) 58%, #c98a1a 80%); }
-  .name { font: 700 19px/1 Cinzel, serif; letter-spacing: .1em; }
   .logo { display: grid; place-items: center; width: 40px; height: 40px; flex: none; border-radius: 12px; background: radial-gradient(circle at 50% 35%, #2c2290, #110d36);
     box-shadow: inset 0 0 0 1px rgba(245, 184, 61, .45), 0 0 18px rgba(167, 139, 250, .35); }
   .ghost, .icon { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; border: 1px solid var(--edge); border-radius: 10px;
@@ -1473,13 +1474,61 @@ ${BASE_CSS}
   .icon { width: 36px; padding: 0; }
   .ghost:hover, .icon:hover { border-color: var(--spark); color: #fff; box-shadow: 0 0 0 1px rgba(92, 225, 255, .2), 0 0 18px rgba(92, 225, 255, .25); }
   a.icon:hover { transform: rotate(45deg); }
-  /* Christmas lights hanging under the header. */
-  .lights { position: absolute; left: 0; right: 0; top: 100%; height: 22px; pointer-events: none;
-    background: radial-gradient(ellipse 24px 9px at 24px 0, transparent 90%, rgba(210, 215, 255, .5) 93%, transparent 99%) 0 0 / 48px 22px repeat-x; }
-  .lights i { position: absolute; inset: 0; animation: twinkle 2.4s ease-in-out infinite; filter: drop-shadow(0 0 4px var(--b));
-    background: radial-gradient(circle at 24px 12px, var(--b) 0 3px, transparent 4px) var(--x) 0 / 192px 22px repeat-x; }
-  .lights i:nth-child(1) { --b: #ff4d6d; --x: 0; } .lights i:nth-child(2) { --b: var(--gold); --x: 48px; animation-delay: -.6s; }
-  .lights i:nth-child(3) { --b: var(--green); --x: 96px; animation-delay: -1.2s; } .lights i:nth-child(4) { --b: var(--spark); --x: 144px; animation-delay: -1.8s; }
+  /* Christmas lights hanging under the header: bulbs on a sagging wire, glowing in turn. */
+  .lights { position: absolute; left: 0; right: 0; top: calc(100% - 2px); height: 30px; pointer-events: none; background: ${LIGHTS} 0 0 / 240px 30px repeat-x; }
+  .lights i { position: absolute; inset: 0; background: inherit; filter: blur(3px) brightness(1.6); animation: twinkle 2.4s ease-in-out infinite; }
+  /* The navigation bar: a midnight band between double gold lines, the name in gold over a magic swirl, gilt buttons
+     with filigree corners, a magic purple New chat with a wizard hat and a wand, and brass gears at the right end
+     (decor.js has the art). In December: a Santa-wizard emblem, pine and holly, snow, icicles, ornaments and lanterns. */
+  header { background: linear-gradient(90deg, #b8862d, #f3d06b 50%, #b8862d) 0 2px / 100% 2px no-repeat, linear-gradient(90deg, #8a6418, #d4af37, #8a6418) 0 6px / 100% 1px no-repeat,
+    linear-gradient(90deg, #b8862d, #f3d06b 50%, #b8862d) 0 calc(100% - 2px) / 100% 2px no-repeat, linear-gradient(90deg, #8a6418, #d4af37, #8a6418) 0 calc(100% - 6px) / 100% 1px no-repeat,
+    linear-gradient(#13183d, #0b0e26); border-bottom: 0; box-shadow: 0 8px 26px rgba(0, 0, 0, .45); }
+  header .bar { position: absolute; inset: 0; pointer-events: none; }
+  header .bar > svg { position: absolute; }
+  .pine.left { left: -14px; top: -14px; width: 300px; } .gears { right: -10px; top: -8px; width: 190px; }
+  .lantern { top: 100%; width: 34px; } .lantern:nth-of-type(3) { left: calc(284px + 3%); } .lantern:nth-of-type(4) { right: 9%; }
+  .xmas header .bar::before, .xmas header .bar::after { content: ""; position: absolute; left: 0; right: 0; pointer-events: none; }
+  .xmas header .bar::before { top: -4px; height: 40px; background: ${SNOW_TOP} 0 0 / 520px 40px repeat-x; }
+  .xmas header .bar::after { top: calc(100% - 6px); height: 34px; background: ${SNOW_BOTTOM} 0 0 / 640px 34px repeat-x; }
+  header .wrap { position: relative; }
+  .brand .orn { position: absolute; top: -4px; width: 150px; height: 64px; } .orn.left { right: calc(100% + 18px); } .orn.right { left: calc(100% + 18px); }
+  .emblem { width: 46px; height: 46px; flex: none; filter: drop-shadow(0 0 8px rgba(79, 182, 255, .45)); }
+  .xmas .brand .logo { display: none; }
+  .name { position: relative; font: 700 26px/1 Cinzel, serif; letter-spacing: .08em; color: transparent; -webkit-background-clip: text; background-clip: text;
+    background-image: linear-gradient(#f8e08e, #e8c568 45%, #b8862d); filter: drop-shadow(0 2px 2px rgba(0, 0, 0, .6)); }
+  .swirl { position: absolute; left: 10%; top: 78%; width: 90%; height: 16px; filter: drop-shadow(0 0 4px #4fb6ff); }
+  .ic { width: 22px; height: 22px; flex: none; }
+  .gilt { position: relative; height: 40px; border: 1.5px solid #d4af37; border-radius: 9px; color: #fff; font-weight: 700;
+    background: ${FILIGREE}, linear-gradient(#1a2152, #10153a); background-size: 12px 12px, 12px 12px, 12px 12px, 12px 12px, auto;
+    background-position: 2px 2px, calc(100% - 2px) 2px, 2px calc(100% - 2px), calc(100% - 2px) calc(100% - 2px), 0 0; background-repeat: no-repeat;
+    box-shadow: inset 0 0 0 3px #10153a, inset 0 0 0 4px rgba(212, 175, 55, .45), 0 0 14px rgba(212, 175, 55, .18); }
+  .gilt.icon { width: 40px; } .gilt:hover { border-color: #f3d06b; box-shadow: inset 0 0 0 3px #10153a, inset 0 0 0 4px #d4af37, 0 0 18px rgba(243, 208, 107, .35); }
+  .magic { position: relative; height: 40px; border: 1.5px solid #d4af37; border-radius: 12px; color: #fff; font-weight: 700;
+    background: radial-gradient(1px 1px at 22% 30%, #fff, transparent), radial-gradient(1px 1px at 64% 70%, #fff, transparent), radial-gradient(1.5px 1.5px at 82% 24%, #ffe9a8, transparent),
+      radial-gradient(1px 1px at 40% 80%, #cfd9ff, transparent), linear-gradient(135deg, #6a48d0, #3e2b98 55%, #2a1f6e);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .12), 0 0 16px rgba(155, 108, 255, .35); }
+  .magic:hover { border-color: #f3d06b; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .2), 0 0 22px rgba(155, 108, 255, .55); }
+  .magic .ic:last-child { margin-left: auto; } #newSide.magic { justify-content: flex-start; padding: 0 12px; }
+  .xmas :is(.gilt, .magic, #clear)::before { content: ""; position: absolute; left: -3px; right: -3px; top: -7px; height: 11px; pointer-events: none; background: ${CAP} 0 0 / 100% 100%; }
+  #clear { position: relative; }
+  /* December: trees in the corners behind the chat, snow and icicles on the price panel with holly and gears at its corners,
+     snow on the quick questions and the input box, and the mage in a red winter robe with an ice staff (mascot.js). */
+  .forest { position: fixed; inset: auto 0 0 0; z-index: -1; height: 0; pointer-events: none; }
+  .trees { position: absolute; bottom: 0; width: min(24vw, 360px); } .trees.left { left: 270px; } .trees.right { right: 0; }
+  :is(.today, form) .deco { position: absolute; inset: 0; pointer-events: none; } .today .deco > svg { position: absolute; } .holly-corner { left: -16px; top: -26px; width: 90px; } .gear-corner { right: -22px; top: -34px; width: 90px; }
+  .xmas .today { box-shadow: 0 16px 40px rgba(4, 3, 20, .5), 0 0 40px rgba(92, 225, 255, .12), inset 0 0 0 1px rgba(212, 175, 55, .45); }
+  .xmas .today::after { animation: none; background: ${SNOW_BOTTOM} 0 -4px / 640px 34px repeat-x; }
+  .xmas .chips button { border-color: rgba(190, 220, 255, .4); background: ${FILIGREE}, rgba(16, 20, 54, .9); background-size: 12px 12px, 12px 12px, 12px 12px, 12px 12px, auto;
+    background-position: 3px 3px, calc(100% - 3px) 3px, 3px calc(100% - 3px), calc(100% - 3px) calc(100% - 3px), 0 0; background-repeat: no-repeat; }
+  .xmas .chips button::before { content: ""; position: absolute; left: 0; right: 0; top: -1px; height: 9px; pointer-events: none; background: ${CAP} 0 0 / 100% 100%; }
+  .xmas #wz-coat stop:nth-child(1) { stop-color: #e2384a; } .xmas #wz-coat stop:nth-child(2) { stop-color: #a3162b; } .xmas #wz-coat stop:nth-child(3) { stop-color: #4a0814; }
+  .xmas .wizard .coil { display: none; }
+  form { position: relative; } form .deco > svg { position: absolute; left: -18px; bottom: -14px; width: 70px; transform: scaleY(-1); pointer-events: none; }
+  .xmas form::before { content: ""; position: absolute; left: 14px; right: 14px; top: -7px; height: 11px; pointer-events: none; background: ${CAP} 0 0 / 100% 100%; }
+  @media (max-width: 1099px) { .pine, .gears, .lantern, .forest, .brand .orn { display: none; } }
+  @media (max-width: 560px) { header .wrap { grid-template-columns: auto 1fr auto; gap: 6px; } .brand { justify-self: center; gap: 6px; } header nav { gap: 6px; }
+    .name { font-size: 15px; letter-spacing: .03em; } .emblem { width: 32px; height: 32px; } .swirl, #rules span, #new .ic { display: none; }
+    :is(.gilt, .magic) { height: 36px; padding: 0 9px; } .gilt.icon { width: 36px; padding: 0; } }
   dialog { width: calc(100% - 32px); max-width: 680px; max-height: 80dvh; padding: 22px; border: 1px solid rgba(167, 139, 250, .35); border-radius: 18px;
     background: rgba(15, 12, 40, .95); color: var(--text); box-shadow: 0 30px 80px rgba(0, 0, 0, .6), 0 0 40px rgba(92, 225, 255, .08); }
   dialog::backdrop { background: rgba(5, 4, 20, .6); backdrop-filter: blur(4px); }
@@ -1585,9 +1634,9 @@ ${BASE_CSS}
   .drift { position: absolute; left: 12px; right: 12px; top: -8px; height: 13px; pointer-events: none; border-radius: 6px 6px 3px 3px; filter: drop-shadow(0 2px 2px rgba(0, 0, 0, .35));
     background: linear-gradient(#fff, #eceaff) 0 100% / 100% 5px no-repeat, radial-gradient(7px 6px at 50% 100%, #fff 96%, transparent) 0 100% / 23px 7px repeat-x,
       radial-gradient(11px 8px at 50% 100%, #f6f5ff 96%, transparent) 7px 100% / 31px 9px repeat-x, radial-gradient(15px 11px at 50% 100%, #fff 96%, transparent) 15px 100% / 53px 13px repeat-x; }
-  .today svg { height: 150px; overflow: visible; }
-  .today path { fill: #2a2560; stroke: #0b0a1f; stroke-width: .6; }
-  .today path.in { fill: color-mix(in srgb, var(--c) 62%, #0b0a1f); stroke: var(--c); stroke-width: .8; animation: zone 4s ease-in-out infinite; }
+  .today > svg { height: 150px; overflow: visible; }
+  .today > svg path { fill: #2a2560; stroke: #0b0a1f; stroke-width: .6; }
+  .today > svg path.in { fill: color-mix(in srgb, var(--c) 62%, #0b0a1f); stroke: var(--c); stroke-width: .8; animation: zone 4s ease-in-out infinite; }
   .today path.in:nth-of-type(2) { animation-delay: .5s; } .today path.in:nth-of-type(3) { animation-delay: 1s; } .today path.in:nth-of-type(4) { animation-delay: 1.5s; }
   .today svg text { font: 700 15px Rajdhani, Inter, sans-serif; letter-spacing: .06em; fill: var(--c); } .today svg line { stroke: var(--c); stroke-width: 1; opacity: .7; }
   .cover { margin: 0 0 12px; font-size: 14px; color: var(--muted); }
@@ -1760,7 +1809,7 @@ ${BASE_CSS}
   @media (max-width: 560px) { .zones { grid-template-columns: 1fr 1fr; } .chips { grid-template-columns: 1fr; }
     .hero { height: 236px; } .hero .circle { width: 230px; height: 230px; } .hero .wizard { width: 184px; }
     form { flex-wrap: wrap; } #text { flex-basis: 100%; } form > .picker:first-of-type { margin-left: auto; }
-    .name, #llmName { display: none; } .today svg { height: 110px; } #new span { display: none; }
+    #llmName { display: none; } .today > svg { height: 110px; } #new span { display: none; }
     .today > div:not(.cheat) { display: contents; } .today .zones { grid-column: 1 / -1; } .uses { grid-template-columns: 1fr; } .uses .head + .head { display: none; } .today .cover { margin: 0; }
     .inputrow > .picker .pill, #demoBtn { width: 46px; min-width: 46px; height: 48px; border-radius: 14px; } #volPct { display: none; }
     form { gap: 6px; padding-left: 12px; } .pill { padding: 0 9px; } }
@@ -1769,26 +1818,28 @@ ${BASE_CSS}
 <body>
 ${DEFS}
 ${SKY}
+<div class="forest" aria-hidden="true">${TREES("left")}${TREES("right")}</div>
 <aside id="side">
-  <button class="ghost" id="newSide">{PLUS}<span>New chat</span></button>
+  <button class="ghost magic" id="newSide">${HAT_ICON}{PLUS}<span>New chat</span>${WAND}</button>
   <div id="chats"></div>
   <button class="ghost" id="clear">Clear all chats</button>
 </aside>
-<header><div class="wrap">
-  <div class="brand"><button class="ghost" id="sideBtn" aria-label="Chats" title="Chats">{LIST}</button><span class="logo">${HAT}</span><span class="name">Electrosave</span></div>
+<header><div class="bar" aria-hidden="true">${PINE_LEFT}${GEARS}${LANTERN}${LANTERN}</div><div class="wrap">
+  <button class="ghost" id="sideBtn" aria-label="Chats" title="Chats">{LIST}</button>
+  <div class="brand">${ORNAMENTS_LEFT}<span class="logo">${HAT}</span>${SANTA}<span class="name">Electrosave${SWIRL}</span>${ORNAMENTS_RIGHT}</div>
   <nav>
-    <button class="ghost" id="rules">Docs</button>
-    <button class="ghost" id="new">{PLUS}<span>New chat</span></button>
-    <a class="icon" href="/settings" aria-label="Settings" title="Settings">{GEAR}</a>
+    <button class="ghost gilt" id="rules">${SCROLL}<span>Docs</span></button>
+    <button class="ghost magic" id="new">${HAT_ICON}{PLUS}<span>New chat</span>${WAND}</button>
+    <a class="icon gilt" href="/settings" aria-label="Settings" title="Settings">{GEAR}</a>
   </nav>
-</div><div class="lights xmas-only" aria-hidden="true"><i></i><i></i><i></i><i></i></div></header>
+</div><div class="lights xmas-only" aria-hidden="true"><i></i></div></header>
 <dialog id="rulesBox"><div class="dhead"><b>Docs: what the assistant can answer, and its rules</b><button class="ghost" id="close">Close</button></div>
   <div id="rulesList">Loading…</div></dialog>
 <div id="log"><div class="wrap" id="thread">
   <div id="welcome">
     <div class="hero" aria-hidden="true">${CIRCLE}${wizard("full")}</div>
     <h1>When is electricity cheapest?</h1>
-    <section class="today"><span class="drift xmas-only" aria-hidden="true"></span>{MAP}
+    <section class="today"><span class="drift xmas-only" aria-hidden="true"></span><span class="deco" aria-hidden="true">${HOLLY_CORNER}${GEAR_CORNER}</span>{MAP}
       <div><p class="cover">{COVERAGE}</p><div class="zones" id="zones"></div></div>
       <div class="cheat" id="cheat" hidden>
         <div class="top"><h2>What things cost today</h2><nav id="cheatZones"></nav></div>
@@ -1823,7 +1874,7 @@ ${SKY}
     <div id="llmMenu" class="menu" role="listbox" hidden>{LLM_OPTIONS}</div></div>
   <div class="demo"><button type="button" class="icon" id="demoBtn" aria-expanded="false" aria-label="Common questions" title="Common questions">{LIST}</button>
     <div class="demopanel" id="demoPanel" hidden><p>Common questions: click one to put it in the chat.</p></div></div>
-  <form id="form"><textarea id="text" rows="1" placeholder="Ask the wizard about prices…"></textarea>
+  <form id="form"><span class="deco" aria-hidden="true">${HOLLY_CORNER}</span><textarea id="text" rows="1" placeholder="Ask the wizard about prices…"></textarea>
     <label class="pill" id="fastPill" title="Semantic similarity on · Reasoning off"><input type="checkbox" id="fast" checked autocomplete="off">Fast</label>
     <div class="picker" id="volBox"><button type="button" class="pill" id="volBtn" aria-label="Voice volume" title="Voice volume"><span id="volPct"></span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg></button>
       <div class="menu volmenu" id="volMenu" hidden><input type="range" id="volume" min="0" max="1" step="0.05" value="0.7" aria-label="Voice volume"></div></div>

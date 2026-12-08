@@ -1,11 +1,13 @@
 // Electrosave's mascot, an electric mage drawn in SVG in an anime style, and the magic circle he stands in on the chat's
 // welcome screen. The chat page's CSS animates his parts by class: his coat tails and hair blow in the wind, his eyes glow,
 // the LEDs on his hat band charge, the plasma orb in his hand and the coil on his staff crackle, and current runs along the
-// circuit traces on his coat. The parts with class xmas-only (a red scarf, snow and holly on his hat) show in December.
+// circuit traces on his coat. The parts with class xmas-only (a red scarf, snow and holly on his hat, white fur on his robe,
+// which turns red then, and an ice staff with a snowflake) show in December.
 // The gradients are in DEFS, once per page, so a page can hold any number of mages.
 
 export const DEFS = `<svg width="0" height="0" style="position: absolute" aria-hidden="true"><defs>
   <linearGradient id="wz-hat" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6a58f0"/><stop offset=".5" stop-color="#2e2290"/><stop offset="1" stop-color="#150e48"/></linearGradient>
+  <linearGradient id="wz-ice" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#bfe8ff"/><stop offset=".5" stop-color="#f4fbff"/><stop offset="1" stop-color="#7fc4f0"/></linearGradient>
   <linearGradient id="wz-coat" x1="0" y1="0" x2=".6" y2="1"><stop offset="0" stop-color="#4a3ad0"/><stop offset=".45" stop-color="#271b80"/><stop offset="1" stop-color="#110b3a"/></linearGradient>
   <linearGradient id="wz-gold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff0b3"/><stop offset=".5" stop-color="#f5b83d"/><stop offset="1" stop-color="#b97a12"/></linearGradient>
   <linearGradient id="wz-hair" x1="1" y1="0" x2="0" y2=".4"><stop offset="0" stop-color="#fff"/><stop offset=".5" stop-color="#e2eaff"/><stop offset="1" stop-color="#8eefff"/></linearGradient>
@@ -29,6 +31,7 @@ const PARTS = `<g class="bob">
   <path d="M100 200l-6 84M140 200l6 86" stroke="#0a0820" stroke-width="1" opacity=".45"/>
   <path d="M112 132h16l10 152-18-2-18 2z" fill="#0c0928"/>
   <path d="M112 132 102 284M128 132l10 152M62 270l22 22 36-8 36 10 16-24" fill="none" stroke="url(#wz-gold)" stroke-width="2.6" stroke-linejoin="round"/>
+  <g class="xmas-only" fill="none"><path d="M112 142 103 282M128 142l9 140" stroke="#fff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><path d="M112 142 103 282M128 142l9 140" stroke="#c9d8f2" stroke-width="7" stroke-dasharray="1 4" stroke-linecap="round" stroke-linejoin="round"/><path d="M62 272l22 21 36-8 36 10 16-23" stroke="#fff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/><path d="M62 272l22 21 36-8 36 10 16-23" stroke="#c9d8f2" stroke-width="8" stroke-dasharray="1 4" stroke-linecap="round" stroke-linejoin="round"/></g>
   <g class="traces" fill="none" stroke="#f5b83d" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
     <path d="M100 204 88 216v30"/><path d="M98 230 80 248v14"/><path d="M140 204l12 12v28"/><path d="M142 232l18 18v12"/></g>
   <g class="nodes" fill="#5ce1ff"><circle cx="88" cy="246" r="2.2"/><circle cx="80" cy="262" r="2.2"/><circle cx="152" cy="244" r="2.2"/><circle cx="160" cy="262" r="2.2"/></g>
@@ -38,12 +41,16 @@ const PARTS = `<g class="bob">
     <path d="M189 64V40" stroke="#cfd6ff" stroke-width="2"/><ellipse cx="189" cy="58" rx="15" ry="5.5" fill="url(#wz-metal)" stroke="url(#wz-gold)" stroke-width="1.2"/>
     <circle class="halo" cx="189" cy="38" r="12" fill="url(#wz-halo)"/><circle class="tip" cx="189" cy="38" r="4" fill="#e8fdff" filter="url(#wz-glow)"/>
     <g class="coil" fill="none" stroke="#c9f7ff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" filter="url(#wz-glow)">
-      <path d="M174 57l-8-6 5-1-9-8"/><path d="M204 57l7-7-4-1 8-9"/><path d="M189 33l-3-9 4 1-2-10"/></g></g>
+      <path d="M174 57l-8-6 5-1-9-8"/><path d="M204 57l7-7-4-1 8-9"/><path d="M189 33l-3-9 4 1-2-10"/></g>
+    <g class="xmas-only"><path d="M186 66h6l6 232h-6z" fill="url(#wz-ice)" stroke="#5aa8d8" stroke-width=".8"/><path d="M188 80l7 30M189 130l7 30M190 180l7 30M191 230l6 30" stroke="#fff" stroke-width="1.4" opacity=".8"/>
+      <g stroke="#e8f7ff" stroke-width="2.2" stroke-linecap="round" filter="url(#wz-glow)"><path d="M189 20v36M173.4 29l31.2 18M173.4 47l31.2-18"/>
+      <path d="M185 23l4 4 4-4M185 53l4-4 4 4M176 34l5 0-1 5M202 34l-5 0 1 5M176 42l5 0-1-5M202 42l-5 0 1-5"/></g></g></g>
   <path d="M150 138c14 8 26 18 34 26l12-4 2 16-14 6c-10-6-22-14-38-22z" fill="url(#wz-coat)" ${INK} stroke-width="1.3"/>
   <path d="M196 160l2 16" stroke="url(#wz-gold)" stroke-width="3"/>
   <ellipse cx="190" cy="172" rx="7" ry="8.5" fill="url(#wz-skin)" ${INK}/><path d="M184 170h12M184 174h12" stroke="#b9826a" stroke-width=".7"/>
   <path d="M90 138c-14 10-26 22-34 34l-16 8 10 12 20-6c8-10 18-20 30-28z" fill="url(#wz-coat)" ${INK} stroke-width="1.3"/>
-  <path d="M40 180l10 12" stroke="url(#wz-gold)" stroke-width="3"/><path class="rim" d="M88 141c-13 9-24 20-32 31" fill="none" stroke="#7fe9ff" stroke-width="1.5" stroke-linecap="round" opacity=".7"/>
+  <path d="M40 180l10 12" stroke="url(#wz-gold)" stroke-width="3"/>
+  <g class="xmas-only" fill="none"><path d="M194 159l3 18" stroke="#fff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><path d="M194 159l3 18" stroke="#c9d8f2" stroke-width="7" stroke-dasharray="1 4" stroke-linecap="round" stroke-linejoin="round"/><path d="M40 179l10 12" stroke="#fff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><path d="M40 179l10 12" stroke="#c9d8f2" stroke-width="7" stroke-dasharray="1 4" stroke-linecap="round" stroke-linejoin="round"/></g><path class="rim" d="M88 141c-13 9-24 20-32 31" fill="none" stroke="#7fe9ff" stroke-width="1.5" stroke-linecap="round" opacity=".7"/>
   <path d="M34 172c4-6 14-8 24-4-2 6-10 10-18 10z" fill="url(#wz-skin)" ${INK}/>
   <path d="M36 170l-3-7M41 167l-1-7M47 166l1-7M53 167l3-6" stroke="#0a0820" stroke-width="4.4" stroke-linecap="round"/>
   <path d="M36 170l-3-7M41 167l-1-7M47 166l1-7M53 167l3-6" stroke="#f3c6a6" stroke-width="2.8" stroke-linecap="round"/>
