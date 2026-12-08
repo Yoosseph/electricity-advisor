@@ -1,7 +1,8 @@
 // The chat page's animated sky, behind everything: a glowing nebula and a swirling vortex at the top (each drawn once into
 // a canvas of its own and moved by CSS), then on a canvas redrawn every frame: current crackling round the vortex, magic
-// circles turning slowly, twinkling stars joined into a power grid with pulses of current, sparks rising, a grid floor
-// moving towards you, lightning now and then and, in December, falling snow. It answers the pointer: the sky shifts a
+// circles turning slowly, twinkling stars joined into a power grid with pulses of current, sparks rising and lightning now
+// and then. In December it is a winter night in the navy of the painted bar: blue and icy glows, a soft icy light for the
+// vortex, ice and gold instead of violet and magenta, and falling snow. It answers the pointer: the sky shifts a
 // little as it moves, electricity jumps from the nearest stars to it, and a click on the background casts a spell (lightning
 // from the vortex, a magic circle opening and a burst of sparks). The chat calls zap(element) to strike an element, such
 // as the mage of a new answer, and beam(element) for a beam of light from the vortex to an element while it is in view.
@@ -13,7 +14,8 @@ export const SKY = `<canvas id="nebula" aria-hidden="true"></canvas><canvas id="
   const canvas = document.getElementById("sky"), ctx = canvas.getContext("2d"), nebula = document.getElementById("nebula"), vortex = document.getElementById("vortex");
   const still = matchMedia("(prefers-reduced-motion: reduce)").matches, snowing = document.documentElement.classList.contains("xmas");
   const LINK = 120, REACH = 170;  // stars closer than LINK (px) are joined; electricity reaches the pointer from REACH
-  const COLORS = ["92, 225, 255", "192, 132, 252", "255, 107, 214"];  // lightning: cyan, violet, magenta
+  const COLORS = snowing ? ["92, 225, 255", "170, 210, 255", "235, 245, 255"] : ["92, 225, 255", "192, 132, 252", "255, 107, 214"];  // lightning
+  const HUES = snowing ? [45, 190, 210] : [45, 190, 300];  // sparks: gold, cyan and ice blue or magenta
   const rand = (a, b) => a + Math.random() * (b - a), pick = (list) => list[Math.floor(Math.random() * list.length)];
   let w = 0, h = 0, stars = [], sparks = [], flakes = [], pulses = [], bolts = [], spells = [], bits = [], circles = [], target = null;
   let pointer = null, moved = 0, shift = [0, 0], nextStrike = performance.now() + 2500, last = performance.now(), lite = false;
@@ -48,7 +50,7 @@ export const SKY = `<canvas id="nebula" aria-hidden="true"></canvas><canvas id="
       g.stroke();
     }
   });
-  const spark = (y) => ({ x: rand(0, w), y: y ?? rand(0, h), rise: rand(.15, .5), r: rand(.6, 1.8), hue: pick([45, 190, 300]), phase: rand(0, 7) });
+  const spark = (y) => ({ x: rand(0, w), y: y ?? rand(0, h), rise: rand(.15, .5), r: rand(.6, 1.8), hue: pick(HUES), phase: rand(0, 7) });
 
   function resize() {
     const dpr = lite ? 1 : Math.min(window.devicePixelRatio || 1, 2);
@@ -59,13 +61,15 @@ export const SKY = `<canvas id="nebula" aria-hidden="true"></canvas><canvas id="
       ({ x: rand(0, w), y: rand(0, h * .75), r: rand(.4, 1.6), phase: rand(0, 7), vx: rand(-.05, .05), vy: rand(-.03, .03) }));
     sparks = Array.from({ length: Math.round(w / (lite ? 80 : 40)) }, () => spark());
     flakes = snowing ? Array.from({ length: Math.round(w / 12) }, () => ({ x: rand(0, w), y: rand(0, h), r: rand(.7, 2.6), fall: rand(.25, .9), phase: rand(0, 7) })) : [];
-    // Magic circles at the sides: violet on the left, gold and green on the right.
-    circles = [[.07, .42, 240, "192, 132, 252", 1], [.93, .26, 280, "245, 184, 61", -1], [.9, .8, 200, "74, 222, 128", 1]]
+    // Magic circles at the sides: violet (December: ice) on the left, gold and green (ice) on the right.
+    circles = [[.07, .42, 240, snowing ? "150, 200, 255" : "192, 132, 252", 1], [.93, .26, 280, "245, 184, 61", -1], [.9, .8, 200, snowing ? "150, 200, 255" : "74, 222, 128", 1]]
       .map(([x, y, size, rgb, turn]) => ({ x, y, turn, img: circle(Math.round(size * Math.min(1, w / 1200)), rgb) }));
-    // The nebula: violet, magenta and cyan glows above, an orange glow low at the sides.
+    // The nebula: violet, magenta and cyan glows above, an orange glow low at the sides (December: blues and ice).
+    const glows = snowing ? [[.12, .08, .6, "60, 92, 200", .22], [.88, .04, .55, "84, 130, 230", .16], [.5, 0, .45, "150, 200, 255", .1],
+      [-.05, .8, .45, "70, 110, 200", .12], [1.05, .75, .45, "70, 110, 200", .1]] : [[.12, .08, .6, "124, 58, 237", .32], [.88, .04, .55, "255, 63, 216", .26],
+      [.5, 0, .45, "92, 225, 255", .16], [-.05, .8, .45, "255, 122, 47", .16], [1.05, .75, .45, "255, 122, 47", .14]];
     layer(w + 60, h + 60, (g) => {
-      for (const [x, y, r, rgb, a] of [[.12, .08, .6, "124, 58, 237", .32], [.88, .04, .55, "255, 63, 216", .26], [.5, 0, .45, "92, 225, 255", .16],
-        [-.05, .8, .45, "255, 122, 47", .16], [1.05, .75, .45, "255, 122, 47", .14]]) {
+      for (const [x, y, r, rgb, a] of glows) {
         const glow = g.createRadialGradient(x * w + 30, y * h + 30, 0, x * w + 30, y * h + 30, r * Math.max(w, h));
         glow.addColorStop(0, "rgba(" + rgb + ", " + a + ")");
         glow.addColorStop(1, "rgba(" + rgb + ", 0)");
@@ -74,20 +78,17 @@ export const SKY = `<canvas id="nebula" aria-hidden="true"></canvas><canvas id="
       }
     }, nebula);
     // The vortex: three spiral arms of glowing dots (each with a faint halo), magenta at the core to cyan at the rim, round a
-    // glowing eye, kept soft so that text scrolling over it stays readable.
+    // glowing eye, kept soft so that text scrolling over it stays readable. In December only a soft icy light.
     const size = Math.round(Math.min(Math.max(w, h) * .8, 1400)), half = size / 2;
     layer(size, size, (g) => {
       g.translate(half, half);
       const core = g.createRadialGradient(0, 0, 0, 0, 0, half);
-      core.addColorStop(0, "rgba(220, 248, 255, .6)");
-      core.addColorStop(.05, "rgba(150, 230, 255, .42)");
-      core.addColorStop(.18, "rgba(192, 132, 252, .3)");
-      core.addColorStop(.5, "rgba(255, 63, 216, .12)");
-      core.addColorStop(1, "rgba(255, 63, 216, 0)");
+      for (const [at, rgba] of snowing ? [[0, "225, 242, 255, .4"], [.05, "180, 220, 255, .22"], [.25, "120, 165, 255, .08"], [1, "120, 165, 255, 0"]]
+        : [[0, "220, 248, 255, .6"], [.05, "150, 230, 255, .42"], [.18, "192, 132, 252, .3"], [.5, "255, 63, 216, .12"], [1, "255, 63, 216, 0"]]) core.addColorStop(at, "rgba(" + rgba + ")");
       g.fillStyle = core;
       g.beginPath(); g.arc(0, 0, half, 0, 7); g.fill();
       g.globalCompositeOperation = "lighter";
-      for (let arm = 0; arm < 3; arm++) for (let i = 0; i < 1400; i++) {
+      if (!snowing) for (let arm = 0; arm < 3; arm++) for (let i = 0; i < 1400; i++) {
         const t = i / 1400, a = arm * 2.09 + t * 10 + rand(-.25, .25), d = half * (.03 + .95 * t) + rand(-12, 12) * (.3 + t);
         const x = Math.cos(a) * d, y = Math.sin(a) * d, r = rand(.8, 2.8) * (1 - t * .4), alpha = .6 * (1 - t) ** .7;
         for (const [k, glow] of [[4, .12], [1, 1]]) {
@@ -136,33 +137,17 @@ export const SKY = `<canvas id="nebula" aria-hidden="true"></canvas><canvas id="
   function cast(x, y) {
     strike(...middle(vortex), x, y, 1, null);
     spells.push({ x, y, born: performance.now(), img: pick(circles).img });
-    for (let i = 0; i < 18; i++) { const a = rand(0, 7), v = rand(1, 4.5); bits.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 1, hue: pick([45, 190, 300]) }); }
+    for (let i = 0; i < 18; i++) { const a = rand(0, 7), v = rand(1, 4.5); bits.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 1, hue: pick(HUES) }); }
   }
   if (!still) {
     addEventListener("pointermove", (e) => { pointer = [e.clientX, e.clientY]; moved = performance.now(); });
     addEventListener("pointerdown", (e) => {
-      if (!e.target.closest("button, a, input, textarea, select, label, dialog, header, footer, aside, .bot, .user, .notice, .today, .chips, .cheat, .until")) cast(e.clientX, e.clientY);
+      if (!e.target.closest("button, a, input, textarea, select, label, dialog, header, footer, aside, .bot, .user, .notice, .today, .chips")) cast(e.clientX, e.clientY);
     });
   }
 
   const path = (pts) => { ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]); for (const p of pts) ctx.lineTo(p[0], p[1]); ctx.stroke(); };
 
-  // The floor: lines running to the horizon, and cross lines moving towards you.
-  function floor(now) {
-    const horizon = h * .68, cx = w / 2, fade = ctx.createLinearGradient(0, horizon, 0, h);
-    fade.addColorStop(0, "rgba(192, 132, 252, 0)");
-    fade.addColorStop(1, "rgba(92, 225, 255, .3)");
-    ctx.strokeStyle = fade;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let k = -14; k <= 14; k++) { ctx.moveTo(cx + k * 24, horizon); ctx.lineTo(cx + k * w / 7, h); }
-    const slide = still ? 0 : (now / 2600) % 1;
-    for (let i = 0; i < 10; i++) {
-      const d = (i + slide) / 10, y = horizon + (h - horizon) * d * d;
-      ctx.moveTo(0, y); ctx.lineTo(w, y);
-    }
-    ctx.stroke();
-  }
   // Draws many lines or dots in four brightness steps, one stroke or fill per step instead of one per line or dot.
   function batched(items, level, draw, style) {
     const steps = [[], [], [], []];
@@ -194,7 +179,6 @@ export const SKY = `<canvas id="nebula" aria-hidden="true"></canvas><canvas id="
       ctx.drawImage(c.img, -c.img.width / 2, -c.img.height / 2);
       ctx.restore();
     });
-    floor(now);
     if (!still) for (const s of stars) { s.x = (s.x + s.vx * dt + w) % w; s.y = (s.y + s.vy * dt + h) % h; }
     ctx.save();
     ctx.translate(sx, sy);  // the stars sit nearest, so they shift the most

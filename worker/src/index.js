@@ -1463,6 +1463,7 @@ ${BASE_CSS}
   #nebula { z-index: -3; left: -30px; top: -30px; } #sky { z-index: -1; inset: 0; width: 100%; height: 100%; }
   #vortex { z-index: -2; left: 50%; top: 64px; transform: scaleY(.42); animation: swirl 90s linear infinite, breathe 2.6s ease-in-out infinite alternate; }
   html:not(.xmas) .xmas-only { display: none !important; }
+  .xmas body { background: linear-gradient(#151a37, #0f1331 55%, #121737); }
   .wrap { width: 100%; max-width: 760px; margin: 0 auto; padding: 0 16px; box-sizing: border-box; }
   /* Header: see-through, with current running along its bottom edge. */
   header { position: relative; z-index: 3; border-bottom: 1px solid var(--edge); background: rgba(11, 9, 34, .8); }
@@ -1522,7 +1523,9 @@ ${BASE_CSS}
   /* December: trees in the corners behind the chat, snow and icicles on the price panel with holly and gears at its corners,
      snow on the quick questions and the input box, and the mage in a red winter robe with an ice staff (mascot.js). */
   .forest { position: fixed; inset: auto 0 0 0; z-index: -1; height: 0; pointer-events: none; }
-  .forest .trees { position: absolute; bottom: 56px; left: 0; width: 280px; }
+  .forest .trees { position: absolute; bottom: 56px; left: 0; width: 280px; filter: brightness(.5) saturate(.9); }
+  .ground { position: fixed; inset: auto 0 0; z-index: -1; height: 96px; pointer-events: none; background: url(/art/ground.webp) 0 100% / auto 100% repeat-x; }
+  .xmas :is(#clear, .inputrow > .picker .pill, #demoBtn) { background-color: rgba(14, 17, 42, .92); }
   :is(.today, form) .deco { position: absolute; inset: 0; z-index: 1; pointer-events: none; } .deco .corner { position: absolute; left: -14px; top: -14px; width: 140px; } .deco .right { left: auto; right: -10px; transform: scaleX(-1); }
   .xmas .today { padding-top: 34px; box-shadow: 0 16px 40px rgba(4, 3, 20, .5), 0 0 40px rgba(92, 225, 255, .12), inset 0 0 0 1px rgba(212, 175, 55, .45); }
   .xmas .today::after { animation: none; top: -8px; height: 44px; background: url(/art/icicles.webp) 0 0 / auto 100% repeat-x; }
@@ -1534,9 +1537,9 @@ ${BASE_CSS}
   form { position: relative; } form .deco .corner { width: 64px; left: -8px; top: -8px; }
   .xmas form::before { content: ""; position: absolute; left: 14px; right: 14px; top: -7px; height: 11px; pointer-events: none; background: ${CAP} 0 0 / 100% 100%; }
   @media (max-width: 1099px) { .gearlink, .forest { display: none; } }
-  @media (max-width: 560px) { header .wrap { grid-template-columns: auto 1fr auto; gap: 6px; } .brand { justify-self: center; gap: 6px; } header nav { gap: 6px; }
-    .name { font-size: 15px; letter-spacing: .03em; } .emblem { width: 32px; height: 32px; } .swirl, #rules span, #new .ic { display: none; }
-    :is(.gilt, .magic) { height: 36px; padding: 0 9px; } .gilt.icon { width: 36px; padding: 0; } }
+  @media (max-width: 760px) { header .wrap { grid-template-columns: auto 1fr auto; gap: 6px; } .brand { justify-self: center; gap: 6px; } header nav { gap: 6px; }
+    .name { font-size: 15px; letter-spacing: .03em; } .emblem { width: 32px; height: 32px; } .swirl, #rules span, #new .ic, #new span { display: none; }
+    :is(.gilt, .magic) { height: 40px; padding: 0 10px; } .gilt.icon { width: 40px; padding: 0; } #sideBtn { height: 40px; } }
   dialog { width: calc(100% - 32px); max-width: 680px; max-height: 80dvh; padding: 22px; border: 1px solid rgba(167, 139, 250, .35); border-radius: 18px;
     background: rgba(15, 12, 40, .95); color: var(--text); box-shadow: 0 30px 80px rgba(0, 0, 0, .6), 0 0 40px rgba(92, 225, 255, .08); }
   dialog::backdrop { background: rgba(5, 4, 20, .6); backdrop-filter: blur(4px); }
@@ -1608,17 +1611,34 @@ ${BASE_CSS}
   .dots span:nth-child(2) { animation-delay: .15s; background: #a5b4ff; } .dots span:nth-child(3) { animation-delay: .3s; background: var(--arcane); }
   .meta { margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(167, 139, 250, .12); font: 500 13px Rajdhani, Inter, sans-serif; letter-spacing: .04em; color: var(--muted); }
   /* Welcome: the wizard in his magic circle, the heading, today's prices and the quick questions. */
-  #welcome { text-align: center; padding: 2vh 0 8px; }
+  #welcome { position: relative; text-align: center; padding: 2vh 0 8px; }
   .hero { position: relative; height: 296px; }
-  .hero::before { content: ""; position: absolute; left: 50%; top: 3%; height: 94%; aspect-ratio: 1; translate: -50%; border-radius: 50%;
+  .hero::before { content: ""; position: absolute; left: calc(50% + var(--x, 0px)); top: 3%; height: 94%; aspect-ratio: 1; translate: -50%; border-radius: 50%;
     background: radial-gradient(closest-side, rgba(92, 225, 255, .45), rgba(167, 139, 250, .22) 45%, transparent); animation: aura 3s ease-in-out infinite alternate; }
-  .hero .circle { position: absolute; left: 50%; top: 50%; width: 296px; height: 296px; transform: translate(-50%, -50%); }
-  .hero .wizard { position: absolute; left: 50%; bottom: 0; width: 230px; transform: translateX(-50%);
+  .hero .circle { position: absolute; left: calc(50% + var(--x, 0px)); top: 50%; width: 296px; height: 296px; transform: translate(-50%, -50%); }
+  .hero .wizard { position: absolute; left: calc(50% + var(--x, 0px)); bottom: 0; width: 230px; transform: translateX(-50%);
     filter: drop-shadow(0 0 16px rgba(92, 225, 255, .45)); }
   /* December: the painted Santa wizard stands in front of the drawn one, his snowflake where the staff's tip is. */
-  .xmas .hero .wizard { visibility: hidden; } .mage { position: absolute; left: 50%; bottom: 10px; height: 290px; translate: -50%; filter: drop-shadow(0 0 14px rgba(92, 225, 255, .35)); }
-  .htree { position: absolute; bottom: 0; left: calc(50% - 390px); height: 300px; z-index: -1; transform: scaleX(-1); } .htree.right { left: auto; right: calc(50% - 390px); transform: none; }
+  .xmas .hero .wizard { visibility: hidden; } .mage { position: absolute; left: calc(50% + var(--x, 0px)); bottom: 10px; height: 290px; translate: -50%; filter: drop-shadow(0 0 14px rgba(92, 225, 255, .35)); }
+  .htree { position: absolute; bottom: 0; left: max(0px, 50% - 390px); height: 300px; z-index: -1; transform: scaleX(-1); } .htree.right { left: auto; right: max(0px, 50% - 390px); transform: none; }
   .xmas .avatar .wizard { visibility: hidden; } .xmas .avatar { background: url(/art/face.webp) center / cover; }
+  /* December: Santa's tips in his painted speech bubble (tip.webp) with a painted Next tip button, under him on narrow
+     screens and beside him, tail and all, where there is room. Places in it are shares of the picture's 745 x 544 panel
+     (--w is its width, as padding in % would follow the page's width). */
+  .tipbox { --w: min(384px, 100vw - 32px); position: relative; z-index: 1; width: var(--w); aspect-ratio: 745 / 544; margin: -4px auto 14px;
+    box-sizing: border-box; padding: calc(var(--w) * .189) calc(var(--w) * .15) 0 calc(var(--w) * .06);
+    background: url(/art/tip.webp) 100% 0 / 107.4% 100% no-repeat; text-align: left; animation: powerup .6s ease-out both; }
+  #tipText { margin: 0; color: #3b2715; font-size: calc(var(--w) * .0365); line-height: 1.42; } #tipText b { color: #5a3510; }
+  #tipText .cheap { color: #1d6a2c; } #tipText .dear { color: #a3311f; }
+  #tipCount { position: absolute; left: 30.2%; right: 31.5%; top: 10%; height: 8.3%; display: grid; place-items: center; font: 700 calc(var(--w) * .031) Cinzel, serif; letter-spacing: .12em; color: #6b4a1c; }
+  .tipbox small { position: absolute; left: 14.8%; right: 40%; bottom: 9.5%; font-size: calc(var(--w) * .027); line-height: 1.3; color: #7a5a35; }
+  #tipNext { position: absolute; right: 8%; bottom: 7.5%; width: 33.8%; aspect-ratio: 300 / 99; border: 0; padding: 0; background: url(/art/next.webp) 0 0 / 100% 100%;
+    cursor: pointer; transition: transform .15s, filter .15s; }
+  #tipNext:is(:hover, :focus-visible) { transform: translateY(-1px); filter: brightness(1.08) drop-shadow(0 0 6px rgba(255, 214, 120, .7)); outline: 0; }
+  @media (min-width: 1280px) {
+    .xmas .hero { --x: -170px; } .xmas .htree { left: max(0px, 50% - 470px); } .xmas .htree.right { left: auto; right: max(0px, 50% - 470px); }
+    .tipbox { position: absolute; top: calc(2vh + 6px); left: calc(50% - 15px); margin: 0; }
+    .tipbox::before { content: ""; position: absolute; left: -7.38%; top: 0; width: 7.6%; height: 100%; background: url(/art/tip.webp) 0 0 / auto 100% no-repeat; } }
   .hero:hover .wizard .eyes { animation-duration: 5s, .3s; } .hero:hover .wizard .halo { animation-duration: .6s; }
   .circle .ring { fill: none; stroke-width: 1.2; }
   .circle .gold { stroke: rgba(245, 184, 61, .75); } .circle .faint { stroke: rgba(167, 139, 250, .3); } .circle .arcane { stroke: rgba(167, 139, 250, .8); }
@@ -1652,7 +1672,7 @@ ${BASE_CSS}
   .today path.in:nth-of-type(2) { animation-delay: .5s; } .today path.in:nth-of-type(3) { animation-delay: 1s; } .today path.in:nth-of-type(4) { animation-delay: 1.5s; }
   .today svg text { font: 700 15px Rajdhani, Inter, sans-serif; letter-spacing: .06em; fill: var(--c); } .today svg line { stroke: var(--c); stroke-width: 1; opacity: .7; }
   .until { margin: 0 0 14px; font-size: 14px; color: var(--text); }
-  .zones { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px 20px; }
+  .zones { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px 20px; }
   .today .label { display: block; font: 700 13px Rajdhani, Inter, sans-serif; letter-spacing: .16em; color: var(--c); text-transform: uppercase; }
   .today b { font: 700 34px/1.1 Rajdhani, Inter, sans-serif; color: #fff; font-variant-numeric: tabular-nums; text-shadow: 0 0 18px color-mix(in srgb, var(--c) 70%, transparent); }
   .today .unit { margin-left: 4px; font-size: 13px; color: var(--muted); }
@@ -1714,6 +1734,7 @@ ${BASE_CSS}
     background: linear-gradient(#120f33, #0e0b28) padding-box, conic-gradient(from var(--spin), var(--edge) 0 60%, var(--hot) 75%, var(--hot2) 84%, var(--edge) 95%) border-box;
     box-shadow: 0 10px 40px rgba(4, 3, 18, .55); transition: box-shadow .2s; animation: orbit 5s linear infinite paused; }
   form:focus-within { --hot: var(--spark); --hot2: var(--arcane); animation-play-state: running; box-shadow: 0 10px 40px rgba(4, 3, 18, .55), 0 0 0 4px rgba(92, 225, 255, .1), 0 0 34px rgba(92, 225, 255, .16); }
+  #text { font-size: 16px; }
   textarea { flex: 1; resize: none; border: 0; outline: 0; background: none; color: var(--text); font: inherit; padding: 8px 0; max-height: 160px; box-sizing: border-box; scrollbar-width: none; }
   textarea::placeholder { color: #7f79b8; }
   #send { display: grid; place-items: center; width: 40px; height: 40px; flex: none; border: 0; border-radius: 12px; color: #1d1405; cursor: pointer;
@@ -1740,6 +1761,7 @@ ${BASE_CSS}
   .chat .open { flex: 1; min-width: 0; padding: 7px 10px; font-size: 13px; }
   .chat .open span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .chat small { font: 500 12px Rajdhani, Inter, sans-serif; letter-spacing: .04em; color: var(--muted); }
+  .chat .open { text-shadow: 0 1px 3px rgba(5, 6, 20, .9); }
   .chat .del { padding: 6px 10px; font-size: 18px; color: var(--muted); } .chat .del:hover { color: var(--rose); }
   #sideBtn { display: none; }
   /* Wide screens: the sidebar sits under the header, New chat at the header's left end and Docs by the gears. */
@@ -1747,7 +1769,8 @@ ${BASE_CSS}
     header { margin-left: -284px; padding-left: 284px; } .wrap { max-width: 1000px; padding: 0 24px; }
     header .wrap { position: static; } header nav { display: contents; } header nav > :is(#new, #rules) { position: absolute; top: 13px; }
     #new { left: 150px; height: 38px; padding: 0 12px; font-size: 13px; } #rules { right: 150px; } #set { display: none; } }
-  /* December on wide screens: the painted bar (art/), its two ends and the name over a plain strip of the frame. Its
+  /* December on wide screens: the painted bar (art/), its two ends and the name over the frame with a garland of lights,
+     and where the gaps are wide enough, ornaments hanging in the middle of each. Its
      buttons are painted too, so New chat, Docs and Settings lie over them, see-through, and glow on hover. --u is one
      pixel of the painting (456 high). */
   .painted { display: none; }
@@ -1759,6 +1782,7 @@ ${BASE_CSS}
     .painted .l { left: 0; mask-image: linear-gradient(90deg, #000 92%, transparent); }
     .painted .c { left: 50%; translate: -50%; mask-image: linear-gradient(90deg, transparent, #000 6% 94%, transparent); }
     .painted .r { right: 0; mask-image: linear-gradient(270deg, #000 94%, transparent); }
+    .painted .orn { display: none; translate: -50%; } .painted .orn.l { left: calc(25% + 533.75 * var(--u)); } .painted .orn.r { left: calc(75% - 521.75 * var(--u)); }
     .xmas :is(#new, #rules, .gearlink) { position: absolute; z-index: 1; padding: 0; border: 0; border-radius: calc(30 * var(--u)); background: none; box-shadow: none;
       transition: box-shadow .2s, background .2s; }
     .xmas :is(#new, #rules) > *, .xmas :is(#new, #rules)::before { display: none; }
@@ -1767,6 +1791,7 @@ ${BASE_CSS}
     .xmas #rules { right: calc(600 * var(--u)); top: calc(178 * var(--u)); width: calc(352 * var(--u)); height: calc(124 * var(--u)); border-radius: 999px; }
     .xmas .gearlink { right: calc(418 * var(--u)); top: calc(172 * var(--u)); width: calc(134 * var(--u)); height: calc(136 * var(--u)); }
     .xmas #side { top: 140px; } .xmas #vortex { top: 128px; } }
+  @media (min-width: 1480px) { .xmas .painted .orn { display: block; } }
   @media (max-width: 1099px) { #side:not(.open) { display: none; } #sideBtn { display: inline-flex; }
     #side { padding: 10px; border: 1px solid var(--edge); border-radius: 18px; background: rgba(14, 12, 40, .96); backdrop-filter: blur(14px); } }
   /* The mage's moves (mascot.js has his parts): the newest answer's mage and the one on the welcome screen move. */
@@ -1823,24 +1848,29 @@ ${BASE_CSS}
      the vortex stands still, and the glow filters over moving parts go; the sky's canvas, fades and hovers stay. */
   .lite :is(header, .today)::after, .lite .hero::before, .lite :is(#vortex, .name, #welcome h1, .today, .today *, .circle *, .wizard *) { animation: none !important; }
   .lite :is(.hero .wizard, #welcome h1) { filter: none; }
-  @media (max-width: 560px) { .zones { grid-template-columns: 1fr 1fr; } .chips { grid-template-columns: 1fr; }
-    .hero { height: 236px; } .hero .circle { width: 230px; height: 230px; } .hero .wizard { width: 184px; } .mage { height: 232px; bottom: 8px; } .htree { display: none; }
-    form { flex-wrap: wrap; } #text { flex-basis: 100%; } form > .picker:first-of-type { margin-left: auto; }
-    #llmName { display: none; } .today > svg { height: 110px; } #new span { display: none; }
-    .today > div { display: contents; } .today .zones { grid-column: 1 / -1; } .today .until { margin: 0; }
-    .inputrow > .picker .pill, #demoBtn { width: 46px; min-width: 46px; height: 48px; border-radius: 14px; } #volPct { display: none; }
-    form { gap: 6px; padding-left: 12px; } .pill { padding: 0 9px; } }
+  @media (max-width: 560px) { .zones { grid-template-columns: repeat(2, minmax(0, 1fr)); } .chips { grid-template-columns: 1fr; }
+    .hero { height: 200px; } .hero .circle { width: 196px; height: 196px; } .hero .wizard { width: 156px; } .mage { height: 196px; bottom: 6px; } .htree { display: none; }
+    .tipbox { margin-top: -14px; } .lights { top: calc(100% - 8px); height: 36px; } .today > svg { height: 110px; }
+    .today > div { display: contents; } .today .zones { grid-column: 1 / -1; } .today .until { margin: 0; } }
+  @media (max-width: 760px) { form { flex-wrap: wrap; gap: 6px; padding-left: 12px; } #text { flex-basis: 100%; } form > .picker:first-of-type { margin-left: auto; }
+    #llmName, #volPct { display: none; } .pill { padding: 0 9px; } form .pill { height: 44px; min-width: 44px; justify-content: center; }
+    .inputrow > .picker .pill, #demoBtn { width: 46px; min-width: 46px; height: 48px; border-radius: 14px; } }
+  @media (max-width: 760px), (max-height: 500px) { .xmas header :is(.gilt, .magic)::before { display: none; } }
+  /* Phones on their side: little height, so no garland, a smaller Santa with smaller trees, and the input on one row. */
+  @media (max-height: 500px) { .lights { display: none; } .ground { height: 56px; } .hero { height: 170px; } .hero .circle { width: 166px; height: 166px; }
+    .hero .wizard { width: 132px; } .mage { height: 165px; bottom: 4px; } .htree { height: 170px; } form { flex-wrap: nowrap; } #text { flex-basis: auto; } }
 </style>
 </head>
 <body>
 ${DEFS}
 ${SKY}
-<div class="forest xmas-only" aria-hidden="true"><img class="trees" src="/art/trees-right.webp" alt=""></div>
+<div class="ground xmas-only" aria-hidden="true"></div>
+<div class="forest xmas-only" aria-hidden="true"><img loading="lazy" class="trees" src="/art/trees-right.webp" alt=""></div>
 <aside id="side">
   <div id="chats"></div>
   <button class="ghost" id="clear">Clear all chats</button>
 </aside>
-<header><div class="bar" aria-hidden="true"></div><div class="painted"><img class="l" src="/art/nav-left.webp" alt=""><img class="c" src="/art/nav-centre.webp" alt="Electrosave"><img class="r" src="/art/nav-right.webp" alt=""></div>
+<header><div class="bar" aria-hidden="true"></div><div class="painted"><img loading="lazy" class="orn l" src="/art/nav-orn-l.webp" alt=""><img loading="lazy" class="orn r" src="/art/nav-orn-r.webp" alt=""><img loading="lazy" class="l" src="/art/nav-left.webp" alt=""><img loading="lazy" class="c" src="/art/nav-centre.webp" alt="Electrosave"><img loading="lazy" class="r" src="/art/nav-right.webp" alt=""></div>
 <a class="gearlink" href="/settings" aria-label="Settings" title="Settings">${GEARS}</a><div class="wrap">
   <button class="ghost" id="sideBtn" aria-label="Chats" title="Chats">{LIST}</button>
   <div class="brand"><span class="logo">${HAT}</span>${SANTA}<span class="name">Electrosave${SWIRL}</span></div>
@@ -1854,9 +1884,11 @@ ${SKY}
   <div id="rulesList">Loading…</div></dialog>
 <div id="log"><div class="wrap" id="thread">
   <div id="welcome">
-    <div class="hero" aria-hidden="true">${CIRCLE}${wizard("full")}<img class="mage xmas-only" src="/art/mage.webp" alt=""><img class="htree xmas-only" src="/art/trees-right.webp" alt=""><img class="htree right xmas-only" src="/art/trees-right.webp" alt=""></div>
+    <div class="hero" aria-hidden="true">${CIRCLE}${wizard("full")}<img class="mage xmas-only" loading="lazy" src="/art/mage.webp" alt=""><img class="htree xmas-only" loading="lazy" src="/art/trees-right.webp" alt=""><img class="htree right xmas-only" loading="lazy" src="/art/trees-right.webp" alt=""></div>
+    <aside class="tipbox xmas-only" id="tipbox" hidden aria-label="Santa's tips"><b id="tipCount"></b><p id="tipText" aria-live="polite"></p>
+      <small>${DEFAULT_ZONE} averages incl. tax and fees</small><button id="tipNext" aria-label="Next tip" title="Next tip"></button></aside>
     <h1>When is electricity cheapest?</h1>
-    <section class="today"><span class="drift xmas-only" aria-hidden="true"></span><span class="deco xmas-only" aria-hidden="true"><img class="corner" src="/art/corner.webp" alt=""><img class="corner right" src="/art/corner.webp" alt=""></span>{MAP}
+    <section class="today"><span class="drift xmas-only" aria-hidden="true"></span><span class="deco xmas-only" aria-hidden="true"><img loading="lazy" class="corner" src="/art/corner.webp" alt=""><img loading="lazy" class="corner right" src="/art/corner.webp" alt=""></span>{MAP}
       <div><p class="until" id="until" hidden></p><div class="zones" id="zones"></div></div>
     </section>
     <div class="chips">
@@ -1877,7 +1909,7 @@ ${SKY}
     <div id="llmMenu" class="menu" role="listbox" hidden>{LLM_OPTIONS}</div></div>
   <div class="demo"><button type="button" class="icon" id="demoBtn" aria-expanded="false" aria-label="Common questions" title="Common questions">{LIST}</button>
     <div class="demopanel" id="demoPanel" hidden><p>Common questions: click one to put it in the chat.</p></div></div>
-  <form id="form"><span class="deco xmas-only" aria-hidden="true"><img class="corner" src="/art/corner.webp" alt=""></span><textarea id="text" rows="1" placeholder="Ask the wizard about prices…"></textarea>
+  <form id="form"><span class="deco xmas-only" aria-hidden="true"><img loading="lazy" class="corner" src="/art/corner.webp" alt=""></span><textarea id="text" rows="1" placeholder="Ask the wizard about prices…"></textarea>
     <label class="pill" id="fastPill" title="Semantic similarity on · Reasoning off"><input type="checkbox" id="fast" checked autocomplete="off">Fast</label>
     <div class="picker" id="volBox"><button type="button" class="pill" id="volBtn" aria-label="Voice volume" title="Voice volume"><span id="volPct"></span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg></button>
       <div class="menu volmenu" id="volMenu" hidden><input type="range" id="volume" min="0" max="1" step="0.05" value="0.7" aria-label="Voice volume"></div></div>
@@ -2005,7 +2037,7 @@ async function ask(content) {
 // Today's prices at a glance for every zone: the price this hour and the cheapest hour.
 // What a household pays per kWh, roughly: the spot price plus energy tax (36.0 öre in 2026, Skatteverket), about 30 öre for
 // the grid company's per-kWh fee and the supplier's mark-up (both differ between companies), and 25% VAT on it all.
-const allIn = (spot) => Math.round((spot + 36 + 30) * 1.25);
+const allIn = (spot) => (spot + 36 + 30) * 1.25;
 
 async function loadToday() {
   const day = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Stockholm" });
@@ -2013,7 +2045,9 @@ async function loadToday() {
   const from = new Date(Date.now() - 864e5).toISOString().slice(0, 13) + ":00:00Z";
   const ore = (r) => Math.round(r.SEK_per_kWh * 100);
   const cells = await Promise.all({ZONE_IDS}.map(async (zone) => {
-    const rows = (await (await fetch("/api/hourly?zone=" + zone + "&from=" + from)).json()).filter((r) => r.Time.startsWith(day) && r.SEK_per_kWh != null);
+    const known = (await (await fetch("/api/hourly?zone=" + zone + "&from=" + from)).json()).filter((r) => r.SEK_per_kWh != null);
+    if (zone === "${DEFAULT_ZONE}") showTips(known);
+    const rows = known.filter((r) => r.Time.startsWith(day));
     if (!rows.length) return null;
     const now = rows.find((r) => r.Time.slice(11, 13) === hour);
     const low = rows.reduce((a, b) => (b.SEK_per_kWh < a.SEK_per_kWh ? b : a));
@@ -2021,11 +2055,61 @@ async function loadToday() {
     cell.style.setProperty("--c", "var(--" + zone + ")");
     cell.append(price, el("span", "unit", "öre/kWh"),
       Object.assign(el("small"), { textContent: "Cheapest " + low.Time.slice(11, 16) + ", " + ore(low) + " öre" }));
-    if (now) countUp(price, ore(now)), cell.append(Object.assign(el("small"), { textContent: "About " + allIn(ore(now)) + " öre with tax and fees" }));
+    if (now) countUp(price, ore(now)), cell.append(Object.assign(el("small"), { textContent: "About " + Math.round(allIn(ore(now))) + " öre with tax and fees" }));
     return cell;
   }).map((cell) => cell.catch(() => null)));
   $("zones").replaceChildren(...cells.filter(Boolean));
 }
+
+// Santa's tips (December): what an everyday job costs on average in its cheapest hours, against the other hours of the day,
+// with tax and fees (allIn) in the default zone. Tomorrow once its prices are out, otherwise the hours left today. Each job:
+// what it is, kWh, the hours it runs, and the hours of the day it may run in.
+const JOBS = [["🚗", "Charging your electric car (40 kWh)", 40, 4, 0, 24], ["🍽️", "Running the dishwasher (1 kWh)", 1, 2, 0, 24],
+  ["🍪", "Baking gingerbread, an hour in the oven (1.2 kWh)", 1.2, 1, 8, 22], ["🧺", "A wash at 40° (0.8 kWh)", 0.8, 2, 0, 24],
+  ["🍖", "Roasting the Christmas ham, 3 hours in the oven (3 kWh)", 3, 3, 8, 22], ["🧖", "An hour in the sauna (7 kWh)", 7, 1, 8, 23],
+  ["🧦", "Drying a load in the tumble dryer (2.5 kWh)", 2.5, 2, 0, 24], ["🚿", "Heating 100 litres of hot water (6 kWh)", 6, 2, 0, 24],
+  ["🔥", "Warming a room with a 1 kW radiator for 4 hours (4 kWh)", 4, 4, 0, 24], ["🚲", "Charging an e-bike (0.5 kWh)", 0.5, 3, 0, 24]];
+let tips = [], tipAt = 0;
+
+function showTips(rows) {
+  const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Stockholm" });
+  const hour = +new Date().toLocaleString("sv-SE", { timeZone: "Europe/Stockholm", hour: "2-digit" });
+  const next = rows.filter((r) => r.Time.slice(0, 10) > today), date = next[0]?.Time.slice(0, 10);
+  const later = next.filter((r) => r.Time.startsWith(date)).length >= 20;
+  const day = later ? next.filter((r) => r.Time.startsWith(date)) : rows.filter((r) => r.Time.startsWith(today) && +r.Time.slice(11, 13) > hour);
+  const h = (r) => +r.Time.slice(11, 13), at = (n) => n === 24 ? "midnight" : String(n).padStart(2, "0") + ":00";
+  const mean = (list) => list.reduce((s, r) => s + r.SEK_per_kWh * 100, 0) / list.length;
+  const kr = (v) => v < 1 ? Math.round(v * 100) + " öre" : (v < 10 ? v.toFixed(1) : Math.round(v)) + " kr";
+  tips = JOBS.map(([icon, what, kwh, hours, from, to]) => {
+    const ok = day.filter((r) => h(r) >= from && h(r) < to);
+    let best = null;
+    for (let i = 0; i + hours <= ok.length; i++) {
+      const run = ok.slice(i, i + hours);
+      if (Date.parse(run.at(-1).time_utc) - Date.parse(run[0].time_utc) !== (hours - 1) * 36e5) continue;  // whole hours in a row
+      if (!best || mean(run) < mean(best)) best = run;
+    }
+    const rest = best ? ok.filter((r) => !best.includes(r)) : [];
+    if (rest.length < hours) return null;
+    const when = later ? (h(best[0]) < 6 ? "tonight" : "tomorrow") : h(best[0]) >= 18 ? "tonight" : "today";
+    const others = from === 0 && to === 24 ? (later ? "the other hours of the day" : "the other hours left today")
+      : "other times between " + at(h(ok[0])) + " and " + at(h(ok.at(-1)) + 1);
+    return icon + " <b>Did you know?</b> " + what + " " + when + " between <b>" + at(h(best[0])) + "</b> and <b>" + at(h(best.at(-1)) + 1) +
+      "</b> costs on average <b class=cheap>" + kr(kwh * allIn(mean(best)) / 100) + "</b>, against <b class=dear>" + kr(kwh * allIn(mean(rest)) / 100) + "</b> at " + others + ".";
+  }).filter(Boolean);
+  if (!tips.length) return;
+  tipAt = 0;
+  showTip();
+  $("tipbox").hidden = false;
+}
+function showTip() {
+  $("tipCount").textContent = "Tip " + (tipAt + 1) + " / " + tips.length;
+  $("tipText").innerHTML = tips[tipAt];
+}
+$("tipNext").onclick = () => {
+  tipAt = (tipAt + 1) % tips.length;
+  showTip();
+  $("tipText").animate?.([{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "none" }], { duration: 260, easing: "ease-out" });
+};
 
 // Counts a number up from 0 like a meter (or shows it at once when the browser asks for reduced motion).
 function countUp(e, to) {
