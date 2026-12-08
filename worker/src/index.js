@@ -1485,7 +1485,8 @@ ${BASE_CSS}
      (decor.js has the art). In December: the painted bar on wide screens, a Santa-wizard emblem and snow on narrow ones. */
   header { background: linear-gradient(90deg, #b8862d, #f3d06b 50%, #b8862d) 0 2px / 100% 2px no-repeat, linear-gradient(90deg, #8a6418, #d4af37, #8a6418) 0 6px / 100% 1px no-repeat,
     linear-gradient(90deg, #b8862d, #f3d06b 50%, #b8862d) 0 calc(100% - 2px) / 100% 2px no-repeat, linear-gradient(90deg, #8a6418, #d4af37, #8a6418) 0 calc(100% - 6px) / 100% 1px no-repeat,
-    linear-gradient(#13183d, #0b0e26); border-bottom: 0; box-shadow: 0 8px 26px rgba(0, 0, 0, .45); }
+    var(--bar, linear-gradient(#13183d, #0b0e26)); border-bottom: 0; box-shadow: 0 8px 26px rgba(0, 0, 0, .45); }
+  .xmas header { --bar: linear-gradient(#1f2a55, #1a2349); box-shadow: 0 6px 18px rgba(4, 6, 20, .25); }  /* December: the page's blue */
   header .bar { position: absolute; inset: 0; pointer-events: none; }
   header .bar > svg { position: absolute; }
   /* The brass gears at the right end are the Settings button; Docs sits next to them and New chat at the left end. */
