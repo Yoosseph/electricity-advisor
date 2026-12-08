@@ -17,6 +17,9 @@ import NAV_ORN_R from "./art/nav-orn-r.webp";
 import GROUND from "./art/ground.webp";
 import TIP from "./art/tip.webp";
 import NEXT from "./art/next.webp";
+import SLEIGH from "./art/sleigh.webp";
+import DEER_LEAP from "./art/deer-leap.webp";
+import DEER_TUCK from "./art/deer-tuck.webp";
 
 const url = (svg) => `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 const f = (n) => +n.toFixed(1);
@@ -98,8 +101,9 @@ export const FILIGREE = ["", "scale(-1 1) translate(-24 0)", "scale(1 -1) transl
 // The December scenery, painted pictures: on wide screens the navigation bar (its two ends and the name, joined by the
 // frame with a garland of lights, and ornaments hanging in the gaps), snowy pines with fairy lights by the Santa wizard
 // and in the chat list's corner, snowy ground, a garland under the bar on phones, icicles and a gilt frame corner for the
-// price panel, the Santa wizard, and his speech bubble with its Next tip button.
+// price panel, the Santa wizard, and his speech bubble with its Next tip button. Santa's sleigh and a reindeer in two
+// poses fly across the sky now and then (sky.js).
 export const ART = { "nav-left.webp": NAV_LEFT, "nav-centre.webp": NAV_CENTRE, "nav-right.webp": NAV_RIGHT, "nav-fill.webp": NAV_FILL,
   "nav-orn-l.webp": NAV_ORN_L, "nav-orn-r.webp": NAV_ORN_R, "ground.webp": GROUND, "tip.webp": TIP, "next.webp": NEXT,
   "trees-right.webp": TREES_RIGHT, "garland.webp": GARLAND, "icicles.webp": ICICLES, "corner.webp": CORNER,
-  "mage.webp": MAGE, "face.webp": FACE };
+  "mage.webp": MAGE, "face.webp": FACE, "sleigh.webp": SLEIGH, "deer-leap.webp": DEER_LEAP, "deer-tuck.webp": DEER_TUCK };
