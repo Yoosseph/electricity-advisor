@@ -1518,9 +1518,9 @@ ${BASE_CSS}
   /* December: trees in the corners behind the chat, snow and icicles on the price panel with holly and gears at its corners,
      snow on the quick questions and the input box, and the mage in a red winter robe with an ice staff (mascot.js). */
   .forest { position: fixed; inset: auto 0 0 0; z-index: -1; height: 0; pointer-events: none; }
-  .trees { position: absolute; bottom: 0; width: min(24vw, 360px); } .trees.left { left: 270px; } .trees.right { right: 0; }
+  .forest .trees { position: absolute; bottom: 56px; left: 0; width: 280px; }
   :is(.today, form) .deco { position: absolute; inset: 0; z-index: 1; pointer-events: none; } .deco .corner { position: absolute; left: -14px; top: -14px; width: 140px; } .deco .right { left: auto; right: -10px; transform: scaleX(-1); }
-  .xmas .today { box-shadow: 0 16px 40px rgba(4, 3, 20, .5), 0 0 40px rgba(92, 225, 255, .12), inset 0 0 0 1px rgba(212, 175, 55, .45); }
+  .xmas .today { padding-top: 34px; box-shadow: 0 16px 40px rgba(4, 3, 20, .5), 0 0 40px rgba(92, 225, 255, .12), inset 0 0 0 1px rgba(212, 175, 55, .45); }
   .xmas .today::after { animation: none; top: -8px; height: 44px; background: url(/art/icicles.webp) 0 0 / auto 100% repeat-x; }
   .xmas .chips button { border-color: rgba(190, 220, 255, .4); background: ${FILIGREE}, rgba(16, 20, 54, .9); background-size: 12px 12px, 12px 12px, 12px 12px, 12px 12px, auto;
     background-position: 3px 3px, calc(100% - 3px) 3px, 3px calc(100% - 3px), calc(100% - 3px) calc(100% - 3px), 0 0; background-repeat: no-repeat; }
@@ -1613,6 +1613,7 @@ ${BASE_CSS}
     filter: drop-shadow(0 0 16px rgba(92, 225, 255, .45)); }
   /* December: the painted Santa wizard stands in front of the drawn one, his snowflake where the staff's tip is. */
   .xmas .hero .wizard { visibility: hidden; } .mage { position: absolute; left: 50%; bottom: 10px; height: 290px; translate: -50%; filter: drop-shadow(0 0 14px rgba(92, 225, 255, .35)); }
+  .htree { position: absolute; bottom: 0; left: calc(50% - 390px); height: 300px; z-index: -1; transform: scaleX(-1); } .htree.right { left: auto; right: calc(50% - 390px); transform: none; }
   .xmas .avatar .wizard { visibility: hidden; } .xmas .avatar { background: url(/art/face.webp) center / cover; }
   .hero:hover .wizard .eyes { animation-duration: 5s, .3s; } .hero:hover .wizard .halo { animation-duration: .6s; }
   .circle .ring { fill: none; stroke-width: 1.2; }
@@ -1646,26 +1647,12 @@ ${BASE_CSS}
   .today > svg path.in { fill: color-mix(in srgb, var(--c) 62%, #0b0a1f); stroke: var(--c); stroke-width: .8; animation: zone 4s ease-in-out infinite; }
   .today path.in:nth-of-type(2) { animation-delay: .5s; } .today path.in:nth-of-type(3) { animation-delay: 1s; } .today path.in:nth-of-type(4) { animation-delay: 1.5s; }
   .today svg text { font: 700 15px Rajdhani, Inter, sans-serif; letter-spacing: .06em; fill: var(--c); } .today svg line { stroke: var(--c); stroke-width: 1; opacity: .7; }
-  .cover { margin: 0 0 12px; font-size: 14px; color: var(--muted); }
+  .until { margin: 0 0 14px; font-size: 14px; color: var(--text); }
   .zones { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px 20px; }
   .today .label { display: block; font: 700 13px Rajdhani, Inter, sans-serif; letter-spacing: .16em; color: var(--c); text-transform: uppercase; }
   .today b { font: 700 34px/1.1 Rajdhani, Inter, sans-serif; color: #fff; font-variant-numeric: tabular-nums; text-shadow: 0 0 18px color-mix(in srgb, var(--c) 70%, transparent); }
   .today .unit { margin-left: 4px; font-size: 13px; color: var(--muted); }
   .today small { display: block; font-size: 12px; color: var(--muted); }
-  /* The cheat sheet, at the foot of the price panel: what everyday things cost now and at today's cheapest hour, with tax
-     and fees, in two columns. */
-  .cheat { grid-column: 1 / -1; padding-top: 12px; border-top: 1px solid rgba(167, 139, 250, .18); }
-  .cheat .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
-  .cheat h2 { margin: 0; font: 700 13px Rajdhani, Inter, sans-serif; letter-spacing: .2em; text-transform: uppercase; color: var(--gold); }
-  .cheat nav { display: flex; gap: 6px; }
-  .cheat nav button { padding: 3px 10px; border: 1px solid var(--edge); border-radius: 999px; background: none; color: var(--muted); font: 700 12px Rajdhani, Inter, sans-serif; cursor: pointer; }
-  .cheat nav button[aria-pressed="true"] { color: var(--c); border-color: var(--c); }
-  .uses { display: grid; grid-template-columns: 1fr 1fr; column-gap: 36px; margin: 6px 0; font-size: 13px; font-variant-numeric: tabular-nums; }
-  .uses div { display: grid; grid-template-columns: 1fr 62px 62px; gap: 8px; padding: 4px 0; border-top: 1px solid rgba(167, 139, 250, .12); }
-  .uses span { text-align: right; } .uses span:first-child { text-align: left; } .uses div:not(.head) span:last-child { color: var(--green); }
-  .uses .head { border: 0; font: 700 11px Rajdhani, Inter, sans-serif; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
-  .uses small { display: inline; margin-left: 6px; color: var(--muted); }
-  .cheat p { margin: 0; font-size: 11.5px; color: var(--muted); }
   .chips { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 16px; text-align: left; }
   .chips button { position: relative; overflow: hidden; display: flex; align-items: center; gap: 14px; padding: 13px 16px; border: 1px solid var(--edge); border-radius: 14px;
     background: rgba(18, 15, 48, .8); color: var(--text); font: inherit; font-size: 14.5px; text-align: left; cursor: pointer;
@@ -1689,8 +1676,6 @@ ${BASE_CSS}
     .chips button { pointer-events: auto; gap: 12px; padding: 16px 14px; border-radius: 14px; font-size: 14px; }
     .chips button b { width: 34px; height: 34px; } .chips button b svg { width: 17px; height: 17px; }
     .chips button:nth-child(-n+4) { grid-column: 1; } .chips button:nth-child(n+5) { grid-column: 3; } }
-  .until { display: inline-block; margin: 18px 0 0; padding: 8px 14px; border: 1px solid rgba(255, 107, 139, .35); border-radius: 10px;
-    background: rgba(255, 107, 139, .08); font-size: 13.5px; color: #ffb3c1; }
   /* The input row. */
   footer { padding: 6px 0 16px; }
   [hidden] { display: none !important; }
@@ -1815,10 +1800,10 @@ ${BASE_CSS}
   .lite :is(header, .today)::after, .lite .hero::before, .lite :is(#vortex, .name, #welcome h1, .today, .today *, .circle *, .wizard *) { animation: none !important; }
   .lite :is(.hero .wizard, #welcome h1) { filter: none; }
   @media (max-width: 560px) { .zones { grid-template-columns: 1fr 1fr; } .chips { grid-template-columns: 1fr; }
-    .hero { height: 236px; } .hero .circle { width: 230px; height: 230px; } .hero .wizard { width: 184px; } .mage { height: 232px; bottom: 8px; }
+    .hero { height: 236px; } .hero .circle { width: 230px; height: 230px; } .hero .wizard { width: 184px; } .mage { height: 232px; bottom: 8px; } .htree { display: none; }
     form { flex-wrap: wrap; } #text { flex-basis: 100%; } form > .picker:first-of-type { margin-left: auto; }
     #llmName { display: none; } .today > svg { height: 110px; } #new span { display: none; }
-    .today > div:not(.cheat) { display: contents; } .today .zones { grid-column: 1 / -1; } .uses { grid-template-columns: 1fr; } .uses .head + .head { display: none; } .today .cover { margin: 0; }
+    .today > div { display: contents; } .today .zones { grid-column: 1 / -1; } .today .until { margin: 0; }
     .inputrow > .picker .pill, #demoBtn { width: 46px; min-width: 46px; height: 48px; border-radius: 14px; } #volPct { display: none; }
     form { gap: 6px; padding-left: 12px; } .pill { padding: 0 9px; } }
 </style>
@@ -1826,7 +1811,7 @@ ${BASE_CSS}
 <body>
 ${DEFS}
 ${SKY}
-<div class="forest xmas-only" aria-hidden="true"><img class="trees left" src="/art/trees-left.webp" alt=""><img class="trees right" src="/art/trees-right.webp" alt=""></div>
+<div class="forest xmas-only" aria-hidden="true"><img class="trees" src="/art/trees-right.webp" alt=""></div>
 <aside id="side">
   <div id="chats"></div>
   <button class="ghost" id="clear">Clear all chats</button>
@@ -1845,15 +1830,10 @@ ${SKY}
   <div id="rulesList">Loading…</div></dialog>
 <div id="log"><div class="wrap" id="thread">
   <div id="welcome">
-    <div class="hero" aria-hidden="true">${CIRCLE}${wizard("full")}<img class="mage xmas-only" src="/art/mage.webp" alt=""></div>
+    <div class="hero" aria-hidden="true">${CIRCLE}${wizard("full")}<img class="mage xmas-only" src="/art/mage.webp" alt=""><img class="htree xmas-only" src="/art/trees-right.webp" alt=""><img class="htree right xmas-only" src="/art/trees-right.webp" alt=""></div>
     <h1>When is electricity cheapest?</h1>
     <section class="today"><span class="drift xmas-only" aria-hidden="true"></span><span class="deco xmas-only" aria-hidden="true"><img class="corner" src="/art/corner.webp" alt=""><img class="corner right" src="/art/corner.webp" alt=""></span>{MAP}
-      <div><p class="cover">{COVERAGE}</p><div class="zones" id="zones"></div></div>
-      <div class="cheat" id="cheat" hidden>
-        <div class="top"><h2>What things cost today</h2><nav id="cheatZones"></nav></div>
-        <div class="uses" id="cheatRows"></div>
-        <p>Estimates of what you pay: the spot price plus energy tax (36 öre/kWh in 2026), about 30 öre/kWh for the grid and the supplier (it differs between companies) and 25% VAT.</p>
-      </div>
+      <div><p class="until" id="until" hidden></p><div class="zones" id="zones"></div></div>
     </section>
     <div class="chips">
       <button style="--c: var(--green)"><b>{MOON}</b>When is electricity cheapest today?</button>
@@ -1865,7 +1845,6 @@ ${SKY}
       <button style="--c: var(--arcane)"><b>{CHART}</b>What is the price forecast for the next 24 hours?</button>
       <button style="--c: var(--arcane)"><b>{CHART}</b>Will electricity be cheaper tomorrow than today?</button>
     </div>
-    <p class="until" id="until" hidden></p>
   </div>
 </div></div>
 <footer><div class="wrap">
@@ -1996,36 +1975,6 @@ async function ask(content) {
 // What a household pays per kWh, roughly: the spot price plus energy tax (36.0 öre in 2026, Skatteverket), about 30 öre for
 // the grid company's per-kWh fee and the supplier's mark-up (both differ between companies), and 25% VAT on it all.
 const allIn = (spot) => Math.round((spot + 36 + 30) * 1.25);
-// About how much electricity everyday things use (kWh), for the cheat sheet.
-const USES = [["Boiling a litre of water", 0.1], ["Oven, 1 hour", 1.2], ["Dishwasher", 1], ["Washing machine, 40°", 0.8],
-  ["Sauna, 1 hour", 7], ["Electric car, 100 km", 18], ["Electric car, full charge", 60]];
-const today = {};  // per zone: öre/kWh now and at today's cheapest hour, and that hour
-let cheatZone = "${DEFAULT_ZONE}";
-try { cheatZone = localStorage.getItem("zone") || cheatZone; } catch {}
-
-// The cheat sheet for one zone; the zone picked is remembered in this browser.
-function showCheat(zone) {
-  const p = today[zone] || Object.values(today)[0];
-  if (!p) return;
-  cheatZone = p.zone;
-  try { localStorage.setItem("zone", cheatZone); } catch {}
-  const kr = (kwh, ore) => { const v = kwh * allIn(ore) / 100; return (v < 10 ? v.toFixed(2) : Math.round(v)) + " kr"; };
-  $("cheatZones").replaceChildren(...Object.keys(today).sort().map((z) => {
-    const b = Object.assign(el("button"), { type: "button", textContent: z, onclick: () => showCheat(z) });
-    b.style.setProperty("--c", "var(--" + z + ")");
-    b.setAttribute("aria-pressed", z === cheatZone);
-    return b;
-  }));
-  const row = (cls, ...cells) => {
-    const r = el("div", cls);
-    r.append(...cells.map((c) => Object.assign(el("span"), typeof c === "string" ? { textContent: c } : {}, c.html ? { innerHTML: c.html } : {})));
-    return r;
-  };
-  const head = () => row("head", "Using", "Now", "At " + p.at);
-  $("cheatRows").replaceChildren(head(), head(), ...USES.map(([what, kwh]) =>
-    row("", { html: what + "<small>" + kwh + " kWh</small>" }, p.now == null ? "–" : kr(kwh, p.now), kr(kwh, p.low))));
-  $("cheat").hidden = false;
-}
 
 async function loadToday() {
   const day = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Stockholm" });
@@ -2042,11 +1991,9 @@ async function loadToday() {
     cell.append(price, el("span", "unit", "öre/kWh"),
       Object.assign(el("small"), { textContent: "Cheapest " + low.Time.slice(11, 16) + ", " + ore(low) + " öre" }));
     if (now) countUp(price, ore(now)), cell.append(Object.assign(el("small"), { textContent: "About " + allIn(ore(now)) + " öre with tax and fees" }));
-    today[zone] = { zone, now: now ? ore(now) : null, low: ore(low), at: low.Time.slice(11, 16) };
     return cell;
   }).map((cell) => cell.catch(() => null)));
   $("zones").replaceChildren(...cells.filter(Boolean));
-  showCheat(cheatZone);
 }
 
 // Counts a number up from 0 like a meter (or shows it at once when the browser asks for reduced motion).
@@ -2508,7 +2455,6 @@ text.focus();
   .replaceAll("{MAP}", `<svg viewBox="${SE_ZONES.viewBox}" role="img" aria-label="Map of Sweden's bidding zones, ${COVERED} highlighted">` +
     ["SE1", "SE2", "SE3", "SE4"].map((z) => `<path class="${ZONE_IDS.includes(z) ? "in" : ""}" style="--c: var(--${z})" d="${SE_ZONES[z]}"><title>${z}</title></path>`).join("") + "</svg>")
   .replaceAll("{COVERED}", COVERED)
-  .replaceAll("{COVERAGE}", ZONE_IDS.length === 4 ? "We cover all of Sweden, which is divided into four bidding zones." : `We cover ${COVERED}.`)
   .replaceAll("{ZONE_IDS}", JSON.stringify(ZONE_IDS))
   .replaceAll("{LIST}", '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>')
   .replaceAll("{GEAR}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>')
