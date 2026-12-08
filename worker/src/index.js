@@ -1586,18 +1586,20 @@ ${BASE_CSS}
   .today b { font: 700 34px/1.1 Rajdhani, Inter, sans-serif; color: #fff; font-variant-numeric: tabular-nums; text-shadow: 0 0 18px color-mix(in srgb, var(--c) 70%, transparent); }
   .today .unit { margin-left: 4px; font-size: 13px; color: var(--muted); }
   .today small { display: block; font-size: 12px; color: var(--muted); }
-  /* The cheat sheet: what everyday things cost now and at today's cheapest hour, with tax and fees. */
-  .cheat { margin-top: 16px; padding: 16px 22px; border: 1px solid var(--edge); border-radius: 8px; background: rgba(16, 13, 44, .92); text-align: left; }
+  /* The cheat sheet, at the foot of the price panel: what everyday things cost now and at today's cheapest hour, with tax
+     and fees, in two columns. */
+  .cheat { grid-column: 1 / -1; padding-top: 12px; border-top: 1px solid rgba(167, 139, 250, .18); }
   .cheat .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
   .cheat h2 { margin: 0; font: 700 13px Rajdhani, Inter, sans-serif; letter-spacing: .2em; text-transform: uppercase; color: var(--gold); }
   .cheat nav { display: flex; gap: 6px; }
-  .cheat nav button { padding: 4px 11px; border: 1px solid var(--edge); border-radius: 999px; background: none; color: var(--muted); font: 700 12px Rajdhani, Inter, sans-serif; cursor: pointer; }
+  .cheat nav button { padding: 3px 10px; border: 1px solid var(--edge); border-radius: 999px; background: none; color: var(--muted); font: 700 12px Rajdhani, Inter, sans-serif; cursor: pointer; }
   .cheat nav button[aria-pressed="true"] { color: var(--c); border-color: var(--c); }
-  .cheat table { width: 100%; margin: 10px 0 8px; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
-  .cheat th { font: 700 11px Rajdhani, Inter, sans-serif; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
-  .cheat :is(th, td) { padding: 6px 0 6px 12px; text-align: right; } .cheat :is(th, td):first-child { padding-left: 0; text-align: left; }
-  .cheat td { border-top: 1px solid rgba(167, 139, 250, .14); } .cheat td:last-child { color: var(--green); }
-  .cheat p { margin: 0; font-size: 12px; color: var(--muted); }
+  .uses { display: grid; grid-template-columns: 1fr 1fr; column-gap: 36px; margin: 6px 0; font-size: 13px; font-variant-numeric: tabular-nums; }
+  .uses div { display: grid; grid-template-columns: 1fr 62px 62px; gap: 8px; padding: 4px 0; border-top: 1px solid rgba(167, 139, 250, .12); }
+  .uses span { text-align: right; } .uses span:first-child { text-align: left; } .uses div:not(.head) span:last-child { color: var(--green); }
+  .uses .head { border: 0; font: 700 11px Rajdhani, Inter, sans-serif; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
+  .uses small { display: inline; margin-left: 6px; color: var(--muted); }
+  .cheat p { margin: 0; font-size: 11.5px; color: var(--muted); }
   .chips { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 16px; text-align: left; }
   .chips button { position: relative; overflow: hidden; display: flex; align-items: center; gap: 14px; padding: 13px 16px; border: 1px solid var(--edge); border-radius: 14px;
     background: rgba(18, 15, 48, .8); color: var(--text); font: inherit; font-size: 14.5px; text-align: left; cursor: pointer;
@@ -1611,6 +1613,12 @@ ${BASE_CSS}
     background: linear-gradient(160deg, color-mix(in srgb, var(--c) 38%, transparent), color-mix(in srgb, var(--c) 8%, transparent)); }
   .chips b svg { filter: drop-shadow(0 0 4px currentColor); }
   .chips .wide { grid-column: 1 / -1; }
+  /* Very wide screens: the quick questions stand beside the welcome screen, left and right of it, so it needs no scrolling. */
+  @media (min-width: 1860px) {
+    #welcome { position: relative; }
+    .chips { position: absolute; top: 40px; left: -292px; right: -292px; margin: 0; grid-template-columns: 260px 1fr 260px; grid-auto-flow: row dense;
+      gap: 14px 0; pointer-events: none; }
+    .chips button { pointer-events: auto; } .chips button:nth-child(odd) { grid-column: 1; } .chips button:nth-child(even) { grid-column: 3; } }
   .until { display: inline-block; margin: 18px 0 0; padding: 8px 14px; border: 1px solid rgba(255, 107, 139, .35); border-radius: 10px;
     background: rgba(255, 107, 139, .08); font-size: 13.5px; color: #ffb3c1; }
   /* The input row. */
@@ -1735,7 +1743,7 @@ ${BASE_CSS}
     .hero { height: 236px; } .hero .circle { width: 230px; height: 230px; } .hero .wizard { width: 184px; }
     form { flex-wrap: wrap; } #text { flex-basis: 100%; } form > .picker:first-of-type { margin-left: auto; }
     .name, #llmName { display: none; } .today svg { height: 110px; } #new span { display: none; }
-    .today > div { display: contents; } .today .zones { grid-column: 1 / -1; } .today .cover { margin: 0; }
+    .today > div:not(.cheat) { display: contents; } .today .zones { grid-column: 1 / -1; } .uses { grid-template-columns: 1fr; } .uses .head + .head { display: none; } .today .cover { margin: 0; }
     .inputrow > .picker .pill, #demoBtn { width: 46px; min-width: 46px; height: 48px; border-radius: 14px; } #volPct { display: none; }
     form { gap: 6px; padding-left: 12px; } .pill { padding: 0 9px; } }
 </style>
@@ -1764,6 +1772,11 @@ ${SKY}
     <h1>When is electricity cheapest?</h1>
     <section class="today"><span class="drift xmas-only" aria-hidden="true"></span>{MAP}
       <div><p class="cover">{COVERAGE}</p><div class="zones" id="zones"></div></div>
+      <div class="cheat" id="cheat" hidden>
+        <div class="top"><h2>What things cost today</h2><nav id="cheatZones"></nav></div>
+        <div class="uses" id="cheatRows"></div>
+        <p>Estimates of what you pay: the spot price plus energy tax (36 öre/kWh in 2026), about 30 öre/kWh for the grid and the supplier (it differs between companies) and 25% VAT.</p>
+      </div>
     </section>
     <div class="chips">
       <button style="--c: var(--green)"><b>{MOON}</b>When is electricity cheapest tomorrow?</button>
@@ -1772,11 +1785,6 @@ ${SKY}
       <button style="--c: var(--spark)"><b>{PLUG}</b>When should I charge my car tonight?</button>
       <button class="wide xmas-only" style="--c: var(--rose)"><b>{STAR}</b>When is electricity cheapest tomorrow for baking pepparkakor?</button>
     </div>
-    <section class="cheat" id="cheat" hidden>
-      <div class="top"><h2>What things cost today</h2><nav id="cheatZones"></nav></div>
-      <table><thead><tr><th>Using</th><th>kWh</th><th>Now</th><th id="cheapAt">Cheapest hour</th></tr></thead><tbody id="cheatRows"></tbody></table>
-      <p>Estimates of what you pay: the spot price plus energy tax (36 öre/kWh in 2026), about 30 öre/kWh for the grid and the supplier (it differs between companies) and 25% VAT.</p>
-    </section>
     <p class="until" id="until" hidden></p>
   </div>
 </div></div>
@@ -1787,7 +1795,7 @@ ${SKY}
   <div class="demo"><button type="button" class="icon" id="demoBtn" aria-expanded="false" aria-label="Common questions" title="Common questions">{LIST}</button>
     <div class="demopanel" id="demoPanel" hidden><p>Common questions: click one to put it in the chat.</p></div></div>
   <form id="form"><textarea id="text" rows="1" placeholder="Ask the wizard about prices…"></textarea>
-    <label class="pill" id="fastPill" title="Semantic similarity off · Reasoning on"><input type="checkbox" id="fast">Fast</label>
+    <label class="pill" id="fastPill" title="Semantic similarity on · Reasoning off"><input type="checkbox" id="fast" checked autocomplete="off">Fast</label>
     <div class="picker" id="volBox"><button type="button" class="pill" id="volBtn" aria-label="Voice volume" title="Voice volume"><span id="volPct"></span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg></button>
       <div class="menu volmenu" id="volMenu" hidden><input type="range" id="volume" min="0" max="1" step="0.05" value="0.7" aria-label="Voice volume"></div></div>
     <button type="button" id="mute" aria-label="Mute microphone" title="Mute microphone" aria-pressed="false" hidden><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/><path class="slash" d="M4 4l16 16" visibility="hidden"/></svg></button>
@@ -1927,12 +1935,14 @@ function showCheat(zone) {
     b.setAttribute("aria-pressed", z === cheatZone);
     return b;
   }));
-  $("cheapAt").textContent = "At " + p.at;
-  $("cheatRows").replaceChildren(...USES.map(([what, kwh]) => {
-    const row = el("tr");
-    for (const t of [what, kwh, p.now == null ? "–" : kr(kwh, p.now), kr(kwh, p.low)]) row.append(Object.assign(el("td"), { textContent: t }));
-    return row;
-  }));
+  const row = (cls, ...cells) => {
+    const r = el("div", cls);
+    r.append(...cells.map((c) => Object.assign(el("span"), typeof c === "string" ? { textContent: c } : {}, c.html ? { innerHTML: c.html } : {})));
+    return r;
+  };
+  const head = () => row("head", "Using", "Now", "At " + p.at);
+  $("cheatRows").replaceChildren(head(), head(), ...USES.map(([what, kwh]) =>
+    row("", { html: what + "<small>" + kwh + " kWh</small>" }, p.now == null ? "–" : kr(kwh, p.now), kr(kwh, p.low))));
   $("cheat").hidden = false;
 }
 
