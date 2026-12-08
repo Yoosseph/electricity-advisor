@@ -2,6 +2,14 @@
 // filigree corners for the gilt buttons, a blue magic swirl under the name, brass gears at the right end and, in
 // December, the Christmas layer: a Santa-wizard emblem, snow and icicles, pine boughs with holly, and ornaments.
 // Strings used in CSS are data: URLs (url()); the others are markup.
+import TREES_LEFT from "./art/trees-left.webp";  // wrangler.toml loads .webp files as binary data
+import TREES_RIGHT from "./art/trees-right.webp";
+import GARLAND from "./art/garland.webp";
+import LANTERN from "./art/lantern.webp";
+import ICICLES from "./art/icicles.webp";
+import CORNER from "./art/corner.webp";
+import MAGE from "./art/mage.webp";
+import FACE from "./art/face.webp";
 
 const url = (svg) => `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 const f = (n) => +n.toFixed(1);
@@ -125,7 +133,7 @@ export const WAND = `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><pat
 export const SCROLL = `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h11a3 3 0 0 1 0 6h-2v10a3 3 0 0 1-3 3H6a3 3 0 0 1 0-6h1z" fill="#f1dca0" stroke="#a07a24" stroke-width="1.2"/>` +
   `<path d="M16 9V6a3 3 0 0 0-3-3M7 16v3a3 3 0 0 0 3 3M10 8h4M10 11h4M10 14h3" stroke="#a07a24" stroke-width="1.1" stroke-linecap="round"/></svg>`;
 
-// CSS backgrounds: a snow cap for buttons, snow with icicles hanging from the bar's top and bottom edges, and the
+// CSS backgrounds: a snow cap for buttons, snow with icicles on the bar's top edge, and the
 // filigree corners of the gilt buttons.
 export const CAP = url(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 14" preserveAspectRatio="none"><path d="M0 9q4-7 12-6q5-4 13-2q6-3 13 0q7-4 14-1q7-3 15 0q6-4 14-1q8-3 14 1q6-2 9 2q4 1 2 4q-2 3-6 1q-3 3-7 1q-2 4-5 0q-4 2-9 0q-5 3-9 0q-4 2-8-1q-3 3-6 0q-5 2-10 0q-3 3-6 0q-5 2-9-1q-3 2-6-1q-4 2-7-1z" fill="#fff"/><path d="M0 9q4 2 8 1q6 2 12 0q8 2 14 0q8 2 16 0q8 2 16 0q8 2 16 0q8 2 14 0q8 2 14 0q6 1 10-1" stroke="#b9d3f2" stroke-width="1.2" fill="none"/></svg>`);
 const icicles = (w, list) => list.map(([x, l]) => `<path d="M${x - 3} 0q3 ${l} 3 ${l}q0 0 3-${l}z" fill="url(#i)"/>`).join("");
@@ -134,60 +142,11 @@ export const SNOW_TOP = url(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 
   `<g transform="translate(0 6)">${icicles(520, [[66, 24], [78, 14], [92, 30], [104, 12], [330, 18], [342, 28], [356, 12]])}</g>` +
   `<path d="M40 7q8-8 22-5q10-5 22-1q12-4 24 1q8 2 4 6q-20 3-40 2q-18 2-32 0q-4-1 0-3zM306 7q10-7 22-4q12-4 22 0q10 1 6 5q-14 2-28 1q-14 1-24 0q-2-1 2-2z" fill="#fff"/>` +
   `<path d="M40 9q36 3 72-1M306 9q26 2 50 0" stroke="#b9d3f2" stroke-width="1.2" fill="none"/></svg>`);
-export const SNOW_BOTTOM = url(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 34">${ICE}` +
-  `<g transform="translate(0 4)">${icicles(640, [[140, 22], [152, 12], [166, 28], [470, 14], [482, 26], [494, 10], [508, 20]])}</g>` +
-  `<path d="M124 5q10-6 22-3q12-3 24 1q6 2 2 3q-24 2-46 1q-4 0-2-2zM456 5q12-6 26-3q14-3 30 1q6 2 2 3q-28 2-54 1q-6 0-4-2z" fill="#fff"/></svg>`);
 const corner = `<path d="M2 2h10M2 2v10M5 5q6-1 7 4q-4 1-4-3M5 5q-1 6 4 7q1-4-3-4" stroke="#d4af37" stroke-width="1.3" fill="none" stroke-linecap="round"/>`;
 export const FILIGREE = ["", "scale(-1 1) translate(-24 0)", "scale(1 -1) translate(0 -24)", "scale(-1 -1) translate(-24 -24)"]
   .map((t) => url(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g transform="${t}">${corner}</g></svg>`)).join(", ");
 
-// The December scenery behind the chat: a decorated Christmas tree with warm lights and a gold star, between two
-// snowy pines, for each side; a brass lantern hanging from the top corners; holly and a gear-and-snowflake cluster for
-// the corners of the price panel; and holly for the input box.
-seed = 3;
-const tier = (cx, y, w, h) => `<path d="M${cx} ${y}l${w / 2} ${h}q${-w / 4} 6 ${-w / 2} 2q${-w / 4} 4 ${-w / 2} -2z" fill="url(#dc-pine)" stroke="#0c2e1e" stroke-width="1"/>` +
-  `<path d="M${f(cx - w * .32)} ${f(y + h * .72)}q${f(w * .16)} -6 ${f(w * .3)} -2q${f(w * .18)} -6 ${f(w * .34)} 0" stroke="#fff" stroke-width="3" stroke-linecap="round" fill="none" opacity=".9"/>`;
-function tree(cx, base, height, decorated) {
-  let d = `<rect x="${cx - 6}" y="${base - 14}" width="12" height="14" fill="#4a2b17"/>`;
-  const tiers = 4, h = height / tiers * 1.25;
-  for (let i = 0; i < tiers; i++) { const w = height * (.32 + i * .16), y = base - height + i * height / tiers * .92; d += tier(cx, y, w, h); }
-  if (decorated) {
-    // A garland of warm lights winding down, ornaments, and a star on top.
-    let lights = "";
-    for (let i = 0; i < 26; i++) {
-      const t = i / 26, y = base - height * .9 + t * height * .82, half = height * (.1 + t * .42), x = cx + Math.sin(t * 20) * half * .8;
-      lights += `<circle cx="${f(x)}" cy="${f(y)}" r="2.2" fill="#ffd27a"/><circle cx="${f(x)}" cy="${f(y)}" r="5" fill="#ffb340" opacity=".25"/>`;
-    }
-    const balls = ["#e0314a", "#4fb6ff", "#f0c354", "#e0314a", "#9b6cff", "#f0c354"].map((c, i) => {
-      const t = .25 + i * .12, y = base - height + t * height, x = cx + (i % 2 ? 1 : -1) * height * (.08 + t * .25) * rnd(.3, .9);
-      return `<circle cx="${f(x)}" cy="${f(y)}" r="4.5" fill="${c}"/><circle cx="${f(x - 1.4)}" cy="${f(y - 1.4)}" r="1.3" fill="#fff" opacity=".7"/>`;
-    }).join("");
-    const r = height * .07, sp = Array.from({ length: 10 }, (_, i) => { const a = -Math.PI / 2 + i * Math.PI / 5, rr = i % 2 ? r * .45 : r; return `${f(cx + Math.cos(a) * rr)} ${f(base - height - 4 + Math.sin(a) * rr)}`; });
-    d += `<g class="glow">${lights}</g>${balls}<circle cx="${cx}" cy="${f(base - height - 4)}" r="${f(r * 2.2)}" fill="#ffd76a" opacity=".22"/>` +
-      `<path d="M${sp.join("L")}z" fill="url(#dc-gold)" stroke="#8a6418" stroke-width="1"/>`;
-  }
-  return d;
-}
-const PINE_DEFS = `<defs><linearGradient id="dc-pine" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2f7a4e"/><stop offset="1" stop-color="#123d26"/></linearGradient></defs>`;
-export const TREES = (side) => `<svg class="trees ${side} xmas-only" viewBox="0 0 300 420" fill="none" aria-hidden="true">${DEFS}${PINE_DEFS}` +
-  `<g opacity=".55">${tree(side === "left" ? 60 : 240, 420, 230, false)}</g><g opacity=".7">${tree(side === "left" ? 250 : 50, 420, 190, false)}</g>` +
-  `${tree(150, 420, 330, true)}<ellipse cx="150" cy="418" rx="150" ry="12" fill="#e9f1ff" opacity=".85"/></svg>`;
-export const LANTERN = `<svg class="lantern xmas-only" viewBox="0 0 40 110" fill="none" aria-hidden="true">${DEFS}` +
-  `<path d="M20 0v34" stroke="#8a6418" stroke-width="1.4" stroke-dasharray="3 2"/><circle cx="20" cy="66" r="26" fill="#ffb340" opacity=".18"/>` +
-  `<path d="M12 40h16l-3-6h-10z" fill="url(#dc-brass)" stroke="#6e4f14"/><path d="M11 42h18v40H11z" fill="#ffd27a" opacity=".85"/>` +
-  `<path d="M14 46h12v32H14z" fill="#fff3c4"/><path d="M20 50q-4 8 0 14q4-6 0-14z" fill="#ffb340"/>` +
-  `<path d="M11 42h18v40H11zM20 42v40" stroke="url(#dc-brass)" stroke-width="2"/><path d="M9 82h22l-4 8H13z" fill="url(#dc-brass)" stroke="#6e4f14"/>` +
-  `<path d="M14 34q6-8 12 0" stroke="url(#dc-brass)" stroke-width="2"/></svg>`;
-seed = 5;
-export const HOLLY_CORNER = svg("holly-corner xmas-only", "0 0 90 60", bough(0, 30, 80, 6, 9) + holly(14, 18) + holly(36, 10));
-export const GEAR_CORNER = svg("gear-corner xmas-only", "0 0 90 70",
-  bough(0, 12, 70, 30, 9) + gear(58, 34, 22, 12, 6) + flake(58, 34, 9) + gear(24, 50, 12, 9, 4) + holly(4, 22));
-
-// Fairy lights along a sagging wire, red, gold, green and blue bulbs, repeated across the page under the bar.
-const BULBS = ["#ff4d6d", "#f0c354", "#3ddc84", "#4fb6ff", "#ff4d6d", "#b48cff"];
-export const LIGHTS = url(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 30"><path d="M0 4q60 18 120 0t120 0" stroke="#1f4d2e" stroke-width="1.6" fill="none"/>` +
-  BULBS.map((c, i) => {
-    const x = 20 + i * 40, y = 4 + 9 * Math.sin(Math.PI * ((x % 120) / 120)) * 1.95 / 1.95;
-    return `<g transform="translate(${x} ${f(y)}) rotate(${i % 2 ? 12 : -12})"><rect x="-2.5" y="0" width="5" height="4" rx="1" fill="#2a3a2a"/>` +
-      `<ellipse cx="0" cy="10" rx="8" ry="8" fill="${c}" opacity=".22"/><path d="M-3.5 4q-1 8 3.5 11q4.5-3 3.5-11z" fill="${c}"/><path d="M-1.5 6q-.5 4 1 6" stroke="#fff" stroke-width="1" opacity=".6"/></g>`;
-  }).join("") + "</svg>");
+// The December scenery, painted pictures (art/): snowy pines with fairy lights in the corners behind the chat, a
+// garland under the bar, brass lanterns, icicles and a gilt frame corner for the price panel, and the Santa wizard.
+export const ART = { "trees-left.webp": TREES_LEFT, "trees-right.webp": TREES_RIGHT, "garland.webp": GARLAND, "lantern.webp": LANTERN,
+  "icicles.webp": ICICLES, "corner.webp": CORNER, "mage.webp": MAGE, "face.webp": FACE };

@@ -47,7 +47,7 @@ elprisetjustnu.se, ENTSO-E, SMHI
 |---|---|
 | `pipeline/` | `bidding_zones.json` the covered zones and their stations, `check_stations.py` checks a zone's sources, `sources.py` fetches the three sources, `build.py` builds the hourly dataset, `upload.py` sends it to the site, `answers.py` answers the common questions in `common_questions.json` |
 | `models/` | `baseline.py`, `xgboost_hourly_price.py`, `chronos2.py`, `chronos2_tuned.py` (adapter in `weights/chronos2-weather`), and `report.py` (posts results and forecasts to the site) |
-| `worker/` | Cloudflare Worker: `src/index.js` (site and API), `src/mcp.js` (MCP server), `src/zones.js` (zone tables), `src/mascot.js` and `src/sky.js` (the chat's wizard and animated night sky), `schema.sql` (D1 tables) |
+| `worker/` | Cloudflare Worker: `src/index.js` (site and API), `src/mcp.js` (MCP server), `src/zones.js` (zone tables), `src/mascot.js` and `src/sky.js` (the chat's wizard and animated night sky), `src/decor.js` and `src/art/` (the navigation bar art and the December pictures), `schema.sql` (D1 tables) |
 | `.github/workflows/` | `ingest`, `answers`, `model-baseline`, `model-xgboost`, `model-chronos`, `model-news` |
 | `docs/screenshots/` | The pictures in this README |
 | `model_workflow/` | One evaluation workflow for the naive baseline, XGBoost forecaster and Chronos-2: data contract (`data/manifest.json`), validation, split by day, forecasts at 1, 2 and 7 days ahead, MAE/RMSE/R² and MLflow tracking. See `model_workflow/README.md` |
