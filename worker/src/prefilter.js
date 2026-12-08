@@ -12,11 +12,34 @@
 //   4. Every request is logged as one JSON line: query, best and second intent and score, path (cache, semantic, llm)
 //      and why, for tuning the threshold and finding new common questions.
 //
+// With a cross-encoder (CE_URL and the CE_KEY secret set; ce_space/ on Google Cloud Run), step 3 is instead the design
+// tested in experiments/ (results in experiments/results.md on the ce-experiments branch), because bge-m3 measures
+// topic, not meaning ("cheapest" and "most expensive" score alike). The thresholds are fixed in DEFAULTS below:
+//   a. Only the best common question counts, if its similarity is >= 0.70 and no llm_anchor scores as high
+//      (no margin rule). An exact match (an example itself) is answered without the cross-encoder.
+//   b. The cross-encoder (joeddav/xlm-roberta-large-xnli) reads the question together with that intent's closest
+//      example, in both directions: one call with one text (~0.3 s).
+//   c. Entailment >= 0.95 and every keyword guard agrees: that intent's answer.
+//      Contradiction >= 0.8: straight to its fixed opposite in LINKS, if the opposite's time, number, why and
+//      follow-up guards agree (the cross-encoder does not check the opposite: a second call does not fit the budget).
+//      Anything else, an error, or running out of PREFILTER_BUDGET_MS (800 ms for the whole pre-filter: embedding
+//      and the call together): the LLM.
+// Without CE_URL or CE_KEY, step 3 is the threshold, margin and guards above, as before.
+//
 // Pure functions except answerFromCommonQuestions, which takes env (AI, DB) and the two JSON files; so everything
 // here can be tested with node --test (worker/test) without Cloudflare.
 
 export const MODEL = "@cf/baai/bge-m3";
-export const DEFAULTS = { threshold: 0.7, margin: 0.03, timeoutMs: 300 };
+export const DEFAULTS = { threshold: 0.7, margin: 0.03, timeoutMs: 300,
+  budgetMs: 800, ceCut: 0.7, ceEntail: 0.95, ceContra: 0.8, ceWarmMs: 120000 };
+// The literal opposite of a common question, answered when a question contradicts it ("which hours tonight are worst to
+// charge?" is closest to charge_tonight). most_expensive has none: its opposites turned "avoid" questions into cheap ones.
+export const LINKS = {
+  charge_tonight: "most_expensive_tonight", cheapest_tonight: "most_expensive_tonight",
+  charge_tonight_or_tomorrow: "most_expensive", cheapest_today: "most_expensive", cheapest_tomorrow: "most_expensive",
+  run_appliance: "most_expensive", use_now: "use_now_flip", tomorrow_vs_today: "tomorrow_vs_today_flip",
+};
+const LINK_GUARDS = ["time", "number", "why", "follow_up"];  // a linked answer is the opposite, so not polarity or negation
 export const LLM_ANCHOR = "_llm";   // intent id of llm_anchors: look-alike questions that must go to the LLM
 const CACHE_SIZE = 1000;            // exact-match cache entries per Worker instance (besides the examples)
 const MIN_WORDS = 3;                // shorter questions ("and tomorrow?") depend on the conversation
@@ -48,7 +71,18 @@ const TIME_PATTERNS = {
     "next month", "this month", "last month", "nästa månad", "förra månaden", "den här månaden", "this year", "last year", "i år",
     "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
     "måndag", "tisdag", "onsdag", "torsdag", "fredag", "lördag", "söndag", "på måndag", "on monday",
-    "morning", "afternoon", "morgonen", "på morgonen", "lunch", "förmiddag", "eftermiddag", "lunchtid", "midday", "mitt på dagen"]),
+    "morning", "afternoon", "morgonen", "på morgonen", "lunch", "förmiddag", "eftermiddag", "lunchtid", "midday", "mitt på dagen",
+    // special days, seasons, months, "on Sundays", "early tomorrow": times no answer covers (the instant link checks
+    // only these guards, so a special day must not reach a tonight or today answer)
+    "early tomorrow", "tidigt imorgon", "tidigt i morgon", "weekends", "helger", "helgerna", "på helgen", "holiday", "holidays",
+    "bank holiday", "helgdag", "helgdagar", "röd dag", "röda dagar", "semester", "semestern", "vacation", "easter", "påsk",
+    "påsken", "påskafton", "christmas", "christmas eve", "christmas day", "xmas", "jul", "julen", "julafton", "juldagen",
+    "annandag jul", "mellandagarna", "new year", "new year's", "new year's eve", "new year's day", "nyår", "nyårsafton",
+    "nyårsdagen", "midsummer", "midsommar", "midsommarafton", "lucia", "summer", "winter", "spring", "autumn",
+    "sommar", "sommaren", "vinter", "vintern", "våren", "hösten", "höst", "january", "february", "march", "april", "june",
+    "july", "august", "september", "october", "november", "december", "januari", "februari", "mars", "maj", "juni", "juli",
+    "augusti", "oktober", "mondays", "tuesdays", "wednesdays", "thursdays", "fridays", "saturdays", "sundays",
+    "måndagar", "tisdagar", "onsdagar", "torsdagar", "fredagar", "lördagar", "söndagar"]),
   tonight: words(["tonight", "tonight's", "this evening", "this night", "overnight", "during the night", "in the night",
     "ikväll", "i kväll", "ikväll", "inatt", "i natt", "natten", "under natten", "kvällen"]),
   tomorrow: words(["tomorrow", "tomorrow's", "imorgon", "i morgon", "imorrn", "i morrn", "morgondagen", "morgondagens"]),
@@ -125,9 +159,9 @@ export function guardChecks(norm, intent) {
   ];
 }
 
-// null if the question may get this intent's answer, else why not (the first guard that disagrees).
-export function checkGuards(norm, intent) {
-  const failed = guardChecks(norm, intent).find((g) => !g.ok);
+// null if the question may get this intent's answer, else why not (the first guard that disagrees); names: only these.
+export function checkGuards(norm, intent, names = null) {
+  const failed = guardChecks(norm, intent).find((g) => !g.ok && (!names || names.includes(g.name)));
   return failed ? "guard:" + failed.name : null;
 }
 
@@ -184,11 +218,15 @@ export function buildIndex(common, file) {
   if (!file || !Array.isArray(file.vectors) || !file.vectors.length) return fail("not_built");
   if (file.model !== MODEL) return fail("other_model");
   if (file.hash !== textsHash(common)) return fail("outdated");
+  // The examples as written (the file has them normalized): the cross-encoder reads them like the experiments did.
+  const written = new Map();
+  for (const t of [...common.questions.flatMap((q) => [q.question, ...(q.examples || [])]), ...(common.llm_anchors || [])])
+    if (!written.has(normalizeQuery(t))) written.set(normalizeQuery(t), t);
   const dims = file.vectors[0].vector.length, vectors = [];
   for (const { id, vector, text } of file.vectors) {
     const v = vector.length === dims && intents[id] ? l2Normalize(vector) : null;
     if (!v) return fail("bad_vector");
-    vectors.push({ id, v, text });
+    vectors.push({ id, v, text, written: written.get(text) ?? text });
   }
   // The examples themselves are exact-match hits: score 1 for their intent.
   const seeds = new Map();
@@ -197,14 +235,14 @@ export function buildIndex(common, file) {
   return { ok: true, reason: null, dims, vectors, intents, seeds };
 }
 
-// [{id, score}] for every intent, best first: the best example score of each intent.
+// [{id, score, text}] for every intent, best first: the best example score of each intent, and that example as written.
 export function rankIntents(query, index) {
   const best = new Map();
-  for (const { id, v } of index.vectors) {
+  for (const { id, v, written } of index.vectors) {
     const s = dot(query, v);
-    if (!(best.get(id) >= s)) best.set(id, s);
+    if (!(best.get(id)?.score >= s)) best.set(id, { id, score: s, text: written });
   }
-  return [...best].map(([id, score]) => ({ id, score })).sort((a, b) => b.score - a.score);
+  return [...best.values()].sort((a, b) => b.score - a.score);
 }
 
 // The threshold and margin rule: {intent, best, second, reason}; intent is null when the LLM should answer.
@@ -229,6 +267,81 @@ export function route(norm, ranked, index, config) {
   const lang = detectLanguage(norm);
   if (!intent.templates?.[lang]) return { ...d, intent: null, reason: "no_template_" + lang };
   return d;
+}
+
+// The same decision with the cross-encoder (see the top of this file). ranked: every intent with its closest example
+// (rankIntents), or an exact match's seed. check(question, texts, ms) -> [{e, c}] per text, within ms: entailment
+// (lower of the two directions) and contradiction (higher). deadline: when the pre-filter's budget runs out. Returns route()'s fields plus link (an opposite intent answers) and ce:
+// {intents, texts, scores, ms}, or null when the cross-encoder wasn't asked.
+export async function routeCE(query, norm, ranked, index, config, check, deadline = Infinity) {
+  const usable = (id) => index.intents[id] && !index.intents[id].skip;
+  const faqs = ranked.filter((r) => usable(r.id));
+  const anchor = ranked.find((r) => r.id === LLM_ANCHOR)?.score ?? -Infinity;
+  const [first, second] = faqs;
+  const out = { intent: null, best: first || null, second: second || null, reason: null, link: false, ce: null };
+  const top = ranked[0];
+  if (top?.score >= 1 && !usable(top.id)) return { ...out, best: top, reason: top.id === LLM_ANCHOR ? "llm_anchor" : "skipped_intent" };
+  if (!first) return { ...out, reason: "no_intents" };
+  if (!(first.score >= config.ceCut)) return { ...out, reason: "below_threshold" };
+  if (anchor >= first.score) return { ...out, reason: "llm_anchor" };
+  const lang = detectLanguage(norm), intent = index.intents[first.id];
+  const answerable = (it) => !!it.templates?.[lang];
+  if (first.score >= 1) {  // an example itself: no need to ask the cross-encoder
+    const guard = checkGuards(norm, intent);
+    if (guard) return { ...out, reason: guard };
+    return answerable(intent) ? { ...out, intent: first.id, reason: "match" } : { ...out, reason: "no_template_" + lang };
+  }
+  const link = LINKS[first.id];
+  const linkOk = usable(link) && answerable(index.intents[link]);
+  if (!answerable(intent) && !linkOk) return { ...out, reason: "no_template_" + lang };
+  // One call: the question against the matched example. A contradiction goes straight to the fixed opposite
+  // (no second call, so it fits the budget); only that opposite's time, number, why and follow-up guards are checked.
+  const started = Date.now(), left = deadline - Date.now();
+  if (!(left > 0)) return { ...out, reason: "ce_timeout" };
+  let own;
+  try {
+    [own] = await check(String(query).trim(), [first.text], left);
+  } catch (e) {
+    return { ...out, reason: String(e?.message || e).startsWith("ce_") ? e.message : "ce_error" };
+  }
+  out.ce = { intents: [first.id], texts: [first.text], scores: [own], ms: Date.now() - started };
+  if (own.e >= config.ceEntail) {
+    const guard = checkGuards(norm, intent);
+    if (!guard && answerable(intent)) return { ...out, intent: first.id, reason: "match" };
+    if (!(own.c >= config.ceContra)) return { ...out, reason: guard || "no_template_" + lang };
+  }
+  if (!(own.c >= config.ceContra)) return { ...out, reason: "ce_not_entailed" };
+  if (!linkOk) return { ...out, reason: "ce_contradiction_no_link" };
+  const guard = checkGuards(norm, index.intents[link], LINK_GUARDS);
+  return guard ? { ...out, reason: "link_" + guard } : { ...out, intent: link, reason: "link", link: true };
+}
+
+// The cross-encoder server (ce_space/app.py): [{e, c}] per text, or throws ce_timeout, ce_http_<status> or ce_bad_response.
+export async function crossEncode(config, key, question, texts, timeoutMs, fetchImpl = fetch) {
+  const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const r = await fetchImpl(config.ceUrl + "/check", { method: "POST", signal: ctrl.signal,
+      headers: { "content-type": "application/json", "x-api-key": key }, body: JSON.stringify({ question, texts }) });
+    if (!r.ok) throw new Error("ce_http_" + r.status);
+    const { scores } = await r.json();
+    if (!Array.isArray(scores) || scores.length !== texts.length || !scores.every((s) => Number.isFinite(s?.e) && Number.isFinite(s?.c)))
+      throw new Error("ce_bad_response");
+    return scores;
+  } catch (e) {
+    throw new Error(ctrl.signal.aborted ? "ce_timeout" : String(e?.message || "").startsWith("ce_") ? e.message : "ce_error");
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Wakes the cross-encoder server (Cloud Run stops it when idle; a cold start takes about 20 s) when someone opens the
+// chat or asks something, at most once every 2 minutes (ceWarmMs) per Worker instance. Returns the request, or null if skipped.
+let lastWarm = 0;
+export function warmCrossEncoder(env, now = Date.now(), fetchImpl = fetch) {
+  const c = configFrom(env);
+  if (!c.ce || now - lastWarm < c.ceWarmMs) return null;
+  lastWarm = now;
+  return fetchImpl(c.ceUrl + "/").then(() => null, () => null);
 }
 
 // ---------- templates ----------
@@ -361,11 +474,18 @@ export async function resolveTemplate(intent, { lang, timeRefs, now, loadAnswer,
 
 export function configFrom(env = {}) {
   const f = (v, d, lo, hi) => { const x = Number.parseFloat(v); return Number.isFinite(x) && x >= lo && x <= hi ? x : d; };
+  const ceUrl = String(env.CE_URL || "").trim().replace(/\/+$/, "");
   return {
     enabled: !/^(off|false|0)$/i.test(String(env.PREFILTER ?? "on")),
     threshold: f(env.SIMILARITY_THRESHOLD, DEFAULTS.threshold, -1, 1.01),
     margin: f(env.MARGIN, DEFAULTS.margin, 0, 2),
     timeoutMs: f(env.PREFILTER_TIMEOUT_MS, DEFAULTS.timeoutMs, 1, 10000),
+    // The cross-encoder: on when its address and key are set (the key itself stays in env, never in this object).
+    ce: Boolean(ceUrl && env.CE_KEY), ceUrl,
+    budgetMs: f(env.PREFILTER_BUDGET_MS, DEFAULTS.budgetMs, 1, 10000),  // the whole pre-filter with the cross-encoder
+    // Tuned on the labelled questions (experiments/results.md on the ce-experiments branch), so constants, not vars.
+    ceCut: DEFAULTS.ceCut, ceEntail: DEFAULTS.ceEntail, ceContra: DEFAULTS.ceContra,
+    ceWarmMs: DEFAULTS.ceWarmMs,
   };
 }
 
@@ -389,11 +509,13 @@ export class QueryCache {
 }
 
 // One question through the pre-filter. Never throws: any failure is {path: "llm", reason}.
-// deps: {index, cache, config, embed(text) -> number[], loadAnswer, loadLive, now, log}
+// deps: {index, cache, config, embed(text) -> number[], check(question, texts, ms) -> [{e, c}] (with config.ce), loadAnswer,
+// loadLive, now, log}
 export async function prefilter(query, deps) {
   const started = Date.now();
   const norm = normalizeQuery(query);
-  const out = { query, path: "llm", reason: null, best_intent: null, best_score: null, second_intent: null, second_score: null };
+  const out = { query, path: "llm", reason: null, best_intent: null, best_score: null, second_intent: null, second_score: null,
+    link: false, ce: null, embed_ms: null };
   const finish = (extra) => {
     Object.assign(out, extra, { ms: Date.now() - started });
     try { deps.log?.(out); } catch {}
@@ -406,15 +528,17 @@ export async function prefilter(query, deps) {
     let ranked = cache.get(norm);
     const cached = !!ranked;
     if (!ranked) {
+      const embedStart = Date.now();
       const raw = await withTimeout(Promise.resolve().then(() => deps.embed(norm)), config.timeoutMs);
+      out.embed_ms = Date.now() - embedStart;
       const v = Array.isArray(raw) || ArrayBuffer.isView(raw) ? l2Normalize(raw) : null;
       if (!v || v.length !== index.dims) return finish({ reason: "bad_embedding" });
-      ranked = rankIntents(v, index).slice(0, 2);
+      ranked = rankIntents(v, index);  // all intents: the best one and the llm_anchor score both decide
       cache.set(norm, ranked);
     }
-    const d = route(norm, ranked, index, config);
+    const d = config.ce && deps.check ? await routeCE(query, norm, ranked, index, config, deps.check, started + config.budgetMs) : route(norm, ranked, index, config);
     Object.assign(out, { cached, best_intent: d.best?.id ?? null, best_score: d.best?.score ?? null,
-      second_intent: d.second?.id ?? null, second_score: d.second?.score ?? null });
+      second_intent: d.second?.id ?? null, second_score: d.second?.score ?? null, link: !!d.link, ce: d.ce ?? null });
     if (!d.intent) return finish({ reason: d.reason });
     const intent = index.intents[d.intent];
     const r = await resolveTemplate(intent, { lang: detectLanguage(norm), timeRefs: extractTimeRefs(norm), now: deps.now ?? Date.now(),
@@ -437,7 +561,9 @@ export function publicDecision(r, config, common) {
   const q = id && common.questions.find((x) => x.id === id);
   return { path: r.path, reason: r.reason, intent: r.intent ?? null, question: q?.question ?? null,
     best_intent: r.best_intent, best_score: round(r.best_score), second_intent: r.second_intent, second_score: round(r.second_score),
-    threshold: config.threshold, margin: config.margin };
+    threshold: config.ce ? config.ceCut : config.threshold, margin: config.ce ? null : config.margin, link: !!r.link,
+    cross_encoder: r.ce ? { entailment: round(r.ce.scores[0].e), contradiction: round(r.ce.scores[0].c), ms: r.ce.ms } : null,
+    ms: r.ms ?? null, embed_ms: r.embed_ms ?? null, cached: !!r.cached };  // the whole pre-filter, and its embedding
 }
 
 // The Worker's entry point (worker/src/index.js). Never throws and always returns the decision:
@@ -454,13 +580,14 @@ export async function answerFromCommonQuestions(env, question, common, vectors, 
         const res = await env.AI.run(MODEL, { text: [text] });
         return res?.data?.[0];
       },
+      check: (q, texts, ms) => crossEncode(config, env.CE_KEY, q, texts, ms),
       loadAnswer: (id) => env.DB.prepare("SELECT answer, data, hour FROM common_answers WHERE id = ?1").bind(id).first(),
       loadLive: async () => {
         const row = await env.DB.prepare(`SELECT "SEK_per_kWh" AS price FROM hourly WHERE time_utc = ?1 AND "SEK_per_kWh" IS NOT NULL`)
           .bind(currentHour(now)).first();
         return row && typeof row.price === "number" ? row : null;
       },
-      log: (entry) => console.log(JSON.stringify({ prefilter: { ...entry, text: undefined } })),
+      log: (entry) => console.log(JSON.stringify({ prefilter: { ...entry, text: undefined, ce: entry.ce && { scores: entry.ce.scores, ms: entry.ce.ms } } })),
     });
     return { ...publicDecision(r, config, common), text: r.text ?? null };
   } catch (e) {
@@ -475,10 +602,11 @@ export async function answerFromCommonQuestions(env, question, common, vectors, 
 export async function explain(env, question, common, vectors, now = Date.now()) {
   if (INDEX_OF !== vectors) { INDEX = buildIndex(common, vectors); CACHE = new QueryCache(INDEX.seeds); INDEX_OF = vectors; }
   const config = configFrom(env), index = INDEX;
+  const shown = { ...config, ceUrl: undefined };  // the page sees whether the cross-encoder is on, not where it is
   const questions = common.questions.map((q) => ({ id: q.id, question: q.question, skip: q.skip || null, examples: q.examples || [],
     polarity: q.polarity || null, times: q.times || null, templates: Object.keys(q.templates || {}),
     vectors: index.vectors.filter((v) => v.id === q.id).length }));
-  const out = { model: MODEL, config, index: { ok: index.ok, reason: index.reason, vectors: index.vectors.length, dims: index.dims ?? null,
+  const out = { model: MODEL, config: shown, index: { ok: index.ok, reason: index.reason, vectors: index.vectors.length, dims: index.dims ?? null,
     anchors: (common.llm_anchors || []).length }, questions, llm_anchors: common.llm_anchors || [] };
   if (question == null) return out;
   const norm = normalizeQuery(question);
@@ -507,11 +635,14 @@ export async function explain(env, question, common, vectors, now = Date.now()) 
   const ex = index.vectors.filter((x) => x.id === ranked[0].id).map((x) => [dot(v, x.v), x.text]).sort((a, b) => b[0] - a[0])[0];
   trace.closest_example = ex?.[1] ?? null;
   const ranks = CACHE.get(norm) || ranked;   // an exact match decides with score 1, as in the chat
-  const d = route(norm, ranks, index, config);
-  Object.assign(trace, { best: d.best, second: d.second, threshold_ok: (d.best?.score ?? 0) >= config.threshold,
-    margin_ok: (d.best?.score ?? 0) - (d.second?.score ?? 0) >= config.margin });
-  const best = index.intents[d.best?.id];
-  trace.guards = best && !best.skip ? guardChecks(norm, best) : [];
+  const d = config.ce ? await routeCE(question, norm, ranks, index, config, (q, t, ms) => crossEncode(config, env.CE_KEY, q, t, ms),
+      started + config.budgetMs)
+    : route(norm, ranks, index, config);
+  Object.assign(trace, { best: d.best, second: d.second, threshold_ok: (d.best?.score ?? 0) >= (config.ce ? config.ceCut : config.threshold),
+    margin_ok: config.ce ? null : (d.best?.score ?? 0) - (d.second?.score ?? 0) >= config.margin, link: !!d.link,
+    cross_encoder: d.ce });
+  const best = index.intents[d.intent || d.best?.id];
+  trace.guards = !best || best.skip ? [] : guardChecks(norm, best).filter((g) => !d.link || LINK_GUARDS.includes(g.name));
   if (!d.intent) return { ...out, trace: { ...trace, path: "llm", reason: d.reason } };
   const r = await resolveTemplate(index.intents[d.intent], { lang: trace.language, timeRefs: extractTimeRefs(norm), now,
     loadAnswer: (id) => env.DB.prepare("SELECT answer, data, hour FROM common_answers WHERE id = ?1").bind(id).first(),
@@ -530,5 +661,7 @@ export function describe(env, common, vectors) {
   const index = INDEX_OF === vectors ? INDEX : buildIndex(common, vectors);
   const c = configFrom(env);
   return !c.enabled ? "Off (PREFILTER)" : !index.ok ? `Off: intent-vectors.json is ${index.reason.replace("_", " ")}`
+    : c.ce ? `${MODEL}, similarity >= ${c.ceCut} to the best intent, then a cross-encoder (xlm-roberta-large-xnli): entailment >= ` +
+      `${c.ceEntail} gives that answer, contradiction >= ${c.ceContra} its opposite; ${index.vectors.length} example vectors`
     : `${MODEL}, similarity >= ${c.threshold} and margin >= ${c.margin} to the next intent, ${index.vectors.length} example vectors`;
 }

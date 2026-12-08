@@ -125,7 +125,8 @@
         "När kostar elen mest?",
         "När är det dyrast att använda el?",
         "Vilka är de dyraste timmarna framöver?",
-        "Vilken timme är elen dyrast?"
+        "Vilken timme är elen dyrast?",
+        "Which hours tomorrow cost the most?"
       ],
       "polarity": "expensive",
       "times": ["", "today", "tomorrow", "today+tomorrow"],
@@ -404,6 +405,47 @@
       "templates": { "en": "{answer}" }
     },
     {
+      "id": "most_expensive_tonight",
+      "question": "What are the most expensive hours tonight?",
+      "examples": [
+        "When is the price highest tonight?",
+        "Which hours tonight cost the most?",
+        "Which hours tonight have the highest price?",
+        "Vilka är de dyraste timmarna i kväll?",
+        "När är priset högst inatt?",
+        "När är elen dyrast ikväll?"
+      ],
+      "polarity": "expensive",
+      "times": ["", "tonight"],
+      "templates": { "en": "{answer}" }
+    },
+    {
+      "id": "use_now_flip",
+      "question": "Is the electricity price high right now?",
+      "examples": [
+        "Is power expensive at the moment?",
+        "Is electricity expensive right now?",
+        "Är elpriset högt just nu?",
+        "Är strömmen dyr nu?",
+        "Är elen dyr just nu?"
+      ],
+      "polarity": "expensive",
+      "times": ["now"],
+      "templates": { "en": "{answer}" }
+    },
+    {
+      "id": "tomorrow_vs_today_flip",
+      "question": "Is tomorrow more expensive than today?",
+      "examples": [
+        "Will electricity cost more tomorrow?",
+        "Blir det dyrare i morgon än i dag?",
+        "Kostar elen mer imorgon än idag?"
+      ],
+      "polarity": "expensive",
+      "times": ["tomorrow", "today+tomorrow"],
+      "templates": { "en": "{answer}" }
+    },
+    {
       "id": "cheapest_zone",
       "question": "What electricity zone in Sweden has the cheapest energy prices?",
       "skip": "until all bidding zones have been added",
@@ -431,20 +473,15 @@
     }
   ],
   "llm_anchors": [
-    "Which hours tonight have the highest price?",
-    "När är elen dyrast ikväll?",
     "What was the price yesterday?",
     "Vad kostade elen igår?",
     "What is the average price this month?",
     "How much does it cost to charge my car?",
     "Vad kostar det att ladda bilen?",
-    "Which hours tomorrow should I avoid?",
     "Is rain expected tomorrow?",
     "Kommer det regna imorgon?",
     "How much rain will fall tomorrow?",
     "What does the grid fee cost?",
-    "Vad kostar nätavgiften?",
-    "Is electricity expensive right now?",
-    "Är elen dyr just nu?"
+    "Vad kostar nätavgiften?"
   ]
 }

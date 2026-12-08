@@ -29,5 +29,8 @@ SIMILARITY_THRESHOLD = "0.78"  # best cosine similarity needed for an instant an
 MARGIN = "0.02"                # and its lead over the second-best intent
 PREFILTER_TIMEOUT_MS = "300"   # embedding slower than this: the LLM answers
 PREFILTER = "on"               # "off" sends every question to the LLM
+# Cross-encoder check (ce_space/, on Google Cloud Run). On only when the secrets CE_URL and CE_KEY are set
+# (wrangler secret put CE_URL / CE_KEY); without them the similarity rules above decide alone.
+PREFILTER_BUDGET_MS = "800"    # with the cross-encoder: embedding + its one call together; slower: the LLM answers
 GIT_SHA = "dev"                # the deployed commit, set by deploy.yml (wrangler deploy --var GIT_SHA:<sha>), shown on /version
 # deployed by GitHub Actions (.github/workflows/deploy.yml)

@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import {
   LLM_ANCHOR, MODEL, QueryCache, answerFromCommonQuestions, buildIndex, checkGuards, configFrom, cosine, currentHour, decide,
   detectLanguage, dot, embeddedTexts, extractTimeRefs, fnv1a, l2Normalize, normalizeQuery, polarityOf, prefilter, rankIntents,
-  resolveTemplate, route, textsHash, timesAllowed, explain, guardChecks,
+  resolveTemplate, route, textsHash, timesAllowed, explain, guardChecks, routeCE, crossEncode, warmCrossEncoder, LINKS,
 } from "../src/prefilter.js";
 import { evaluate, sweep } from "../scripts/calibrate.mjs";
 
@@ -113,9 +113,15 @@ test("decide: the margin to the second-best intent is inclusive", () => {
 });
 
 test("configFrom reads the env vars and falls back to the defaults", () => {
-  assert.deepEqual(configFrom({}), { enabled: true, threshold: 0.7, margin: 0.03, timeoutMs: 300 });
+  const ce = { ce: false, ceUrl: "", budgetMs: 800, ceCut: 0.7, ceEntail: 0.95, ceContra: 0.8, ceWarmMs: 120000 };
+  assert.deepEqual(configFrom({}), { enabled: true, threshold: 0.7, margin: 0.03, timeoutMs: 300, ...ce });
   const c = configFrom({ SIMILARITY_THRESHOLD: "0.86", MARGIN: "0.05", PREFILTER_TIMEOUT_MS: "250", PREFILTER: "off" });
-  assert.deepEqual(c, { enabled: false, threshold: 0.86, margin: 0.05, timeoutMs: 250 });
+  assert.deepEqual(c, { enabled: false, threshold: 0.86, margin: 0.05, timeoutMs: 250, ...ce });
+  // The cross-encoder needs both its address and its key; the key never enters the config.
+  assert.equal(configFrom({ CE_URL: "https://ce.example/" }).ce, false);
+  const on = configFrom({ CE_URL: "https://ce.example/", CE_KEY: "k", PREFILTER_BUDGET_MS: "600" });
+  assert.deepEqual([on.ce, on.ceUrl, on.budgetMs], [true, "https://ce.example", 600]);
+  assert.ok(!Object.values(on).includes("k"));
   assert.equal(configFrom({ SIMILARITY_THRESHOLD: "high", MARGIN: "-1" }).threshold, 0.7);
   assert.equal(configFrom({ MARGIN: "-1" }).margin, 0.03);
 });
@@ -438,4 +444,134 @@ test("calibration: evaluate counts correct, wrong, missed and correct-LLM, and s
   const { best } = sweep(items, INDEX);
   assert.equal(best.wrong, 0);
   assert.ok(best.threshold > 0.84 || best.correct === 0);
+});
+
+// ---------- cross-encoder (CE) ----------
+
+const CE = configFrom({ CE_URL: "https://ce.example", CE_KEY: "k" });
+const ceRoute = (q, ranked, scores) => {
+  const calls = [];
+  // scores: the {e, c} of the matched example, or an Error.
+  const check = async (question, texts) => { calls.push(texts); if (scores instanceof Error) throw scores; return [scores]; };
+  return routeCE(q, normalizeQuery(q), ranked, INDEX, CE, check).then((d) => ({ ...d, calls }));
+};
+const ranks = (pairs) => pairs.map(([id, score]) => ({ id, score, text: id === LLM_ANCHOR ? "anchor" : INTENTS[id].question }));
+
+test("every link points from a common question to an existing opposite one", () => {
+  for (const [from, to] of Object.entries(LINKS)) {
+    assert.ok(INTENTS[from], from);
+    assert.ok(INTENTS[to] && !INTENTS[to].skip, `${from} -> ${to}`);
+  }
+});
+
+test("routeCE: one call; entailed is answered, a contradiction goes straight to the opposite, anything else to the LLM", async () => {
+  const r = ranks([["charge_tonight", 0.85], ["most_expensive_tonight", 0.6], [LLM_ANCHOR, 0.3]]);
+  // Same meaning: answered; the cross-encoder read only the matched example.
+  let d = await ceRoute("Best time to charge the car this evening?", r, { e: 0.97, c: 0.01 });
+  assert.deepEqual([d.intent, d.reason, d.link], ["charge_tonight", "match", false]);
+  assert.deepEqual(d.calls, [[INTENTS.charge_tonight.question]]);
+  assert.deepEqual(d.ce.intents, ["charge_tonight"]);
+  // Opposite meaning: straight to the fixed opposite, with the same single call.
+  d = await ceRoute("When should I not charge my car tonight?", r, { e: 0.01, c: 0.95 });
+  assert.deepEqual([d.intent, d.reason, d.link, d.calls.length], ["most_expensive_tonight", "link", true, 1]);
+  // Unsure: the LLM.
+  d = await ceRoute("Best time to charge the car this evening?", r, { e: 0.6, c: 0.3 });
+  assert.deepEqual([d.intent, d.reason], [null, "ce_not_entailed"]);
+  // A contradiction without an opposite in LINKS: the LLM.
+  d = await ceRoute("When should I not use the price API?", ranks([["price_now", 0.85], [LLM_ANCHOR, 0.3]]), { e: 0, c: 0.95 });
+  assert.deepEqual([d.intent, d.reason], [null, "ce_contradiction_no_link"]);
+  // The opposite must pass its time guard: tomorrow night, a weekday or a special day is not "tonight".
+  for (const q of ["When should I not charge my car tomorrow night?", "When should I not charge my car on Saturday?",
+    "When is electricity cheapest at Easter?", "When should I not charge my car on Christmas Eve?", "Worst time to charge my car this Christmas?"]) {
+    d = await ceRoute(q, r, { e: 0.01, c: 0.95 });
+    assert.deepEqual([d.intent, d.reason], [null, "link_guard:time"], q);
+  }
+  d = await ceRoute("Which 6 hours tonight should I avoid charging?", r, { e: 0.01, c: 0.95 });
+  assert.deepEqual([d.intent, d.reason], [null, "link_guard:number"]);
+});
+
+test("the special-day words make the time guard refuse, also for ordinary answers", () => {
+  for (const q of ["When is power cheapest at Easter?", "Är elen billig i påsk?", "Cheapest hours on Christmas Eve?",
+    "Vad kostar elen på nyårsafton?", "When is power cheapest in summer?", "Är elen dyr på söndagar?", "När är elen billigast i juli?",
+    "When should I charge my car early tomorrow?"])
+    assert.ok(extractTimeRefs(normalizeQuery(q)).has("other"), q);
+  for (const q of ["Will prices fall tomorrow?", "May I charge tonight?", "When should I charge my car tonight?"])
+    assert.ok(!extractTimeRefs(normalizeQuery(q)).has("other"), q);
+});
+
+test("routeCE: the CE is skipped for exact matches, the LLM anchor and low scores, and its failures go to the LLM", async () => {
+  let d = await ceRoute("When should I charge my car tonight?", ranks([["charge_tonight", 1], [LLM_ANCHOR, 0.3]]), new Error("unused"));
+  assert.deepEqual([d.intent, d.calls.length], ["charge_tonight", 0]);
+  d = await ceRoute("Best time to charge the car this evening?", ranks([["charge_tonight", 0.8], [LLM_ANCHOR, 0.8]]), new Error("unused"));
+  assert.deepEqual([d.reason, d.calls.length], ["llm_anchor", 0]);
+  d = await ceRoute("Best time to charge the car this evening?", ranks([["charge_tonight", 0.69], [LLM_ANCHOR, 0.3]]), new Error("unused"));
+  assert.deepEqual([d.reason, d.calls.length], ["below_threshold", 0]);
+  for (const reason of ["ce_timeout", "ce_http_503"]) {
+    d = await ceRoute("Best time to charge the car this evening?", ranks([["charge_tonight", 0.85], [LLM_ANCHOR, 0.3]]), new Error(reason));
+    assert.deepEqual([d.intent, d.reason], [null, reason]);
+  }
+  d = await ceRoute("Best time to charge the car this evening?", ranks([["charge_tonight", 0.85], [LLM_ANCHOR, 0.3]]), new TypeError("boom"));
+  assert.equal(d.reason, "ce_error");
+});
+
+test("routeCE: the call gets what is left of the pre-filter's budget, and none is made when nothing is left", async () => {
+  const q = "When should I not charge my car tonight?", norm = normalizeQuery(q);
+  const r = ranks([["charge_tonight", 0.85], [LLM_ANCHOR, 0.3]]);
+  const given = [];
+  const check = async (question, texts, left) => { given.push(left); return [{ e: 0, c: 0.95 }]; };
+  let d = await routeCE(q, norm, r, INDEX, CE, check, Date.now() + 500);
+  assert.equal(d.intent, "most_expensive_tonight");
+  assert.ok(given[0] <= 500 && given[0] > 450, String(given[0]));
+  d = await routeCE(q, norm, r, INDEX, CE, check, Date.now() - 1);
+  assert.deepEqual([d.reason, given.length], ["ce_timeout", 1]);
+});
+
+test("crossEncode sends the key in a header and turns every failure into a ce_ reason", async () => {
+  let sent;
+  const reply = (status, body) => async (url, init) => { sent = { url, init }; return { ok: status === 200, status, json: async () => body }; };
+  const ok = await crossEncode(CE, "k", "q", ["a", "b"], 500, reply(200, { scores: [{ e: 0.9, c: 0.1 }, { e: 0.2, c: 0.7 }], ms: 5 }));
+  assert.deepEqual(ok, [{ e: 0.9, c: 0.1 }, { e: 0.2, c: 0.7 }]);
+  assert.equal(sent.url, "https://ce.example/check");
+  assert.equal(sent.init.headers["x-api-key"], "k");
+  assert.deepEqual(JSON.parse(sent.init.body), { question: "q", texts: ["a", "b"] });
+  const fails = (p) => p.then(() => assert.fail("should throw"), (e) => e.message);
+  assert.equal(await fails(crossEncode(CE, "k", "q", ["a"], 500, reply(401, {}))), "ce_http_401");
+  assert.equal(await fails(crossEncode(CE, "k", "q", ["a", "b"], 500, reply(200, { scores: [{ e: 0.9, c: 0.1 }] }))), "ce_bad_response");
+  assert.equal(await fails(crossEncode(CE, "k", "q", ["a"], 500, async () => { throw new TypeError("network"); })), "ce_error");
+  const hang = (url, init) => new Promise((_, no) => init.signal.addEventListener("abort", () => no(new Error("aborted"))));
+  const t = Date.now();
+  assert.equal(await fails(crossEncode(CE, "k", "q", ["a"], 50, hang)), "ce_timeout");
+  assert.ok(Date.now() - t < 500);
+});
+
+test("warmCrossEncoder pings the CE at most once per cooldown, and never when it is off", async () => {
+  const env = { CE_URL: "https://ce.example/", CE_KEY: "k" };
+  const urls = [];
+  const ping = async (url) => { urls.push(url); return {}; };
+  assert.equal(warmCrossEncoder({}, 1e13, ping), null);
+  assert.ok(warmCrossEncoder(env, 1e13, ping));
+  assert.equal(warmCrossEncoder(env, 1e13 + 60000, ping), null);
+  assert.equal(await warmCrossEncoder(env, 1e13 + 120000, async () => { throw new Error("down"); }), null);  // failures are swallowed
+  assert.deepEqual(urls, ["https://ce.example/"]);
+});
+
+test("answerFromCommonQuestions uses the CE when CE_URL and CE_KEY are set, and falls back to the LLM when it fails", async () => {
+  const vectors = fakeVectors();
+  const db = { prepare: (sql) => ({ bind: (arg) => ({ first: async () => (/common_answers/.test(sql) ? ROWS[arg] ?? null : { price: 0.5 }) }) }) };
+  const env = { AI: { run: async () => ({ data: [between("charge_tonight", null, 1, 0)] }) }, DB: db, CE_URL: "https://ce.example", CE_KEY: "k" };
+  const quiet = console.log, realFetch = globalThis.fetch;
+  console.log = () => {};
+  try {
+    globalThis.fetch = async (url, init) => ({ ok: true, status: 200,
+      json: async () => ({ scores: JSON.parse(init.body).texts.map((_, i) => (i ? { e: 0, c: 0.9 } : { e: 0.98, c: 0.01 })) }) });
+    const hit = await answerFromCommonQuestions(env, "Best time to charge the car this evening, any idea?", COMMON, vectors, NOW);
+    assert.deepEqual([hit.intent, hit.path], ["charge_tonight", "semantic"]);
+    assert.equal(hit.cross_encoder.entailment, 0.98);
+    globalThis.fetch = async () => ({ ok: false, status: 503, json: async () => ({}) });
+    const miss = await answerFromCommonQuestions(env, "Good hours to charge my car this evening?", COMMON, vectors, NOW);
+    assert.deepEqual([miss.path, miss.reason], ["llm", "ce_http_503"]);
+  } finally {
+    console.log = quiet;
+    globalThis.fetch = realFetch;
+  }
 });

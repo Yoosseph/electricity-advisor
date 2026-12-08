@@ -37,7 +37,7 @@
 //   POST /mcp                                   MCP server for LLMs, needs "Authorization: Bearer <API key>" (see mcp.js)
 
 import { ANSWERED, SKIPPED, TOOLS, callTool, handleMcp, sha256 } from "./mcp.js";
-import { answerFromCommonQuestions, describe as describePrefilter, explain as explainPrefilter, textsHash } from "./prefilter.js";
+import { answerFromCommonQuestions, describe as describePrefilter, explain as explainPrefilter, textsHash, warmCrossEncoder } from "./prefilter.js";
 import { health, version } from "./ops.js";
 import COMMON from "../../pipeline/common_questions.json";
 import INTENT_VECTORS from "./intent-vectors.json";  // built by pipeline/embed_intents.py
@@ -177,7 +177,14 @@ async function route(req, env) {
 
 export default {
   // Errors in any route become a JSON 500 with the message (awaited, so async errors are caught too) and go to the logs.
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
+    // Opening the chat or asking something wakes the cross-encoder in the background (at most every 2 minutes), so it
+    // has usually started (about 20 s) by the time a question needs it. Never delays the response.
+    const path = new URL(req.url).pathname;
+    if ((path === "/" && req.method === "GET") || (path === "/api/chat" && req.method === "POST")) {
+      const warming = warmCrossEncoder(env);
+      if (warming) ctx?.waitUntil(warming);
+    }
     try {
       return await route(req, env);
     } catch (e) {
@@ -1656,9 +1663,16 @@ const STEP = {
 // The semantic pre-filter's decision ({"prefilter"} from /api/chat), shown under every answer: how similar the question
 // was to the closest common question, and the threshold when the model answered instead.
 function similarityNote(p) {
+  if (p && p.best_score == null && p.reason === "timeout" && p.ms != null) return "pre-filter " + p.ms + " ms, out of time (embedding)";
   if (!p || p.best_score == null) return "";
   const text = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
-  return "Similarity " + p.best_score + (p.path === "llm" ? " (needs " + p.threshold + ")" : "") + (p.question ? ' to "' + text(p.question) + '"' : "");
+  // The cross-encoder's time and scores, and the whole pre-filter's time (and whether it ran out of it).
+  const ce = p.cross_encoder;
+  const timing = (p.cached ? (p.best_score === 1 ? " · exact match, no embedding" : " · embedding skipped (asked before)") : p.embed_ms != null ? " · embedding " + p.embed_ms + " ms" : "") +
+    (ce ? " · cross-encoder " + ce.ms + " ms (entailment " + ce.entailment + ", contradiction " + ce.contradiction + ")" : "") +
+    (p.ms != null ? " · pre-filter " + p.ms + " ms" + (p.reason === "ce_timeout" || p.reason === "timeout" ? ", out of time" : "") : "");
+  if (p.link) return "The opposite of a common question (similarity " + p.best_score + '), answered as "' + text(p.question) + '"' + timing;
+  return "Similarity " + p.best_score + (p.path === "llm" ? " (needs " + p.threshold + ")" : "") + (p.question ? ' to "' + text(p.question) + '"' : "") + timing;
 }
 
 function el(tag, cls, html) {
@@ -2615,11 +2629,18 @@ const P_REASON = {
   no_stored_answer: "no precomputed answer is stored for it yet", no_live_price: "there is no price for the current hour yet",
   timeout: "the embedding took too long", bad_embedding: "the embedding failed", llm_anchor: "it is one of the look-alike questions",
   skipped_intent: "that common question is not answered yet", disabled: "the pre-filter is switched off (PREFILTER)",
+  ce_not_entailed: "the cross-encoder does not find that the question means the same as the common question",
+  ce_contradiction_no_link: "the question contradicts the common question, but no opposite answer fits",
+  ce_timeout: "the cross-encoder took too long", ce_error: "the cross-encoder could not be reached",
+  ce_bad_response: "the cross-encoder gave an unreadable answer",
 };
-const pReason = (r) => P_REASON[r] || (r.startsWith("guard:") ? "the " + r.slice(6).replace("_", "-") + " guard disagrees"
+const pReason = (r) => P_REASON[r] || (r.startsWith("link_guard:") ? "the question is the opposite, but the opposite answer's " + r.slice(11).replace("_", "-") + " guard disagrees"
+  : r.startsWith("guard:") ? "the " + r.slice(6).replace("_", "-") + " guard disagrees"
   : r.startsWith("no_template_") ? "its answer has no " + (r.endsWith("sv") ? "Swedish" : "English") + " template"
   : r.startsWith("index_") ? "the example vectors are not built (" + r.slice(6).replace("_", " ") + ")"
-  : r.startsWith("unresolved") ? "its precomputed data is incomplete (" + r.slice(11) + ")" : r);
+  : r.startsWith("unresolved") ? "its precomputed data is incomplete (" + r.slice(11) + ")"
+  : r.startsWith("ce_http_") ? "the cross-encoder answered with an error (" + r.slice(8) + ")" : r);
+const cutOf = (c) => (c.ce ? c.ceCut : c.threshold);  // the similarity needed: the fixed cut with the cross-encoder, else SIMILARITY_THRESHOLD
 const TIMES = (t) => (t || [""]).map((x) => x ? x.replace("+", " + ") : "none").join(", ");
 let pChart = null, pConfig = null;
 
@@ -2630,10 +2651,14 @@ async function prefilterInfo() {
   $("ptiles").innerHTML =
     tile("Status", !d.config.enabled ? "Off" : d.index.ok ? "On" : "Off", !d.config.enabled ? "PREFILTER is off" : d.index.ok ? "answers common questions at once" :
       "vectors " + esc(String(d.index.reason).replace("_", " ")), "prefilter.js", d.index.ok && d.config.enabled ? "down" : "up") +
-    tile("Similarity threshold", String(d.config.threshold), "best score needed", "SIMILARITY_THRESHOLD") +
-    tile("Margin", String(d.config.margin), "lead over the next question", "MARGIN") +
+    (d.config.ce
+      ? tile("Similarity threshold", String(d.config.ceCut), "best score needed", "fixed in prefilter.js") +
+        tile("Cross-encoder", "On", "entailment ≥ " + d.config.ceEntail + ", contradiction ≥ " + d.config.ceContra + " for the opposite", "fixed in prefilter.js")
+      : tile("Similarity threshold", String(d.config.threshold), "best score needed", "SIMILARITY_THRESHOLD") +
+        tile("Margin", String(d.config.margin), "lead over the next question", "MARGIN")) +
     tile("Example vectors", String(d.index.vectors), answered.length + " questions, " + (d.index.dims || "–") + " dimensions", "intent-vectors.json") +
-    tile("Timeout", d.config.timeoutMs + " ms", "then the LLM answers", "PREFILTER_TIMEOUT_MS");
+    tile("Timeout", d.config.timeoutMs + " ms" + (d.config.ce ? " · " + d.config.budgetMs + " ms in all" : ""),
+      d.config.ce ? "embedding, then embedding + cross-encoder together; then the LLM answers" : "then the LLM answers", d.config.ce ? "PREFILTER_TIMEOUT_MS, PREFILTER_BUDGET_MS" : "PREFILTER_TIMEOUT_MS");
   $("pqs").innerHTML = "<tr><th>Question</th><th>Guards</th><th>Instant answer in</th><th>Phrasings</th></tr>" + d.questions.map((q) =>
     "<tr><td>" + esc(q.question) + '<div class="tool">' + esc(q.id) + "</div>" + (q.skip ? '<div class="qnote" style="margin: 4px 0 0">Not answered yet: goes to the LLM</div>' : "") +
     "</td><td>" + (q.skip ? "–" : '<span class="pill">polarity: ' + esc(q.polarity || "neutral") + '</span><span class="pill">times: ' + esc(TIMES(q.times)) + "</span>") +
@@ -2671,20 +2696,23 @@ function renderTrace(t, c) {
   const best = t.best, second = t.second;
   $("pverdict").className = "card verdict " + (hit ? "hit" : "llm");
   $("pverdict").innerHTML = hit
-    ? '<div class="big">Precomputed answer, no LLM</div><div class="muted">Matched "' + esc(t.scores.find((s) => s.id === t.intent).question) + '" with similarity ' +
-      best.score.toFixed(3) + " (threshold " + c.threshold + ")" + (t.path === "cache" ? ", an exact match of one of its phrasings" : "") + '.</div><div class="answer">' + md(t.answer) + "</div>"
+    ? '<div class="big">Precomputed answer, no LLM</div><div class="muted">' + (t.link
+      ? 'The question contradicts "' + esc(t.scores.find((s) => s.id === best.id).question) + '" (similarity ' + best.score.toFixed(3) + '), so it gets its opposite, "' +
+        esc(t.scores.find((s) => s.id === t.intent).question) + '"'
+      : 'Matched "' + esc(t.scores.find((s) => s.id === t.intent).question) + '" with similarity ' + best.score.toFixed(3) + " (threshold " + cutOf(c) + ")" +
+        (t.path === "cache" ? ", an exact match of one of its phrasings" : "")) + '.</div><div class="answer">' + md(t.answer) + "</div>"
     : '<div class="big">Goes to the LLM</div><div class="muted">Because ' + esc(pReason(t.reason)) + "." +
-      (best ? " Best match: " + esc(t.scores.find((s) => s.id === best.id)?.question || best.id) + " (" + best.score.toFixed(3) + ", threshold " + c.threshold + ")." : "") + "</div>";
+      (best ? " Best match: " + esc(t.scores.find((s) => s.id === best.id)?.question || best.id) + " (" + best.score.toFixed(3) + ", threshold " + cutOf(c) + ")." : "") + "</div>";
 
   // Similarity per common question, best first, with the threshold as a line.
   if (t.scores) {
     const s = t.scores;
     $("pchartbox").style.height = Math.max(220, s.length * 30 + 50) + "px";
-    const color = (x, i) => x.skip ? "rgba(168,160,149,.35)" : i === 0 && hit ? "#2e9e5b" : x.score >= c.threshold ? css("--accent") : "rgba(168,160,149,.7)";
+    const color = (x, i) => x.skip ? "rgba(168,160,149,.35)" : x.id === t.intent && hit ? "#2e9e5b" : x.score >= cutOf(c) ? css("--accent") : "rgba(168,160,149,.7)";
     const threshold = { id: "threshold", afterDatasetsDraw(chart) {
-      const x = chart.scales.x.getPixelForValue(c.threshold), { top, bottom } = chart.chartArea, g = chart.ctx;
+      const x = chart.scales.x.getPixelForValue(cutOf(c)), { top, bottom } = chart.chartArea, g = chart.ctx;
       g.save(); g.strokeStyle = "#d9822b"; g.setLineDash([5, 4]); g.lineWidth = 2; g.beginPath(); g.moveTo(x, top); g.lineTo(x, bottom); g.stroke();
-      g.setLineDash([]); g.fillStyle = "#d9822b"; g.font = "12px system-ui"; g.textAlign = "center"; g.fillText("threshold " + c.threshold, x, top - 6); g.restore();
+      g.setLineDash([]); g.fillStyle = "#d9822b"; g.font = "12px system-ui"; g.textAlign = "center"; g.fillText("threshold " + cutOf(c), x, top - 6); g.restore();
     } };
     if (pChart) pChart.destroy();
     pChart = new Chart($("pchart"), {
@@ -2715,14 +2743,21 @@ function renderTrace(t, c) {
   if (t.embed_ms != null) step(state(!t.slow), "Embed with bge-m3", t.embed_ms + " ms" + (t.slow ? ", slower than the " + c.timeoutMs + " ms timeout: the chat would ask the LLM" : " (timeout " + c.timeoutMs + " ms)"));
   else step(state(false), "Embed with bge-m3", esc(pReason(t.reason)));
   if (best) {
-    step(state(t.threshold_ok), "Threshold", esc(best.id) + " scores " + best.score.toFixed(3) + (t.threshold_ok ? " ≥ " : " < ") + c.threshold);
-    const gap = best.score - (second?.score ?? 0);
-    step(state(t.margin_ok), "Margin", "lead over " + esc(second?.id || "nothing") + ": " + gap.toFixed(3) + (t.margin_ok ? " ≥ " : " < ") + c.margin);
+    step(state(t.threshold_ok), "Threshold", esc(best.id) + " scores " + best.score.toFixed(3) + (t.threshold_ok ? " ≥ " : " < ") + cutOf(c));
+    if (!c.ce) {
+      const gap = best.score - (second?.score ?? 0);
+      step(state(t.margin_ok), "Margin", "lead over " + esc(second?.id || "nothing") + ": " + gap.toFixed(3) + (t.margin_ok ? " ≥ " : " < ") + c.margin);
+    }
     const isLLM = t.reason === "llm_anchor" || t.reason === "skipped_intent";
     if (isLLM && !stopped) step(state(false), "Common question", esc(pReason(t.reason)));
+    const x = t.cross_encoder;
+    if (x) step(state(hit || !t.reason?.startsWith("ce_")), "Cross-encoder", x.ms + " ms (pre-filter budget " + c.budgetMs + " ms) · " + x.intents.map((id, i) =>
+      esc(id) + (i ? " (opposite)" : "") + ": entailment " + x.scores[i].e.toFixed(3) + ", contradiction " + x.scores[i].c.toFixed(3)).join(" · ") +
+      (t.link ? " · contradicts " + esc(best.id) + ", so its opposite " + esc(t.intent) + " answers" : ""));
+    else if (c.ce && t.reason?.startsWith("ce_")) step(state(false), "Cross-encoder", esc(pReason(t.reason)));
     if (t.guards.length) {
       const ok = t.guards.every((g) => g.ok);
-      step(state(ok), "Keyword guards", '<div class="guards">' + t.guards.map((g) => '<span class="' + (g.ok ? "g-ok" : "g-fail") + '" title="' + esc(g.detail) + '">' +
+      step(state(ok), t.link ? "Keyword guards (time, number, why, follow-up)" : "Keyword guards", '<div class="guards">' + t.guards.map((g) => '<span class="' + (g.ok ? "g-ok" : "g-fail") + '" title="' + esc(g.detail) + '">' +
         (g.ok ? "✓ " : "✗ ") + esc(g.name.replace("_", "-")) + (g.ok ? "" : ": " + esc(g.detail)) + "</span>").join("") + "</div>");
     }
     if (t.reason && t.reason.startsWith("no_template_")) step(state(false), "Answer template", esc(pReason(t.reason)));
