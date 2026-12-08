@@ -50,7 +50,7 @@ import { ABSTAIN, CLARIFY, CLARIFY_AGAIN, COVERED, ZONE_WORD, chatZone, checkSco
 import { DEFAULT_ZONE, ZONE_IDS, ZONE_INFO, ensureZone, runZone, table, zoneOf } from "./zones.js";
 import { CIRCLE, DEFS, HAT, wizard } from "./mascot.js";
 import { SKY } from "./sky.js";
-import { ART, CAP, FILIGREE, GEARS, HAT_ICON, ORNAMENTS_LEFT, ORNAMENTS_RIGHT, PINE_LEFT, SANTA, SCROLL, SNOW_TOP, SWIRL, WAND } from "./decor.js";
+import { ART, CAP, FILIGREE, GEARS, HAT_ICON, SANTA, SCROLL, SNOW_TOP, SWIRL, WAND } from "./decor.js";
 import OG_IMAGE from "./og.jpg";  // the picture for link previews; wrangler.toml loads .jpg files as binary data
 
 // Cloudflare cron (wrangler.toml) -> GitHub workflows to start, with their inputs. Times are UTC.
@@ -1481,21 +1481,18 @@ ${BASE_CSS}
   .lights { position: absolute; left: 0; right: 0; top: calc(100% - 12px); height: 52px; pointer-events: none; background: url(/art/garland.webp) 0 0 / auto 100% repeat-x; }
   /* The navigation bar: a midnight band between double gold lines, the name in gold over a magic swirl, gilt buttons
      with filigree corners, a magic purple New chat with a wizard hat and a wand, and brass gears at the right end
-     (decor.js has the art). In December: a Santa-wizard emblem, pine and holly, snow, icicles, ornaments and lanterns. */
+     (decor.js has the art). In December: the painted bar on wide screens, a Santa-wizard emblem and snow on narrow ones. */
   header { background: linear-gradient(90deg, #b8862d, #f3d06b 50%, #b8862d) 0 2px / 100% 2px no-repeat, linear-gradient(90deg, #8a6418, #d4af37, #8a6418) 0 6px / 100% 1px no-repeat,
     linear-gradient(90deg, #b8862d, #f3d06b 50%, #b8862d) 0 calc(100% - 2px) / 100% 2px no-repeat, linear-gradient(90deg, #8a6418, #d4af37, #8a6418) 0 calc(100% - 6px) / 100% 1px no-repeat,
     linear-gradient(#13183d, #0b0e26); border-bottom: 0; box-shadow: 0 8px 26px rgba(0, 0, 0, .45); }
   header .bar { position: absolute; inset: 0; pointer-events: none; }
   header .bar > svg { position: absolute; }
-  .pine.left { left: -14px; top: -14px; width: 300px; }
-  .lantern { position: absolute; top: calc(100% + 4px); width: 30px; } .lantern:nth-of-type(1) { left: calc(284px + 3%); } .lantern:nth-of-type(2) { right: 9%; }
   /* The brass gears at the right end are the Settings button; Docs sits next to them and New chat at the left end. */
   .gearlink { position: absolute; right: -10px; top: -8px; width: 190px; z-index: 1; transition: filter .2s; }
   .gearlink svg { display: block; width: 100%; } .gearlink:hover, .gearlink:focus-visible { filter: drop-shadow(0 0 8px #f3d06b); outline: 0; }
   .xmas header .bar::before { content: ""; position: absolute; left: 0; right: 0; pointer-events: none; }
   .xmas header .bar::before { top: -4px; height: 40px; background: ${SNOW_TOP} 0 0 / 520px 40px repeat-x; }
   header .wrap { position: relative; }
-  .brand .orn { position: absolute; top: -4px; width: 150px; height: 64px; } .orn.left { right: calc(100% + 18px); } .orn.right { left: calc(100% + 18px); }
   .emblem { width: 46px; height: 46px; flex: none; filter: drop-shadow(0 0 8px rgba(79, 182, 255, .45)); }
   .xmas .brand .logo { display: none; }
   .name { position: relative; font: 700 26px/1 Cinzel, serif; letter-spacing: .08em; color: transparent; -webkit-background-clip: text; background-clip: text;
@@ -1529,7 +1526,7 @@ ${BASE_CSS}
   .xmas .wizard .coil { display: none; }
   form { position: relative; } form .deco .corner { width: 64px; left: -8px; top: -8px; }
   .xmas form::before { content: ""; position: absolute; left: 14px; right: 14px; top: -7px; height: 11px; pointer-events: none; background: ${CAP} 0 0 / 100% 100%; }
-  @media (max-width: 1099px) { .pine, .gearlink, .lantern, .forest, .brand .orn { display: none; } }
+  @media (max-width: 1099px) { .gearlink, .forest { display: none; } }
   @media (max-width: 560px) { header .wrap { grid-template-columns: auto 1fr auto; gap: 6px; } .brand { justify-self: center; gap: 6px; } header nav { gap: 6px; }
     .name { font-size: 15px; letter-spacing: .03em; } .emblem { width: 32px; height: 32px; } .swirl, #rules span, #new .ic { display: none; }
     :is(.gilt, .magic) { height: 36px; padding: 0 9px; } .gilt.icon { width: 36px; padding: 0; } }
@@ -1743,6 +1740,26 @@ ${BASE_CSS}
     header { margin-left: -284px; padding-left: 284px; } .wrap { max-width: 1000px; padding: 0 24px; }
     header .wrap { position: static; } header nav { display: contents; } header nav > :is(#new, #rules) { position: absolute; top: 13px; }
     #new { left: 150px; height: 38px; padding: 0 12px; font-size: 13px; } #rules { right: 150px; } #set { display: none; } }
+  /* December on wide screens: the painted bar (art/), its two ends and the name over a plain strip of the frame. Its
+     buttons are painted too, so New chat, Docs and Settings lie over them, see-through, and glow on hover. --u is one
+     pixel of the painting (456 high). */
+  .painted { display: none; }
+  @media (min-width: 1100px) {
+    .xmas header { --nh: 128px; --u: calc(var(--nh) / 456); height: var(--nh); background: url(/art/nav-fill.webp) 0 0 / auto 100% repeat-x; box-shadow: none; }
+    .xmas header::after, .xmas header :is(.bar, .brand, .lights), .xmas .gearlink svg { display: none; }
+    .xmas .painted { display: block; position: absolute; inset: 0; pointer-events: none; }
+    .painted img { position: absolute; top: 0; height: 100%; }
+    .painted .l { left: 0; mask-image: linear-gradient(90deg, #000 92%, transparent); }
+    .painted .c { left: 50%; translate: -50%; mask-image: linear-gradient(90deg, transparent, #000 6% 94%, transparent); }
+    .painted .r { right: 0; mask-image: linear-gradient(270deg, #000 94%, transparent); }
+    .xmas :is(#new, #rules, .gearlink) { position: absolute; z-index: 1; padding: 0; border: 0; border-radius: calc(30 * var(--u)); background: none; box-shadow: none;
+      transition: box-shadow .2s, background .2s; }
+    .xmas :is(#new, #rules) > *, .xmas :is(#new, #rules)::before { display: none; }
+    .xmas :is(#new, #rules, .gearlink):is(:hover, :focus-visible) { background: rgba(255, 236, 170, .08); box-shadow: 0 0 18px rgba(243, 208, 107, .55); outline: 0; filter: none; }
+    .xmas #new { left: calc(420 * var(--u)); top: calc(180 * var(--u)); width: calc(570 * var(--u)); height: calc(128 * var(--u)); }
+    .xmas #rules { right: calc(600 * var(--u)); top: calc(178 * var(--u)); width: calc(352 * var(--u)); height: calc(124 * var(--u)); border-radius: 999px; }
+    .xmas .gearlink { right: calc(418 * var(--u)); top: calc(172 * var(--u)); width: calc(134 * var(--u)); height: calc(136 * var(--u)); }
+    .xmas #side { top: 140px; } .xmas #vortex { top: 128px; } }
   @media (max-width: 1099px) { #side:not(.open) { display: none; } #sideBtn { display: inline-flex; }
     #side { padding: 10px; border: 1px solid var(--edge); border-radius: 18px; background: rgba(14, 12, 40, .96); backdrop-filter: blur(14px); } }
   /* The mage's moves (mascot.js has his parts): the newest answer's mage and the one on the welcome screen move. */
@@ -1816,13 +1833,13 @@ ${SKY}
   <div id="chats"></div>
   <button class="ghost" id="clear">Clear all chats</button>
 </aside>
-<header><div class="bar" aria-hidden="true">${PINE_LEFT}<img class="lantern xmas-only" src="/art/lantern.webp" alt=""><img class="lantern xmas-only" src="/art/lantern.webp" alt=""></div>
+<header><div class="bar" aria-hidden="true"></div><div class="painted"><img class="l" src="/art/nav-left.webp" alt=""><img class="c" src="/art/nav-centre.webp" alt="Electrosave"><img class="r" src="/art/nav-right.webp" alt=""></div>
 <a class="gearlink" href="/settings" aria-label="Settings" title="Settings">${GEARS}</a><div class="wrap">
   <button class="ghost" id="sideBtn" aria-label="Chats" title="Chats">{LIST}</button>
-  <div class="brand">${ORNAMENTS_LEFT}<span class="logo">${HAT}</span>${SANTA}<span class="name">Electrosave${SWIRL}</span>${ORNAMENTS_RIGHT}</div>
+  <div class="brand"><span class="logo">${HAT}</span>${SANTA}<span class="name">Electrosave${SWIRL}</span></div>
   <nav>
-    <button class="ghost gilt" id="rules">${SCROLL}<span>Docs</span></button>
-    <button class="ghost magic" id="new">${HAT_ICON}{PLUS}<span>New chat</span>${WAND}</button>
+    <button class="ghost gilt" id="rules" aria-label="Docs">${SCROLL}<span>Docs</span></button>
+    <button class="ghost magic" id="new" aria-label="New chat">${HAT_ICON}{PLUS}<span>New chat</span>${WAND}</button>
     <a class="icon gilt" id="set" href="/settings" aria-label="Settings" title="Settings">{GEAR}</a>
   </nav>
 </div><div class="lights xmas-only" aria-hidden="true"></div></header>
