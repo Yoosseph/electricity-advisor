@@ -93,7 +93,7 @@ test("compareRuns produces 2x2 disagreement counts, deterministic bootstrap 95% 
 
 test("replay evaluation suite passes all predeclared gates on the current codebase", async () => {
   const { report } = await runSuite({ mode: "replay" });
-  assert.equal(report.summary.total, 28);
+  assert.equal(report.summary.total, 32);
   assert.equal(report.summary.failed, 0, formatMarkdownReport(report));
   assert.equal(report.gates.all_passed, true);
   assert.equal(report.gates.decision, "PROMOTE_OR_KEEP");

@@ -27,7 +27,7 @@ const { answerFromCommonQuestions } = await import("../worker/src/prefilter.js")
 const { callTool } = await import("../worker/src/mcp.js");
 const { DEFAULT_ZONE } = await import("../worker/src/zones.js");
 const {
-  COMMON, SNAPSHOT_NOW_MS, SNAPSHOT_VECTORS, createSnapshotEnv, planReplayToolCall, synthesizeReplayAnswer,
+  COMMON, SNAPSHOT_NOW_MS, SNAPSHOT_VECTORS, createSnapshotEnv, planReplayToolCall, replayCrossEncoder, synthesizeReplayAnswer,
 } = await import("./fixture.mjs");
 const { aggregateReport, compareRuns, evaluateSteps, formatMarkdownReport } = await import("./scoring.mjs");
 
@@ -47,7 +47,7 @@ function gitCommit() {
 async function runReplayCase(testCase, { simulateBug = null } = {}) {
   const started = performance.now();
   const messages = [...(testCase.prior_messages || []), { role: "user", content: testCase.question }];
-  const env = createSnapshotEnv({ fault: testCase.fault || null });
+  const env = createSnapshotEnv({ fault: testCase.fault || null, ce: testCase.ce || null });
 
   // Step 1: Scope gate (real worker/src/scope.js)
   const scope = checkScope(testCase.question);
@@ -66,7 +66,16 @@ async function runReplayCase(testCase, { simulateBug = null } = {}) {
     // Step 2: Semantic pre-filter (real worker/src/prefilter.js) when Fast answers is on & default zone
     let answeredByPrefilter = false;
     if (testCase.reasoning === false && effectiveZone === DEFAULT_ZONE) {
-      const { text, ...decision } = await answerFromCommonQuestions(env, testCase.question, COMMON, SNAPSHOT_VECTORS, SNAPSHOT_NOW_MS);
+      // With the cross-encoder on, its calls get the recorded scores instead of the network (fixture.mjs).
+      const realFetch = globalThis.fetch;
+      if (env.CE_URL) globalThis.fetch = replayCrossEncoder;
+      let result;
+      try {
+        result = await answerFromCommonQuestions(env, testCase.question, COMMON, SNAPSHOT_VECTORS, SNAPSHOT_NOW_MS);
+      } finally {
+        globalThis.fetch = realFetch;
+      }
+      const { text, ...decision } = result;
       trace.prefilter = decision;
       if (text) {
         trace.answer = text;

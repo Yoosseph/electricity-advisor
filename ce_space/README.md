@@ -30,6 +30,16 @@ link to its opposite (`LINKS` in prefilter.js). Anything unsure goes to the LLM.
 
 ## Deploy
 
+The `ce-deploy` workflow (`.github/workflows/ce-deploy.yml`) deploys every change to `ce_space/` on `main` (README
+changes excepted), or on **Run workflow**: a new version with no traffic, a smoke test against it (a paraphrase must
+reach entailment 0.95, an opposite contradiction 0.8, a request without the key must be refused), then all traffic to
+it. If the build or the test fails, the running version keeps serving. Settings and `API_KEY` carry over between
+versions. It logs in to Google Cloud without a stored key (Workload Identity Federation): only this repository's `main`
+can act as the deploy-only service account `ce-deploy` (rights: deploy Cloud Run, run Cloud Build, write images and
+build sources). It needs the repository secrets `GCP_PROJECT`, `GCP_WIF_PROVIDER`, `GCP_DEPLOY_SA` and `CE_KEY`.
+
+The first deploy, or a manual one:
+
 ```sh
 gcloud run deploy ce-check --source ce_space --region europe-north1 \
   --cpu 4 --memory 8Gi --execution-environment gen2 --cpu-boost \

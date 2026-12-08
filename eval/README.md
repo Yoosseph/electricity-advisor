@@ -6,9 +6,9 @@ Fixed evaluation cases, per-boundary scoring, slice breakdowns, paired candidate
 
 | Path | Purpose |
 |---|---|
-| `eval/cases.json` | 28 fixed test cases (`data_revision: D1-2026-11-26`) with expected results declared before scoring across English & Swedish, `SE1`–`SE4`, confirmed prices, forecasts (day-1 interval + day-2 warning), history, weather, pre-filter guards, honest abstention, clarification, and DB outage handling. |
+| `eval/cases.json` | 32 fixed test cases (`data_revision: D1-2026-11-26`) with expected results declared before scoring across English & Swedish, `SE1`–`SE4`, confirmed prices, forecasts (day-1 interval + day-2 warning), history, weather, pre-filter guards, the cross-encoder check (same meaning, opposite via its link, unsure, timeout), honest abstention, clarification, and DB outage handling. |
 | `eval/gates.json` | Predeclared acceptance conditions (overall pass rate, minimum per-slice pass rate, per-step minimums, zero false-zero tool errors, p95 latency, trial stability). |
-| `eval/fixture.mjs` | Deterministic D1 + Workers AI snapshot backing the real `worker/src/scope.js`, `prefilter.js`, and `mcp.js`, plus optional regression simulators (`drop_zone_sv`, `wrong_tool`, `drop_interval`, `false_zero`). |
+| `eval/fixture.mjs` | Deterministic D1 + Workers AI snapshot backing the real `worker/src/scope.js`, `prefilter.js`, and `mcp.js`, the cross-encoder's real scores for the `cross_encoder` cases (recorded from ce-check, so no network or key in CI), plus optional regression simulators (`drop_zone_sv`, `wrong_tool`, `drop_interval`, `false_zero`). |
 | `eval/scoring.mjs` | Pure scoring, per-step failure attribution, slice aggregation, paired 2×2 disagreement matrix, seeded paired bootstrap 95% CI, multi-trial stability, and Markdown report formatting. |
 | `eval/run.mjs` | CLI runner for offline replay (`--mode replay`, default) and live end-to-end chat runs (`--mode live`). |
 

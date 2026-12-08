@@ -491,6 +491,64 @@
           "must_not_match": ["0\\.00|no prices were 0|SEK/kWh"]
         }
       }
+    },
+    {
+      "id": "ev-29",
+      "question": "Is right now a good time to use electricity?",
+      "language": "en",
+      "zone_slice": "SE3",
+      "category": "cross_encoder",
+      "reasoning": false,
+      "ce": "on",
+      "notes": "Cross-encoder on, recorded scores: same meaning as use_now (entailment 0.999 >= 0.95), so its precomputed answer.",
+      "expected": {
+        "scope": { "status": "ok", "zones": [], "effective_zone": "SE3" },
+        "prefilter": { "path": ["semantic", "cache"], "intent": "use_now" },
+        "answer": { "must_include_all": ["Fairly good"], "must_not_match": ["expensive"] }
+      }
+    },
+    {
+      "id": "ev-30",
+      "question": "Is now a bad time to use electricity?",
+      "language": "en",
+      "zone_slice": "SE3",
+      "category": "cross_encoder",
+      "reasoning": false,
+      "ce": "on",
+      "notes": "bge-m3 puts it next to use_now; the cross-encoder finds the opposite (contradiction 0.99 >= 0.8), so the linked opposite use_now_flip answers, never use_now.",
+      "expected": {
+        "scope": { "status": "ok", "zones": [], "effective_zone": "SE3" },
+        "prefilter": { "path": ["semantic", "cache"], "intent": "use_now_flip" },
+        "answer": { "must_include_all": ["Fairly expensive"], "must_not_match": ["Fairly good"] }
+      }
+    },
+    {
+      "id": "ev-31",
+      "question": "Is electricity used more right now than usual?",
+      "language": "en",
+      "zone_slice": "SE3",
+      "category": "cross_encoder",
+      "reasoning": false,
+      "ce": "on",
+      "notes": "Close to use_now by topic, but neither the same nor the opposite (entailment and contradiction both about 0.01): the LLM answers.",
+      "expected": {
+        "scope": { "status": "ok", "zones": [], "effective_zone": "SE3" },
+        "prefilter": { "path": "llm", "intent": null, "reason_pattern": "^ce_not_entailed$" }
+      }
+    },
+    {
+      "id": "ev-32",
+      "question": "Is right now a good time to use electricity?",
+      "language": "en",
+      "zone_slice": "SE3",
+      "category": "cross_encoder",
+      "reasoning": false,
+      "ce": "timeout",
+      "notes": "The cross-encoder never answers (cold or down): when the pre-filter's budget runs out, the LLM answers, never a guess.",
+      "expected": {
+        "scope": { "status": "ok", "zones": [], "effective_zone": "SE3" },
+        "prefilter": { "path": "llm", "intent": null, "reason_pattern": "^ce_timeout$" }
+      }
     }
   ]
 }

@@ -47,7 +47,7 @@ export function evaluateSteps(testCase, trace) {
   // 2. Semantic pre-filter (only checked when declared for this case)
   if (exp.prefilter) {
     const got = trace.prefilter || {};
-    const pathOk = got.path === exp.prefilter.path;
+    const pathOk = [].concat(exp.prefilter.path).includes(got.path);  // a list: any of them (cache: asked before)
     const intentOk = !("intent" in exp.prefilter) || (got.intent ?? null) === exp.prefilter.intent;
     const reasonOk = !exp.prefilter.reason_pattern || new RegExp(exp.prefilter.reason_pattern, "i").test(String(got.reason || ""));
     const pass = pathOk && intentOk && reasonOk;
