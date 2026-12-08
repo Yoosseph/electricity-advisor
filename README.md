@@ -14,9 +14,9 @@ A 20-second introduction for non-technical audiences ([electro_advisor_promo.mp4
 
 The chat on `/`, with sample data (the Christmas extras it shows in December are left out).
 
-The welcome screen: the electric mage, the quick questions on both sides, and today's price in every zone with an estimate of what a household pays, above a cheat sheet of what everyday things cost now and at the day's cheapest hour.
+The welcome screen: the electric mage, the quick questions on both sides, and today's price in every zone with an estimate of what a household pays, under how far ahead prices are confirmed and forecast.
 
-![Welcome screen: the mage, quick questions, today's prices with tax and fees, and the cost cheat sheet](docs/screenshots/welcome.jpg)
+![Welcome screen: the mage, quick questions, and today's prices with tax and fees](docs/screenshots/welcome.jpg)
 
 An answer, with the tools the model used and its prices coloured from cheap to dear:
 
