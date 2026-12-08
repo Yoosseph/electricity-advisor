@@ -164,9 +164,9 @@ export const SKY = `<canvas id="nebula" aria-hidden="true"></canvas><canvas id="
   // December: now and then Santa's sleigh and four reindeer fly across the sky, each way in turn, on a gentle arc: the
   // reindeer gallop one after another (leaping as they rise, tucked as they fall), golden reins run from Santa's hands
   // through their collars, the lantern flickers and gold dust trails behind. The first flight is 8 s after the page opens,
-  // then one every 40 to 70 s; the pictures load 3 s after the page opens. Lengths are in picture pixels (art/sleigh.webp,
-  // deer-leap.webp and deer-tuck.webp share one scale) times k; HOLD is where each is held: the sleigh by its middle, a
-  // reindeer by its collar.
+  // then one 2 to 5 s after the last; the pictures load 3 s after the page opens. Lengths are in picture pixels
+  // (art/sleigh.webp, deer-leap.webp and deer-tuck.webp share one scale) times k; HOLD is where each is held: the sleigh by
+  // its middle, a reindeer by its collar.
   const HOLD = [[180, 141], [200, 142], [164, 144]], GAP = 200, TEAM = 1200;  // collar to collar; lead's nose to sleigh's back
   let pics = null, ride = null, nextRide = performance.now() + 8000, rideDir = -1, dust = [];
   function fly(now, dt) {
@@ -189,7 +189,7 @@ export const SKY = `<canvas id="nebula" aria-hidden="true"></canvas><canvas id="
       ride = { born: now, dir: rideDir = -rideDir, k, y: h * rand(.2, .34), life: 6000 + (w + TEAM * k) * 3 };
     }
     const { born, dir, k, y, life } = ride, t = (now - born) / life;
-    if (t > 1) { ride = null; nextRide = now + rand(40000, 70000); return; }
+    if (t > 1) { ride = null; nextRide = now + rand(2000, 5000); return; }
     const lead = dir > 0 ? (w + TEAM * k) * t - 60 * k : w + 60 * k - (w + TEAM * k) * t;  // the lead reindeer's collar
     const lift = (x) => y - h * .05 * Math.sin(Math.PI * Math.min(1, Math.max(0, x / w))) + 30 * k * Math.sin(x / 160);
     // Where a picture held lag behind the lead goes: x, y (raised by bob) and its tilt along the arc.
