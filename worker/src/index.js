@@ -297,11 +297,10 @@ async function forecasts(env, zone) {
   }
 }
 
-// The chat's LLMs, picked in the chat: Nemotron (NVIDIA's Chat Completions API) or one of the OpenAI models in OpenAI's
-// free daily usage (with data sharing on), grouped by their daily token limit. OpenAI's newer models only call tools
-// through the Responses API, so they have their own loop (respondOpenAI).
+// The chat's LLMs, picked in the chat: Nemotron (NVIDIA's Chat Completions API) or one of the small OpenAI models in
+// OpenAI's free daily usage (2.5M tokens a day, with data sharing on). OpenAI's newer models only call tools through the
+// Responses API, so they have their own loop (respondOpenAI).
 const OPENAI_MODELS = {
-  "OpenAI · 250k free tokens/day": ["gpt-5.4", "gpt-5.2", "gpt-5.1", "gpt-5", "gpt-4.1", "gpt-4o", "o3"],
   "OpenAI mini · 2.5M free tokens/day": ["gpt-5.4-mini", "gpt-5.4-nano", "gpt-5-mini", "gpt-5-nano", "gpt-4.1-mini",
     "gpt-4o-mini", "o3-mini", "o4-mini"],
 };
