@@ -1613,12 +1613,12 @@ ${BASE_CSS}
     background: linear-gradient(160deg, color-mix(in srgb, var(--c) 38%, transparent), color-mix(in srgb, var(--c) 8%, transparent)); }
   .chips b svg { filter: drop-shadow(0 0 4px currentColor); }
   .chips .wide { grid-column: 1 / -1; }
-  /* Wide screens: the quick questions stand in the empty space left and right of the welcome screen, so it needs no
-     scrolling. --side is their width: what is left between the chat list (284px) and the page (952px), less some room. */
+  /* Wide screens: the quick questions stay fixed in the empty space left and right of the page, centred in it, while the
+     chat scrolls. --side is their width: the space between the chat list (284px) and the page (952px), less some room. */
   @media (min-width: 1670px) {
-    #welcome { position: relative; --side: min(260px, calc((100vw - 1236px) / 2 - 36px)); }
-    .chips { position: absolute; top: 40px; left: calc(-16px - var(--side)); right: calc(-16px - var(--side)); margin: 0;
-      grid-template-columns: var(--side) 1fr var(--side); grid-auto-flow: row dense; gap: 14px 0; pointer-events: none; }
+    .chips { --side: min(260px, calc((100vw - 1236px) / 2 - 36px)); position: fixed; z-index: 2; top: 50%; left: 284px; right: 0; margin: 0;
+      translate: 0 -50%; padding: 0 calc(((100vw - 1236px) / 2 - var(--side)) / 2); grid-template-columns: var(--side) 1fr var(--side);
+      grid-auto-flow: row dense; gap: 14px 0; pointer-events: none; }
     .chips button { pointer-events: auto; font-size: 13.5px; } .chips button:nth-child(odd) { grid-column: 1; } .chips button:nth-child(even) { grid-column: 3; } }
   .until { display: inline-block; margin: 18px 0 0; padding: 8px 14px; border: 1px solid rgba(255, 107, 139, .35); border-radius: 10px;
     background: rgba(255, 107, 139, .08); font-size: 13.5px; color: #ffb3c1; }
