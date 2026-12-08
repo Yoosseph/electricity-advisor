@@ -1,6 +1,7 @@
 // Chat, dashboard + API for the hourly data of each covered bidding zone in D1 (pipeline/bidding_zones.json, zones.js).
 // Every data route below takes ?zone=SE1|SE2|SE3|SE4 (default SE3, whose tables are the original ones); the settings pages too.
 //   GET  /                                     chat for customers
+//   GET  /og.jpg                               the picture shown when a link to the site is shared
 //   GET  /settings                             dashboard
 //   GET  /settings/data?days=N|all             CSV view of the data
 //   GET  /settings/docs                        how to use the API
@@ -48,6 +49,7 @@ import { ABSTAIN, CLARIFY, CLARIFY_AGAIN, COVERED, ZONE_WORD, chatZone, checkSco
 import { DEFAULT_ZONE, ZONE_IDS, ZONE_INFO, ensureZone, runZone, table, zoneOf } from "./zones.js";
 import { CIRCLE, DEFS, HAT, wizard } from "./mascot.js";
 import { SKY } from "./sky.js";
+import OG_IMAGE from "./og.jpg";  // the picture for link previews; wrangler.toml loads .jpg files as binary data
 
 // Cloudflare cron (wrangler.toml) -> GitHub workflows to start, with their inputs. Times are UTC.
 const SCHEDULE = {
@@ -71,7 +73,7 @@ const FAVICON = '<link rel="icon" href="data:image/svg+xml,' + encodeURIComponen
   '<ellipse cx="16" cy="25" rx="11.5" ry="3.2" fill="#3d2fae"/><path d="M17.6 10.5 14.4 17h2.8l-1.4 5 4.6-7.4h-2.8z" fill="#f5b83d"/></svg>') + '">';
 
 const PAGES = {
-  "/": () => CHAT_PAGE.replace("{LLM_OPTIONS}", llmOptions()),
+  "/": (url) => CHAT_PAGE.replace("{LLM_OPTIONS}", llmOptions()).replaceAll("{ORIGIN}", url.origin),
   "/settings": () => PAGE,
   "/settings/data": () => DATA_PAGE,
   "/settings/docs": (url) => DOCS_PAGE.replaceAll("{SITE}", url.origin).replace("{ZONE_LIST}", ZONE_IDS.map((z) => `<code>${z}</code>`).join(" or ")),
@@ -145,6 +147,7 @@ async function route(req, env) {
   const url = new URL(req.url);
   if (url.pathname === "/health") { const h = await health(env); return json(h.body, h.status); }
   if (url.pathname === "/version") return json(await version(env, BUNDLE));
+  if (url.pathname === "/og.jpg") return new Response(OG_IMAGE, { headers: { "content-type": "image/jpeg", "cache-control": "public, max-age=86400" } });
   if (url.pathname in MOVED) return Response.redirect(url.origin + MOVED[url.pathname] + url.search, 301);
   if (url.pathname in PAGES) return new Response(page(url), { headers: { "content-type": "text/html; charset=utf-8" } });
   if (url.pathname === "/api/chat" && req.method === "POST") return chat(req, env);
@@ -1422,6 +1425,13 @@ const CHAT_PAGE = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Electrosave · Electricity prices in {COVERED}</title>
+<meta name="description" content="Ask an electric wizard when electricity is cheapest in Sweden: today's prices in SE1–SE4, what everyday things cost, and forecasts for tomorrow.">
+<meta property="og:type" content="website"><meta property="og:site_name" content="Electrosave"><meta property="og:url" content="{ORIGIN}/">
+<meta property="og:title" content="Electrosave · When is electricity cheapest?">
+<meta property="og:description" content="Ask an electric wizard when electricity is cheapest in Sweden: today's prices in SE1–SE4, what everyday things cost, and forecasts for tomorrow.">
+<meta property="og:image" content="{ORIGIN}/og.jpg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Electrosave's chat: the electric mage, today's electricity prices in Sweden's four zones and quick questions">
+<meta name="twitter:card" content="summary_large_image"><meta name="theme-color" content="#0b0a1f">
 <script>if (new Date().getMonth() === 11) document.documentElement.classList.add("xmas");  // Christmas extras in December</script>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600;700&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet">
@@ -1612,16 +1622,17 @@ ${BASE_CSS}
   .chips b { display: grid; place-items: center; width: 40px; height: 40px; flex: none; color: var(--c); clip-path: polygon(25% 4%, 75% 4%, 100% 50%, 75% 96%, 25% 96%, 0 50%);
     background: linear-gradient(160deg, color-mix(in srgb, var(--c) 38%, transparent), color-mix(in srgb, var(--c) 8%, transparent)); }
   .chips b svg { filter: drop-shadow(0 0 4px currentColor); }
-  .chips .wide { grid-column: 1 / -1; }
   /* Wide screens: the quick questions stay fixed at the bottom of the empty space left and right of the page while the
-     chat scrolls, both columns ending level with the input box. --side is their width: the space between the chat list
+     chat scrolls, both columns ending level with the input box: the first eight (cheap times, using electricity) on the
+     left, the other eight (prices, the forecast) on the right. --side is their width: the space between the chat list
      (284px) and the page (952px), less some room. */
-  @media (min-width: 1670px) {
+  @media (min-width: 1670px) and (min-height: 760px) {
     .chips { --side: min(260px, calc((100vw - 1236px) / 2 - 36px)); position: fixed; z-index: 2; bottom: 20px; left: 284px; right: 0; margin: 0;
       padding: 0 calc(((100vw - 1236px) / 2 - var(--side)) / 2); grid-template-columns: var(--side) 1fr var(--side); grid-auto-flow: row dense;
-      gap: 14px 0; pointer-events: none; }
-    .chips button { pointer-events: auto; font-size: 13.5px; } .chips button:nth-child(odd) { grid-column: 1; } .chips button:nth-child(even) { grid-column: 3; }
-    .xmas .chips button:nth-child(2) { grid-row: 2; } .xmas .chips button:nth-child(4) { grid-row: 3; } }
+      gap: 8px 0; pointer-events: none; }
+    .chips button { pointer-events: auto; gap: 10px; padding: 8px 12px; border-radius: 12px; font-size: 13px; }
+    .chips button b { width: 28px; height: 28px; } .chips button b svg { width: 15px; height: 15px; }
+    .chips button:nth-child(-n+8) { grid-column: 1; } .chips button:nth-child(n+9) { grid-column: 3; } }
   .until { display: inline-block; margin: 18px 0 0; padding: 8px 14px; border: 1px solid rgba(255, 107, 139, .35); border-radius: 10px;
     background: rgba(255, 107, 139, .08); font-size: 13.5px; color: #ffb3c1; }
   /* The input row. */
@@ -1782,11 +1793,22 @@ ${SKY}
       </div>
     </section>
     <div class="chips">
+      <button style="--c: var(--green)"><b>{MOON}</b>When is electricity cheapest today?</button>
+      <button style="--c: var(--green)"><b>{MOON}</b>When is electricity cheapest tonight?</button>
       <button style="--c: var(--green)"><b>{MOON}</b>When is electricity cheapest tomorrow?</button>
-      <button style="--c: var(--gold)"><b>{BOLT}</b>What does electricity cost right now?</button>
-      <button style="--c: var(--arcane)"><b>{CHART}</b>What is the price forecast for the next 24 hours?</button>
+      <button style="--c: var(--green)"><b>{MOON}</b>When is the electricity price most expensive?</button>
       <button style="--c: var(--spark)"><b>{PLUG}</b>When should I charge my car tonight?</button>
-      <button class="wide xmas-only" style="--c: var(--rose)"><b>{STAR}</b>When is electricity cheapest tomorrow for baking pepparkakor?</button>
+      <button style="--c: var(--spark)"><b>{PLUG}</b>Should I charge my car tonight or wait until tomorrow?</button>
+      <button style="--c: var(--spark)"><b>{PLUG}</b>When should I run the dishwasher?</button>
+      <button style="--c: var(--spark)"><b>{PLUG}</b>Is now a good time to use electricity?</button>
+      <button style="--c: var(--gold)"><b>{BOLT}</b>What does electricity cost right now?</button>
+      <button style="--c: var(--gold)"><b>{BOLT}</b>What does electricity cost today?</button>
+      <button style="--c: var(--gold)"><b>{BOLT}</b>What will electricity cost tomorrow?</button>
+      <button style="--c: var(--gold)"><b>{BOLT}</b>Does the price include VAT and fees?</button>
+      <button style="--c: var(--arcane)"><b>{CHART}</b>What is the price forecast for the next 24 hours?</button>
+      <button style="--c: var(--arcane)"><b>{CHART}</b>Will electricity be cheaper tomorrow than today?</button>
+      <button style="--c: var(--arcane)"><b>{CHART}</b>How does the energy forecast look?</button>
+      <button style="--c: var(--arcane)"><b>{CHART}</b>Are tomorrow's electricity prices published yet?</button>
     </div>
     <p class="until" id="until" hidden></p>
   </div>
@@ -1907,6 +1929,7 @@ async function ask(content) {
   const note = similarityNote(pre);
   const meta = (pre && pre.path !== "llm" ? "Precomputed in " : "Thought for ") + ((Date.now() - started) / 1000).toFixed(1) + " s" + (note ? " · " + note : "");
   bot.querySelector(".body").append(el("div", "meta", meta));
+  scroll();
   messages.push({ role: "assistant", content: reply, meta });
   save();
   busy = false;
@@ -2439,7 +2462,6 @@ text.focus();
   .replaceAll("{MOON}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>')
   .replaceAll("{CHART}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"/></svg>')
   .replaceAll("{PLUG}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0zM12 18v4"/></svg>')
-  .replaceAll("{STAR}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="m12 2 2.6 6.9 7.4.4-5.8 4.6 2 7.1-6.2-4-6.2 4 2-7.1L2 9.3l7.4-.4z"/></svg>');
 
 const FORECASTS_PAGE = `<!doctype html>
 <html lang="en">

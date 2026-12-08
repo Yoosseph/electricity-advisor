@@ -2,6 +2,11 @@ name = "electricity-advisor"
 main = "src/index.js"
 compatibility_date = "2025-10-01"
 
+# src/og.jpg, the picture shown when a link to the site is shared, is bundled as binary data.
+[[rules]]
+type = "Data"
+globs = ["**/*.jpg"]
+
 [[d1_databases]]
 binding = "DB"
 database_name = "electricity-advisor"
