@@ -433,6 +433,24 @@ def cheapest_tonight(df, model, now):
     return cheapest_in(d, model, f"Tonight ({hhmm(start)} to {hhmm(end)})")
 
 
+def most_expensive_tonight(df, model, now):
+    """The opposite of cheapest_tonight: the priciest hour and 3-hour block tonight."""
+    start, end = night(now)
+    d = between(df, start, end)
+    if d.empty:
+        return f"There are no prices for tonight ({local(start)} to {local(end)}) yet.", {"hours": 0}
+    ranked = d.sort_values("price", ascending=False, kind="stable")
+    w = priciest_window(d, 3)
+    data = {"from": local(d.index[0]), "to": local(d.index[-1] + pd.Timedelta(hours=1)), **source(d, model), **stats(d),
+            "most_expensive_hours": hours_list(ranked.head(3)), "most_expensive_3h": w}
+    t = ranked.index[0]
+    text = (f"Tonight ({hhmm(start)} to {hhmm(end)}) electricity is most expensive at **{hhmm(t)}-{hhmm(t + pd.Timedelta(hours=1))}**, "
+            f"**{r4(ranked['price'].iloc[0])} SEK/kWh** (average {data['mean']}).")
+    if w:
+        text += f" The priciest 3-hour block is {span(w)}, averaging {w['mean']} SEK/kWh."
+    return text + md_note(d, model), data
+
+
 def price_today(df, model, now):
     day = swedish_date(now)
     d = between(df, day_start(day), day_start(swedish_date(now, 1)))
@@ -474,25 +492,40 @@ def tomorrow_vs_today(df, model, now):
     return text + md_note(pd.concat([a, b]), model), data
 
 
-def use_now(df, model, now):
+def use_now(df, model, now, flip=False):
+    """Is now a good time to use electricity? flip: the same facts for "is electricity expensive right now?"."""
     rest = between(df, now, day_start(swedish_date(now, 1)))
     if now not in df.index:
         return f"There is no price for the current hour ({local(now)}) yet.", {"hour": local(now)}
     p, s = r4(df.at[now, "price"]), stats(rest)
-    lo = rest["price"].idxmin()
+    lo, hi = rest["price"].idxmin(), rest["price"].idxmax()
     rank = int((rest["price"] < p).sum()) + 1
     data = {"hour": local(now), "price": p, "rest_of_today": s, "rank": rank}
-    if lo == now:
+    cheapest = f"the cheapest hour left today is {hhmm(lo)} at {r4(rest.at[lo, 'price'])}"
+    if flip:
+        if hi == now and len(rest) > 1:
+            text = "**Yes**: this is the most expensive hour left today; " + cheapest
+        elif p > s["mean"]:
+            text = "**Fairly expensive**: above the average of the hours left today; " + cheapest
+        elif lo == now:
+            text = "**No**: this is the cheapest hour left today"
+        else:
+            text = "**No**: at or below the average of the hours left today; " + cheapest
+    elif lo == now:
         text = "**Yes**: this is the cheapest hour left today"
     elif p <= s["mean"]:
-        text = f"**Fairly good**: the cheapest hour left today is {hhmm(lo)} at {r4(rest.at[lo, 'price'])}"
+        text = "**Fairly good**: " + cheapest
     else:
-        text = f"**Better to wait if you can**: the cheapest hour left today is {hhmm(lo)} at {r4(rest.at[lo, 'price'])}"
+        text = "**Better to wait if you can**: " + cheapest
     text += f". Right now ({hhmm(now)}-{hhmm(now + pd.Timedelta(hours=1))}) electricity costs {p} SEK/kWh"
     if len(rest) > 1:
         text += f", number {rank} of the {len(rest)} hours left today from the cheapest, against an average of {s['mean']}"
     text += "."
     return text + md_note(rest, model), data
+
+
+def use_now_flip(df, model, now):
+    return use_now(df, model, now, flip=True)
 
 
 def run_appliance(df, model, now):
@@ -551,7 +584,11 @@ ANSWERS = {"cheapest_tomorrow": cheapest_tomorrow, "price_now": price_now, "fore
            "cheapest_today": cheapest_today, "cheapest_tonight": cheapest_tonight, "price_today": price_today,
            "price_tomorrow": price_tomorrow, "tomorrow_vs_today": tomorrow_vs_today, "use_now": use_now,
            "run_appliance": run_appliance, "tomorrow_published": tomorrow_published, "weather_tomorrow": weather_tomorrow,
-           "help": help_text, "price_includes": price_includes}
+           "help": help_text, "price_includes": price_includes,
+           # the opposites the chat's cross-encoder links to (worker/src/prefilter.js LINKS); "is tomorrow more expensive?"
+           # gets the same answer as "will tomorrow be cheaper?", which says which way it goes
+           "most_expensive_tonight": most_expensive_tonight, "use_now_flip": use_now_flip,
+           "tomorrow_vs_today_flip": tomorrow_vs_today}
 
 
 def answer_all(now=None):

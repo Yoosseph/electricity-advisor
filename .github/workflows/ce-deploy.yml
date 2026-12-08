@@ -1,0 +1,74 @@
+name: ce-deploy
+
+# Gated release of the cross-encoder (ce_space/) on Google Cloud Run, service ce-check.
+#   1. build + deploy  a new revision from ce_space/ with no traffic, reachable only at its own "candidate" URL.
+#                      Settings (CPU, memory, API_KEY, instances) carry over from the running revision.
+#   2. smoke test      the candidate must answer /check: an obvious paraphrase entails, an obvious opposite contradicts.
+#                      If not, the run fails and the old revision keeps serving; the Worker is never affected.
+#   3. switch          all traffic to the new revision. The service URL stays the same, so the Worker's CE_URL and
+#                      CE_KEY secrets never change.
+# Runs on every push to main that changes ce_space/, or manually with Run workflow.
+# Logs in without a stored Google key (Workload Identity Federation): only this repository's main branch can use the
+# deploy-only service account. Needs the repository secrets GCP_PROJECT, GCP_WIF_PROVIDER, GCP_DEPLOY_SA and CE_KEY
+# (the same key as the service's API_KEY, for the smoke test). Secrets, not variables, so the public logs hide them;
+# the service's address is hidden from the logs too.
+on:
+  push:
+    branches: [main]
+    paths: [ce_space/**, "!ce_space/**/*.md", .github/workflows/ce-deploy.yml]   # a README change needs no rebuild
+  workflow_dispatch:
+
+concurrency:
+  group: ce-deploy
+  cancel-in-progress: false
+
+env:
+  REGION: europe-north1
+  SERVICE: ce-check
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write   # lets the job ask GitHub for a login token for Google Cloud
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          project_id: ${{ secrets.GCP_PROJECT }}
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOY_SA }}
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Hide the service address from the logs
+        env:
+          PROVIDER: ${{ secrets.GCP_WIF_PROVIDER }}
+        run: |
+          number=$(echo "$PROVIDER" | cut -d/ -f2)
+          url=$(gcloud run services describe "$SERVICE" --region "$REGION" --format="value(status.url)")
+          hash=$(echo "$url" | sed -E 's#https://ce-check-([^.]+)\..*#\1#')
+          echo "::add-mask::$number"
+          echo "::add-mask::$hash"
+
+      - name: Build and deploy with no traffic
+        run: gcloud run deploy "$SERVICE" --source ce_space --region "$REGION" --no-traffic --tag candidate --quiet
+
+      - name: Smoke test the candidate
+        env:
+          CE_KEY: ${{ secrets.CE_KEY }}
+        run: |
+          url=$(gcloud run services describe "$SERVICE" --region "$REGION" --format=json \
+                | python3 -c "import json,sys; print([t['url'] for t in json.load(sys.stdin)['status']['traffic'] if t.get('tag') == 'candidate'][0])")
+          # A paraphrase must pass the Worker's entailment cut (0.95), an opposite its contradiction cut (0.8)
+          body='{"question": "When is electricity cheapest tonight?", "texts": ["At what time tonight is electricity cheapest?", "When is electricity most expensive tonight?"]}'
+          out=$(curl -sf --max-time 120 "$url/check" -H "content-type: application/json" -H "x-api-key: $CE_KEY" -d "$body")
+          echo "$out"
+          echo "$out" | python3 -c "import json,sys; s=json.load(sys.stdin)['scores']; sys.exit(0 if s[0]['e'] >= 0.95 and s[1]['c'] >= 0.8 else 1)"
+          test "$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 "$url/check" -H "content-type: application/json" -d "$body")" = 401   # no key: refused
+
+      - name: Switch traffic to the new revision
+        run: |
+          gcloud run services update-traffic "$SERVICE" --region "$REGION" --to-latest --quiet
+          gcloud run services update-traffic "$SERVICE" --region "$REGION" --remove-tags candidate --quiet

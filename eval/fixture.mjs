@@ -1,7 +1,7 @@
 // Deterministic D1 + Workers AI snapshot (data_revision D1-2026-11-26) for offline multi-step replay.
 // Every case runs against the exact same data revision, using the real worker/src/scope.js, prefilter.js and mcp.js.
 import { readFileSync } from "node:fs";
-import { MODEL, embeddedTexts, textsHash } from "../worker/src/prefilter.js";
+import { MODEL, embeddedTexts, normalizeQuery, textsHash } from "../worker/src/prefilter.js";
 
 const readJson = (rel) => JSON.parse(readFileSync(new URL(rel, import.meta.url), "utf8"));
 export const COMMON = readJson("../pipeline/common_questions.json");
@@ -31,6 +31,35 @@ export function buildSnapshotVectors(common = COMMON) {
 
 export const SNAPSHOT_VECTORS = buildSnapshotVectors();
 
+// The cross-encoder cases: bge-m3 puts each of these next to use_now (it measures topic, not meaning), and the
+// cross-encoder's real scores for the question against use_now's question decide. Recorded from the deployed ce-check
+// (xlm-roberta-large-xnli, Hugging Face revision b44a23f) on 2026-12-08; the model is pinned, so they do not drift.
+const CE_SCORES = {
+  "Is right now a good time to use electricity?": { e: 0.9988, c: 0.0006 },  // same meaning
+  "Is now a bad time to use electricity?": { e: 0.003, c: 0.9911 },           // the opposite
+  "Is electricity used more right now than usual?": { e: 0.0033, c: 0.0108 }, // neither
+};
+const CE_TEXT = "Is now a good time to use electricity?";
+const CE_QUERIES = Object.fromEntries(Object.keys(CE_SCORES).map((q) => [normalizeQuery(q), "use_now"]));  // as embedded
+
+// Stands in for fetch to the cross-encoder (crossEncode in prefilter.js): the recorded scores, no network. A pair that
+// was never recorded fails loudly instead of guessing. The host ce-timeout.replay never answers, so the pre-filter's
+// budget runs out, as when Cloud Run is cold or down.
+export async function replayCrossEncoder(url, { body, signal } = {}) {
+  if (String(url).startsWith("https://ce-timeout.replay")) {
+    return new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new Error("aborted"))));
+  }
+  const { question, texts } = JSON.parse(body);
+  const scores = texts.map((t) => {
+    if (t !== CE_TEXT || !CE_SCORES[question]) {
+      console.error(`no recorded cross-encoder score for "${question}" vs "${t}": record it from ce-check`);
+      throw new Error("unrecorded pair");
+    }
+    return CE_SCORES[question];
+  });
+  return { ok: true, status: 200, json: async () => ({ scores }) };
+}
+
 // Deterministic embedder for replay: maps known queries to a matching axis or orthogonal noise.
 export function fakeEmbedder(vectors = SNAPSHOT_VECTORS) {
   const byText = new Map(vectors.vectors.map((x) => [x.text, x.vector]));
@@ -46,6 +75,7 @@ export function fakeEmbedder(vectors = SNAPSHOT_VECTORS) {
     async run(_model, { text }) {
       const q = String(text?.[0] || "").toLowerCase();
       if (byText.has(q)) return { data: [byText.get(q)] };
+      if (CE_QUERIES[q]) return { data: [axisOf(CE_QUERIES[q])] };
       if (/cheapest.*block|billigast.*timm/.test(q)) return { data: [axisOf("cheapest_tomorrow")] };
       if (/why.*expensive|varför.*dyr/.test(q)) return { data: [axisOf("most_expensive")] };
       if (/price.*right now|kostar.*nu/.test(q)) return { data: [axisOf("price_now")] };
@@ -173,10 +203,19 @@ const COMMON_ANSWER_ROWS = {
     answer: "Right now electricity costs 0.8765 SEK/kWh.",
     data: JSON.stringify({ current_hour: { time: "2026-11-26 15:00", price: 0.8765, kind: "confirmed" } }),
   },
+  use_now: {
+    id: "use_now", hour: SNAPSHOT_HOUR_UTC, computed_at: SNAPSHOT_NOW_UTC, data: "{}",
+    answer: "**Fairly good**: 0.8765 SEK/kWh now is close to today's average of 0.785.",
+  },
+  use_now_flip: {
+    id: "use_now_flip", hour: SNAPSHOT_HOUR_UTC, computed_at: SNAPSHOT_NOW_UTC, data: "{}",
+    answer: "**Fairly expensive**: 0.8765 SEK/kWh now is above today's average of 0.785.",
+  },
 };
 
 // Mock D1 matching all SQL queries issued by worker/src/mcp.js, prefilter.js, and zones.js.
-export function createSnapshotEnv({ fault = null } = {}) {
+// ce: "on" turns the cross-encoder on (answered by replayCrossEncoder), "timeout" makes it never answer.
+export function createSnapshotEnv({ fault = null, ce = null } = {}) {
   const DB = {
     async batch(stmts) {
       if (fault === "db_down") throw new Error("D1 database unavailable: connection refused");
@@ -262,6 +301,8 @@ export function createSnapshotEnv({ fault = null } = {}) {
     PREFILTER_TIMEOUT_MS: "300",
     PREFILTER: "on",
     GIT_SHA: "replay-snapshot",
+    ...(ce && { CE_URL: ce === "timeout" ? "https://ce-timeout.replay" : "https://ce.replay", CE_KEY: "replay",
+      PREFILTER_BUDGET_MS: ce === "timeout" ? "50" : "800" }),
   };
 }
 
