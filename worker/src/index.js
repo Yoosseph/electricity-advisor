@@ -137,6 +137,26 @@ const ZONE_PICKER = `<script>
 })();
 </script>`;
 
+// Why the semantic pre-filter left a question to the model, in words: in the scripts of the chat page (the note under an
+// answer) and of the pre-filter tab.
+const P_REASON_JS = `const P_REASON = {
+  below_threshold: "the similarity is below the threshold", margin: "two common questions score too close to tell apart",
+  stale_answer: "the precomputed answer is from the previous hour (refreshed in the first minutes of each hour)",
+  no_stored_answer: "no precomputed answer is stored for it yet", no_live_price: "there is no price for the current hour yet",
+  timeout: "the embedding took too long", bad_embedding: "the embedding failed", llm_anchor: "it is one of the look-alike questions",
+  skipped_intent: "that common question is not answered yet", disabled: "the pre-filter is switched off (PREFILTER)",
+  ce_not_entailed: "the cross-encoder does not find that the question means the same as the common question",
+  ce_contradiction_no_link: "the question contradicts the common question, but no opposite answer fits",
+  ce_timeout: "the cross-encoder took too long", ce_error: "the cross-encoder could not be reached",
+  ce_bad_response: "the cross-encoder gave an unreadable answer",
+};
+const pReason = (r) => P_REASON[r] || (r.startsWith("link_guard:") ? "the question is the opposite, but the opposite answer's " + r.slice(11).replace("_", "-") + " guard disagrees"
+  : r.startsWith("guard:") ? "the " + r.slice(6).replace("_", "-") + " guard disagrees"
+  : r.startsWith("no_template_") ? "its answer has no " + (r.endsWith("sv") ? "Swedish" : "English") + " template"
+  : r.startsWith("index_") ? "the example vectors are not built (" + r.slice(6).replace("_", " ") + ")"
+  : r.startsWith("unresolved") ? "its precomputed data is incomplete (" + r.slice(11) + ")"
+  : r.startsWith("ce_http_") ? "the cross-encoder answered with an error (" + r.slice(8) + ")" : r);`;
+
 // Revisions fixed at build time, reported by /version.
 const BUNDLE = {
   common_questions: { version: COMMON.version, hash: textsHash(COMMON) },
@@ -1936,8 +1956,11 @@ const STEP = {
   get_history: (a) => ["Looked up " + (a.measures || ["price"]).join(", ") + " for " + a.from + (a.to && a.to !== a.from ? " to " + a.to : ""), "var(--gold)"],
 };
 
+${P_REASON_JS}
+
 // The semantic pre-filter's decision ({"prefilter"} from /api/chat), shown under every answer: how similar the question
-// was to the closest common question, and the threshold when the model answered instead.
+// was to the closest common question, and when the model answered instead, the similarity needed or why not. The closest
+// can be a look-alike question (llm_anchors in common_questions.json), which always goes to the model.
 function similarityNote(p) {
   if (p && p.best_score == null && p.reason === "timeout" && p.ms != null) return "pre-filter " + p.ms + " ms, out of time (embedding)";
   if (!p || p.best_score == null) return "";
@@ -1948,7 +1971,10 @@ function similarityNote(p) {
     (ce ? " · cross-encoder " + ce.ms + " ms (entailment " + ce.entailment + ", contradiction " + ce.contradiction + ")" : "") +
     (p.ms != null ? " · pre-filter " + p.ms + " ms" + (p.reason === "ce_timeout" || p.reason === "timeout" ? ", out of time" : "") : "");
   if (p.link) return "The opposite of a common question (similarity " + p.best_score + '), answered as "' + text(p.question) + '"' + timing;
-  return "Similarity " + p.best_score + (p.path === "llm" ? " (needs " + p.threshold + ")" : "") + (p.question ? ' to "' + text(p.question) + '"' : "") + timing;
+  const to = p.question ? ' to "' + text(p.question) + '"' : p.best_intent === "_llm" ? " to a look-alike question" : "";
+  const why = p.path !== "llm" ? "" : p.reason === "below_threshold" ? " (needs " + p.threshold + ")"
+    : p.best_intent === "_llm" ? ", which always goes to the model" : ", but " + pReason(p.reason);
+  return "Similarity " + p.best_score + to + why + timing;
 }
 
 function el(tag, cls, html) {
@@ -2986,23 +3012,7 @@ commonAnswers().catch((e) => { $("atitle").textContent = "Could not load the com
 const P_EXAMPLES = ["When should I charge my car tonight?", "I want to charge my car tonight but what time window is the cheapest?",
   "When is electricity most expensive tonight?", "När ska jag ladda bilen ikväll?", "Vad kostar elen just nu?",
   "Should I avoid charging my car tonight?", "When is electricity cheapest tomorrow?", "Tell me a joke"];
-const P_REASON = {
-  below_threshold: "the similarity is below the threshold", margin: "two common questions score too close to tell apart",
-  stale_answer: "the precomputed answer is from the previous hour (refreshed in the first minutes of each hour)",
-  no_stored_answer: "no precomputed answer is stored for it yet", no_live_price: "there is no price for the current hour yet",
-  timeout: "the embedding took too long", bad_embedding: "the embedding failed", llm_anchor: "it is one of the look-alike questions",
-  skipped_intent: "that common question is not answered yet", disabled: "the pre-filter is switched off (PREFILTER)",
-  ce_not_entailed: "the cross-encoder does not find that the question means the same as the common question",
-  ce_contradiction_no_link: "the question contradicts the common question, but no opposite answer fits",
-  ce_timeout: "the cross-encoder took too long", ce_error: "the cross-encoder could not be reached",
-  ce_bad_response: "the cross-encoder gave an unreadable answer",
-};
-const pReason = (r) => P_REASON[r] || (r.startsWith("link_guard:") ? "the question is the opposite, but the opposite answer's " + r.slice(11).replace("_", "-") + " guard disagrees"
-  : r.startsWith("guard:") ? "the " + r.slice(6).replace("_", "-") + " guard disagrees"
-  : r.startsWith("no_template_") ? "its answer has no " + (r.endsWith("sv") ? "Swedish" : "English") + " template"
-  : r.startsWith("index_") ? "the example vectors are not built (" + r.slice(6).replace("_", " ") + ")"
-  : r.startsWith("unresolved") ? "its precomputed data is incomplete (" + r.slice(11) + ")"
-  : r.startsWith("ce_http_") ? "the cross-encoder answered with an error (" + r.slice(8) + ")" : r);
+${P_REASON_JS}
 const cutOf = (c) => (c.ce ? c.ceCut : c.threshold);  // the similarity needed: the fixed cut with the cross-encoder, else SIMILARITY_THRESHOLD
 const TIMES = (t) => (t || [""]).map((x) => x ? x.replace("+", " + ") : "none").join(", ");
 let pChart = null, pConfig = null;
