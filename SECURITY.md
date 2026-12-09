@@ -2,10 +2,8 @@
 
 ## Reporting a vulnerability
 
-Please don't open a public issue for a security problem. Report it privately instead:
-
-- through GitHub: the repository's **Security** tab → **Report a vulnerability**, or
-- by email to **122846703+Yoosseph@users.noreply.github.com**.
+Please don't open a public issue for a security problem. Report it privately instead, through the repository's
+**Security** tab → **Report a vulnerability**.
 
 Describe the problem, how to reproduce it and what it could affect. We aim to reply within a week, and we'll let you know
 when it is fixed.

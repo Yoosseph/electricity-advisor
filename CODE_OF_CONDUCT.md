@@ -8,6 +8,6 @@ accepted, in issues, pull requests or anywhere else the project is represented.
 
 ## Reporting
 
-Report unacceptable behaviour to the maintainers at **122846703+Yoosseph@users.noreply.github.com**. Every report is reviewed and handled
+Report unacceptable behaviour privately to the repository owner through GitHub ([github.com/Yoosseph](https://github.com/Yoosseph)). Every report is reviewed and handled
 confidentially. Maintainers may remove comments, commits or other contributions that break this code, and may ban
 contributors temporarily or permanently, as described in the Contributor Covenant's enforcement guidelines.
