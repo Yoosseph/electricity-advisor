@@ -42,12 +42,10 @@ elprisetjustnu.se, ENTSO-E, SMHI
 | `pipeline/` | `bidding_zones.json` the covered zones and their stations, `check_stations.py` checks a zone's sources, `sources.py` fetches the three sources, `build.py` builds the hourly dataset, `upload.py` sends it to the site, `answers.py` answers the common questions in `common_questions.json` |
 | `models/` | `baseline.py`, `xgboost_hourly_price.py`, `chronos2.py`, `chronos2_tuned.py` (adapter in `weights/chronos2-weather`), and `report.py` (posts results and forecasts to the site) |
 | `worker/` | Cloudflare Worker: `src/index.js` (site and API), `src/mcp.js` (MCP server), `src/zones.js` (zone tables), `src/mascot.js` and `src/sky.js` (the chat's wizard and animated night sky), `src/decor.js` and `src/art/` (the navigation bar art and the December pictures), `schema.sql` (D1 tables) |
-| `.github/workflows/` | `ingest`, `answers`, `model-baseline`, `model-xgboost`, `model-chronos`, `model-news` |
+| `.github/workflows/` | `ingest`, `answers`, `model-baseline`, `model-xgboost`, `model-chronos`, `model-news`, `deploy`, `ci`, `eval`, `ce-deploy`, `model-workflow` (manual) |
 | `ce_space/` | The cross-encoder service for the chat's pre-filter (Google Cloud Run), deployed by the `ce-deploy` workflow. See `ce_space/README.md` |
 | `docs/screenshots/` | The pictures in this README |
 | `model_workflow/` | One evaluation workflow for the naive baseline, XGBoost forecaster and Chronos-2: data contract (`data/manifest.json`), validation, split by day, forecasts at 1, 2 and 7 days ahead, MAE/RMSE/R² and MLflow tracking. See `model_workflow/README.md` |
-| `worker/` | Cloudflare Worker: `src/index.js` (site and API), `src/mcp.js` (MCP server), `schema.sql` (D1 tables) |
-| `.github/workflows/` | `ingest`, `answers`, `model-baseline`, `model-xgboost`, `model-chronos`, `model-news`, `model-workflow` (manual) |
 
 ## Models and results
 
@@ -64,7 +62,6 @@ Every model script takes `--zone SE4` (default SE3) and the workflows run every 
 
 `model-workflow` (manual, `model_workflow/`) scores the naive baseline, XGBoost forecaster and Chronos-2 with the same code at 1, 2 and 7 days ahead, tracked in MLflow (attached to the Action run). It only reads data from the site, uploads nothing and releases no forecast, so `/settings/models`, `/mcp` and the release gate are not affected.
 
-A model other than the baseline is only released if its latest validation MAE is at least as good as the baseline's (`models/report.py`). `/settings/live` compares every released forecast with the real price once it is published.
 A model other than the baseline is only released if its latest validation MAE is at least as good as the baseline's (`models/report.py`), for each forecast day separately (see below). `/settings/live` compares every released forecast with the real price once it is published.
 
 ### Forecast horizon
@@ -89,7 +86,6 @@ GitHub's own schedule skips runs when GitHub is busy, so the Worker's cron (`wor
 - `answers` every hour at :00, so the chat's instant answers are for the current hour
 - `ingest` every hour at :17; its last step answers the common questions (`answers` does the same after every forecast and news run)
 - baseline, XGBoost, Chronos-2 and Chronos-2 V4 forecasts daily at 13:45, after tomorrow's prices are published (2 days each)
-- baseline, XGBoost and Chronos-2 forecasts daily at 13:45, after tomorrow's prices are published
 - news sentiment daily at 14:30, after the forecasts (also **Run now** on `/settings/sentiment`); shown on that page only
 
 ## MCP server and chat
@@ -148,18 +144,27 @@ npx wrangler secret put INGEST_TOKEN                # any long random string
 npx wrangler secret put GITHUB_TOKEN                # fine-grained token for this repo, Actions: Read and write
 npx wrangler secret put NVIDIA_API_KEY              # optional, for the chat: a free key from build.nvidia.com
 python -m pipeline.embed_intents                    # from the repository root: example vectors for the chat pre-filter (optional)
-
 npx wrangler secret put OPENAI_API_KEY              # optional, for the OpenAI models in the chat and voice transcription (platform.openai.com)
 npx wrangler secret put CE_URL                      # optional, with CE_KEY: the cross-encoder check (ce_space/README.md)
 npx wrangler secret put CE_KEY
 npx wrangler deploy                                 # prints the site URL
+```
 
 
-In GitHub, add the repository secrets `ENTSOE_API_KEY`, `SITE_URL` (the URL from deploy) and `INGEST_TOKEN` (same value as above). Then run the `ingest` workflow once manually with start `2022-11-01` to backfill (for a new zone: first `python -m pipeline.check_stations --zone SE4` locally, then the `ingest` workflow with zone `SE4` and start `2022-11-01`, which also stores its price summaries, then each model workflow with task `evaluate` and zone `SE4`). The weather covariates are backfilled with `python -m pipeline.build --covariates-only --start 2022-10-31` (add `--zone SE4` for one zone; with `SITE_URL` and `INGEST_TOKEN` set); after that every ingest run keeps them up to date. The 96 h-old ones (`*_96h`, for day 2 of Chronos-2 V4) start on 2024-02-22; a database from before them needs `--start 2024-02-22` once.
+In GitHub, add the repository secrets `ENTSOE_API_KEY`, `SITE_URL` (the URL from deploy), `INGEST_TOKEN` (same value as above), `NVIDIA_API_KEY` (for `model-news`), and `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` (for `deploy`, see `.github/workflows/deploy.yml`). Then run the `ingest` workflow once manually with start `2022-11-01` to backfill (for a new zone: first `python -m pipeline.check_stations --zone SE4` locally, then the `ingest` workflow with zone `SE4` and start `2022-11-01`, which also stores its price summaries, then each model workflow with task `evaluate` and zone `SE4`). The weather covariates are backfilled with `python -m pipeline.build --covariates-only --start 2022-10-31` (add `--zone SE4` for one zone; with `SITE_URL` and `INGEST_TOKEN` set); after that every ingest run keeps them up to date. The 96 h-old ones (`*_96h`, for day 2 of Chronos-2 V4) start on 2024-02-22; a database from before them needs `--start 2024-02-22` once.
 
 Local test of the site: in `worker/`, put `INGEST_TOKEN=<anything>` in `.dev.vars`, run `npx wrangler d1 execute electricity-advisor --local --file schema.sql` and `npx wrangler dev`, then run the pipeline and models with `SITE_URL=http://localhost:8787` and that token.
-In GitHub, add the repository secrets `ENTSOE_API_KEY`, `SITE_URL` (the URL from deploy), `INGEST_TOKEN` (same value as above) and `NVIDIA_API_KEY` (for `model-news`). Then run the `ingest` workflow once manually with start `2022-11-01` to backfill.
 
 Local run without the site: `pip install -r pipeline/requirements.txt`, then `python -m pipeline.build --start 2026-10-01 --csv data.csv` (needs `ENTSOE_API_KEY`).
 
 Training data: `pd.read_csv("<SITE_URL>/api/hourly?from=2022-11-01&format=csv")`.
+
+A non-technical, step-by-step version of this setup is in [businesshandoff.md](businesshandoff.md); notes for developers are in [agentichandoff.md](agentichandoff.md).
+
+## License
+
+[MIT](LICENSE). Third-party parts keep their own terms:
+
+- **Chronos-2** ([amazon/chronos-2](https://huggingface.co/amazon/chronos-2)) is Apache 2.0; the LoRA adapters in `models/weights/` are fine-tuned from it.
+- **The cross-encoder** ([joeddav/xlm-roberta-large-xnli](https://huggingface.co/joeddav/xlm-roberta-large-xnli)) is MIT, but its training data (XNLI) is for non-commercial use only; see `ce_space/README.md`.
+- **Data** comes from [elprisetjustnu.se](https://www.elprisetjustnu.se), [ENTSO-E Transparency](https://transparency.entsoe.eu), [SMHI](https://www.smhi.se/data) and [Open-Meteo](https://open-meteo.com), and the places in `evidence/config/zones.json` from [boio.se](https://boio.se/el/elomrade), Svenska kraftnät and SCB. Check each source's terms before you redistribute their data.

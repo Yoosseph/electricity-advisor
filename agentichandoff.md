@@ -110,24 +110,12 @@ MCP server, calibrated 80% intervals (CQR) for Chronos.
   1899/1280/800/390px, with and without `.xmas`. Google Fonts and jsDelivr may be blocked in a sandbox; feed them
   from npm packs (`@fontsource/*`, `marked`, `dompurify`, `qrcode-generator`) through Playwright routes.
   `npx wrangler dev` works too if you have the network.
-- **The README has stale and duplicated lines** (two repo-table rows for `worker/` and `.github/workflows/`, two
-  "GitHub secrets" paragraphs and an unclosed code block in Setup, the old schedule and release lines next to the new
-  ones). Clean it up before hand-in, in its own PR.
-- **Yoseph's local copy is stale.** `Desktop\school_programming\electricity-advisor` is on branch `voice-greeting`
-  (far behind `main`), with uncommitted changes in `evidence/config/zones.json`, `evidence/scope.py`,
-  `tests/test_scope.py`, `worker/src/index.js`, `worker/src/mcp.js`, `worker/src/summaries.js` and a new
-  `worker/test/mcp.test.mjs`, plus stray `.pr-files*.tgz` files. Ask before assuming they're obsolete. The file has
-  CRLF line endings; keep them when editing there.
-- **Accounts:** the Cloudflare account belongs to a teammate. Nobody knows where the `INGEST_TOKEN` value was saved,
-  so rotating it means setting it again in both the Worker and the GitHub secrets.
 - **D1 write limits** were the reason for the paid plan. Backfills write many rows.
 - **Cross-encoder license:** the model is MIT, but its training data (XNLI) is non-commercial only. That matters if this
   is ever sold (see `ce_space/README.md`).
 
 ## 7. Open items
 
-- [ ] Clean up the README (section 6) before the hand-in.
-- [ ] Decide what to do with the uncommitted local changes on Yoseph's computer (section 6).
 - [ ] Check the normal (non-December) look after 1 January, especially the navbar and the QR button.
 - [ ] SE3/SE4 Chronos-2 V4 have no day-2 forecast until SE3's 96 h-old weather is backfilled
       (`python -m pipeline.build --covariates-only --start 2024-02-22`).
@@ -139,3 +127,4 @@ MCP server, calibrated 80% intervals (CQR) for Chronos.
 | Date | Change |
 |---|---|
 | 2026-12-09 | First version (after PR #122) |
+| 2026-12-09 | Prepared for open source: MIT license, README cleaned up, internal notes removed |
