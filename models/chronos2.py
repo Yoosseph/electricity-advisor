@@ -29,7 +29,7 @@ from chronos import BaseChronosPipeline
 from sklearn.metrics import mean_absolute_error, root_mean_squared_error, r2_score
 
 from baseline import TEST_END, TEST_START, TZ, VAL_END, VAL_START, load
-from report import DAYS, day2_metrics, interval_metrics, period, report, upload_forecast, window_metrics
+from report import DAYS, day2_metrics, interval_metrics, period, predictions_frame, report, upload_forecast, window_metrics
 
 TARGET = "SEK_per_kWh"
 MODEL_ID = "amazon/chronos-2"
@@ -151,6 +151,11 @@ def scores_day2(actual, q2, band2):
     return {**day2_metrics(actual, q2[0.5], band2["low"], band2["high"]), "interval_offset_day2": band2["offset"].mean()}
 
 
+def interval_predictions(actual, q, band):
+    """The day-1 median and calibrated interval on the hours of actual, for report(predictions=...)."""
+    return predictions_frame(actual, q[0.5], band["low"], band["high"])
+
+
 def release(model, pipeline, price, covariates=None, future=(), far=None, days=DAYS):
     """Release the `days` Swedish days after the last known price, served by /mcp: day 1 forecast at lead 1, day 2
     at lead 2 (each with its own calibrated interval), from the same prices."""
@@ -180,8 +185,8 @@ def main():
     actual = test if on == "test" else val
     days = pd.DatetimeIndex(sorted(set(actual.index.tz_convert(TZ).normalize().tz_localize(None))))
     print(f"forecasting {len(days)} days on {DEVICE}, day 1 and day 2")
-    metrics = {**scores(actual, *forecast_interval(pipeline, price, days)),
-               **scores_day2(actual, *forecast_interval(pipeline, price, days, lead=2))}
+    q, band = forecast_interval(pipeline, price, days)
+    metrics = {**scores(actual, q, band), **scores_day2(actual, *forecast_interval(pipeline, price, days, lead=2))}
     print("Test results" if on == "test" else "Validation results")
     for name, value in metrics.items():
         print(f"{name + ':':6}{value:.4f}")
@@ -195,6 +200,7 @@ def main():
         evaluated_on=on,
         metrics=metrics,
         seconds=time.perf_counter() - started,
+        predictions=interval_predictions(actual, q, band),
     )
 
 
