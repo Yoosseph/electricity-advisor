@@ -1856,9 +1856,6 @@ ${BASE_CSS}
   .talking #mic.rec { background: radial-gradient(circle at 35% 30%, #fff, #e3d8ff 25%, var(--arcane) 55%, #5b3fc4 85%); box-shadow: 0 0 26px rgba(167, 139, 250, .7); }
   #mute { display: grid; place-items: center; width: 40px; height: 40px; flex: none; border: 0; border-radius: 12px; background: none; color: var(--muted); cursor: pointer; }
   #mute:hover { color: var(--text); } #mute.on { color: var(--rose); }
-  /* The music button hangs just under the header's right end: the header has no room left for another button, and on
-     phones its row is already wider than the screen. */
-  #music { position: absolute; right: 16px; top: calc(100% + 14px); z-index: 2; } #music:not(.on) { opacity: .75; }
   #side { position: fixed; inset: 14px auto 12px 12px; z-index: 20; display: flex; flex-direction: column; gap: 8px; width: 260px; box-sizing: border-box; }
   #side .ghost { justify-content: center; } #clear { color: var(--muted); }
   #chats { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 4px; overflow-y: auto; }
@@ -1907,6 +1904,21 @@ ${BASE_CSS}
     .xmas .gearlink { right: calc(418 * var(--u)); top: calc(172 * var(--u)); width: calc(134 * var(--u)); height: calc(136 * var(--u)); }
     .xmas #side { top: 140px; } .xmas #vortex { top: 128px; } }
   @media (min-width: 1480px) { .xmas .painted .orn { display: block; } }
+  /* The Christmas music button (in the nav, before Docs). Wide screens: after Everyday prices, left of the centred title.
+     December on wide screens: a round gold button after Want to host?, over the left end of the painted title, which is a
+     transparent fade. Below 1100 px, New chat drops its hat and wand to make room for it. Host and Everyday prices change
+     width at 1250 and 1400 px, so it moves with them. */
+  #music:not(.on) { opacity: .75; }
+  @media (min-width: 761px) and (max-width: 1099px) { #new .ic { display: none; } }
+  @media (min-width: 1100px) {
+    header nav > #music { position: absolute; top: 13px; left: 490px; }  /* Everyday prices at 405 px, "Prices" about 77 wide */
+    .xmas header nav > #music { left: calc(990 * var(--u) + 120px); top: calc(178 * var(--u)); width: calc(124 * var(--u)); height: calc(124 * var(--u));
+      padding: 0; border: 2px solid #d9b25a; border-radius: 50%; background: linear-gradient(#a57a3c, #6e4b1f); color: #f8e7b8;
+      box-shadow: inset 0 0 0 2px #5a3c14, 0 2px 4px rgba(0, 0, 0, .5); }  /* Host? about 98 wide */
+    .xmas #music::before { display: none; }
+    .xmas #music:hover { box-shadow: inset 0 0 0 2px #5a3c14, 0 0 18px rgba(243, 208, 107, .55); } }
+  @media (min-width: 1250px) { header nav > #music { left: 555px; } .xmas header nav > #music { left: calc(990 * var(--u) + 213px); } }  /* Want to host? about 191 wide */
+  @media (min-width: 1400px) { header nav > #music { left: 627px; } }  /* "Everyday prices", about 149 wide */
   @media (max-width: 1099px) { #side:not(.open) { display: none; } #sideBtn { display: inline-flex; }
     #side { padding: 10px; border: 1px solid var(--edge); border-radius: 18px; background: rgba(14, 12, 40, .96); backdrop-filter: blur(14px); } }
   /* The mage's moves (mascot.js has his parts): the newest answer's mage and the one on the welcome screen move. */
@@ -1993,12 +2005,12 @@ ${SKY}
     <button class="ghost gilt" id="host" title="Want to host?"><span>Want to </span>host?</button>
     <a class="ghost gilt" id="costs" href="/costs" title="Everyday prices">{TAG}<span class="word"><span class="more">Everyday </span>prices</span></a>
     <button class="ghost gilt" id="qr" aria-label="QR code">QR</button>
+    <button type="button" class="icon gilt xmas-only" id="music" aria-pressed="true" aria-label="Christmas music" title="Mute Christmas music"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/><path class="slash" d="M3 3l18 18" visibility="hidden"/></svg></button>
     <button class="ghost gilt" id="rules" aria-label="Docs">${SCROLL}<span>Docs</span></button>
     <button class="ghost magic" id="new" aria-label="New chat">${HAT_ICON}{PLUS}<span>New chat</span>${WAND}</button>
     <a class="icon gilt" id="set" href="/settings" aria-label="Settings" title="Settings">{GEAR}</a>
   </nav>
-</div><div class="lights xmas-only" aria-hidden="true"></div>
-<button type="button" class="icon gilt xmas-only" id="music" aria-pressed="true" aria-label="Christmas music" title="Mute Christmas music"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/><path class="slash" d="M3 3l18 18" visibility="hidden"/></svg></button></header>
+</div><div class="lights xmas-only" aria-hidden="true"></div></header>
 <dialog id="rulesBox"><div class="dhead"><b>Docs: what the assistant can answer, and its rules</b><button class="ghost" id="close" aria-label="Close" title="Close">✕</button></div>
   <div id="rulesList">Loading…</div></dialog>
 <dialog id="qrBox"><div class="dhead"><b>Scan to open Electrosave</b><button class="ghost" id="qrClose" aria-label="Close" title="Close">✕</button></div>
