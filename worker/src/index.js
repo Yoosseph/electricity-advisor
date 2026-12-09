@@ -1580,7 +1580,7 @@ ${BASE_CSS}
   dialog dl.tools dt { font: 13px ui-monospace, Consolas, monospace; color: var(--spark); }
   #qrBox { max-width: 320px; text-align: center; } #qrCode svg { width: 100%; height: auto; margin-top: 14px; border-radius: 8px; }
   #qrUrl { margin: 10px 0 0; color: var(--muted); word-break: break-all; }
-  @media (max-width: 560px) { .rrow, dialog dl { grid-template-columns: 1fr; } dialog dd { margin-bottom: 6px; } }
+  @media (max-width: 560px) { .rrow, dialog dl { grid-template-columns: 1fr; } dialog dd { margin-bottom: 6px; } #qr { display: none; } }
   /* The thread: your messages in violet, answers in glass beside the wizard. */
   #log { flex: 1; overflow-y: auto; }
   #thread { display: flex; flex-direction: column; gap: 22px; padding-top: 18px; padding-bottom: 24px; }
@@ -1790,8 +1790,8 @@ ${BASE_CSS}
   /* Wide screens: the sidebar sits under the header, New chat at the header's left end and Docs by the gears. */
   @media (min-width: 1100px) { body { padding-left: 284px; } #vortex { left: calc(50% + 142px); } #side { top: 96px; }
     header { margin-left: -284px; padding-left: 284px; } .wrap { max-width: 1000px; padding: 0 24px; }
-    header .wrap { position: static; } header nav { display: contents; } header nav > :is(#new, #rules) { position: absolute; top: 13px; }
-    #new { left: 150px; height: 38px; padding: 0 12px; font-size: 13px; } #rules { right: 150px; } #set { display: none; } }
+    header .wrap { position: static; } header nav { display: contents; } header nav > :is(#new, #rules, #qr) { position: absolute; top: 13px; }
+    #new { left: 150px; height: 38px; padding: 0 12px; font-size: 13px; } #rules { right: 150px; } #qr { right: 251px; } #set { display: none; } }
   /* December on wide screens: the painted bar (art/), its two ends and the name over the frame with a garland of lights,
      and where the gaps are wide enough, ornaments hanging in the middle of each. Its
      buttons are painted too, so New chat, Docs and Settings lie over them, see-through, and glow on hover. --u is one
@@ -1808,10 +1808,13 @@ ${BASE_CSS}
     .painted .orn { display: none; translate: -50%; } .painted .orn.l { left: calc(25% + 533.75 * var(--u)); } .painted .orn.r { left: calc(75% - 521.75 * var(--u)); }
     .xmas :is(#new, #rules, .gearlink) { position: absolute; z-index: 1; padding: 0; border: 0; border-radius: calc(30 * var(--u)); background: none; box-shadow: none;
       transition: box-shadow .2s, background .2s; }
-    .xmas :is(#new, #rules) > *, .xmas :is(#new, #rules)::before { display: none; }
+    .xmas :is(#new, #rules) > *, .xmas :is(#new, #rules, #qr)::before { display: none; }
     .xmas :is(#new, #rules, .gearlink):is(:hover, :focus-visible) { background: rgba(255, 236, 170, .08); box-shadow: 0 0 18px rgba(243, 208, 107, .55); outline: 0; filter: none; }
     .xmas #new { left: calc(420 * var(--u)); top: calc(180 * var(--u)); width: calc(570 * var(--u)); height: calc(128 * var(--u)); }
     .xmas #rules { right: calc(600 * var(--u)); top: calc(178 * var(--u)); width: calc(352 * var(--u)); height: calc(124 * var(--u)); border-radius: 999px; }
+    .xmas #qr { right: calc(992 * var(--u)); top: calc(178 * var(--u)); height: calc(124 * var(--u)); padding: 0 16px; border: 2px solid #d9b25a; border-radius: 999px;
+      background: linear-gradient(#a57a3c, #6e4b1f); color: #f8e7b8; font: 700 16px Cinzel, serif; box-shadow: inset 0 0 0 2px #5a3c14, 0 2px 4px rgba(0, 0, 0, .5); }
+    .xmas #qr:hover { box-shadow: inset 0 0 0 2px #5a3c14, 0 0 18px rgba(243, 208, 107, .55); }
     .xmas .gearlink { right: calc(418 * var(--u)); top: calc(172 * var(--u)); width: calc(134 * var(--u)); height: calc(136 * var(--u)); }
     .xmas #side { top: 140px; } .xmas #vortex { top: 128px; } }
   @media (min-width: 1480px) { .xmas .painted .orn { display: block; } }
