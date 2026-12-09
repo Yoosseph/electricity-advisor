@@ -1827,6 +1827,9 @@ ${BASE_CSS}
   .talking #mic.rec { background: radial-gradient(circle at 35% 30%, #fff, #e3d8ff 25%, var(--arcane) 55%, #5b3fc4 85%); box-shadow: 0 0 26px rgba(167, 139, 250, .7); }
   #mute { display: grid; place-items: center; width: 40px; height: 40px; flex: none; border: 0; border-radius: 12px; background: none; color: var(--muted); cursor: pointer; }
   #mute:hover { color: var(--text); } #mute.on { color: var(--rose); }
+  /* The music button hangs just under the header's right end: the header has no room left for another button, and on
+     phones its row is already wider than the screen. */
+  #music { position: absolute; right: 16px; top: calc(100% + 14px); z-index: 2; } #music:not(.on) { opacity: .75; }
   #side { position: fixed; inset: 14px auto 12px 12px; z-index: 20; display: flex; flex-direction: column; gap: 8px; width: 260px; box-sizing: border-box; }
   #side .ghost { justify-content: center; } #clear { color: var(--muted); }
   #chats { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 4px; overflow-y: auto; }
@@ -1965,7 +1968,8 @@ ${SKY}
     <button class="ghost magic" id="new" aria-label="New chat">${HAT_ICON}{PLUS}<span>New chat</span>${WAND}</button>
     <a class="icon gilt" id="set" href="/settings" aria-label="Settings" title="Settings">{GEAR}</a>
   </nav>
-</div><div class="lights xmas-only" aria-hidden="true"></div></header>
+</div><div class="lights xmas-only" aria-hidden="true"></div>
+<button type="button" class="icon gilt xmas-only" id="music" aria-pressed="true" aria-label="Christmas music" title="Mute Christmas music"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/><path class="slash" d="M3 3l18 18" visibility="hidden"/></svg></button></header>
 <dialog id="rulesBox"><div class="dhead"><b>Docs: what the assistant can answer, and its rules</b><button class="ghost" id="close" aria-label="Close" title="Close">✕</button></div>
   <div id="rulesList">Loading…</div></dialog>
 <dialog id="qrBox"><div class="dhead"><b>Scan to open Electrosave</b><button class="ghost" id="qrClose" aria-label="Close" title="Close">✕</button></div>
@@ -2725,6 +2729,99 @@ setInterval(() => {
   if (!document.hidden && r.top > 0 && r.bottom < innerHeight) window.zap?.(tip);
 }, 8000);
 text.focus();
+
+// Christmas music: public-domain carols (Jingle Bells, 1857, and traditional ones) played as a quiet music box by Web
+// Audio, so there is no recording and no audio file. Browsers only allow sound after a click or key press, so it starts
+// at the first one. The music button mutes it, remembered in this browser; it is silent during a voice session, so the
+// mic doesn't hear it. Each note is "name+octave:length", length in units of beat seconds.
+const CAROLS = [
+  { beat: 0.36, notes: "E4:1 E4:1 E4:2 E4:1 E4:1 E4:2 E4:1 G4:1 C4:1.5 D4:.5 E4:4 F4:1 F4:1 F4:1.5 F4:.5 F4:1 E4:1 E4:1 E4:.5 E4:.5 " +
+    "E4:1 D4:1 D4:1 E4:1 D4:2 G4:2 E4:1 E4:1 E4:2 E4:1 E4:1 E4:2 E4:1 G4:1 C4:1.5 D4:.5 E4:4 F4:1 F4:1 F4:1.5 F4:.5 " +
+    "F4:1 E4:1 E4:1 E4:.5 E4:.5 G4:1 G4:1 F4:1 D4:1 C4:4" },  // Jingle Bells
+  { beat: 0.4, notes: "G4:1 C5:1 C5:.5 D5:.5 C5:.5 B4:.5 A4:1 A4:1 A4:1 D5:1 D5:.5 E5:.5 D5:.5 C5:.5 B4:1 G4:1 G4:1 " +
+    "E5:1 E5:.5 F5:.5 E5:.5 D5:.5 C5:1 A4:1 G4:.5 G4:.5 A4:1 D5:1 B4:1 C5:3" },  // We Wish You a Merry Christmas
+  { beat: 0.38, notes: "G4:1.5 F4:.5 E4:1 D4:1 C4:1 D4:1 E4:1 C4:1 D4:.5 E4:.5 F4:.5 D4:.5 E4:1.5 D4:.5 C4:1 B3:1 C4:2 " +
+    "G4:1.5 F4:.5 E4:1 D4:1 C4:1 D4:1 E4:1 C4:1 D4:.5 E4:.5 F4:.5 D4:.5 E4:1.5 D4:.5 C4:1 B3:1 C4:2 " +
+    "D4:1.5 E4:.5 F4:1 D4:1 E4:1.5 F4:.5 G4:1 D4:1 E4:.5 F#4:.5 G4:1 A4:.5 B4:.5 C5:1 B4:1 A4:1 G4:2 " +
+    "G4:1.5 F4:.5 E4:1 D4:1 C4:1 D4:1 E4:1 C4:1 A4:.5 A4:.5 A4:.5 A4:.5 G4:1.5 F4:.5 E4:1 D4:1 C4:2" },  // Deck the Halls
+  { beat: 0.22, notes: "G4:3 A4:1 G4:2 E4:6 G4:3 A4:1 G4:2 E4:6 D5:4 D5:2 B4:6 C5:4 C5:2 G4:6 A4:4 A4:2 C5:3 B4:1 A4:2 " +
+    "G4:3 A4:1 G4:2 E4:6 A4:4 A4:2 C5:3 B4:1 A4:2 G4:3 A4:1 G4:2 E4:6 D5:4 D5:2 F5:3 D5:1 B4:2 C5:6 E5:6 " +
+    "C5:3 G4:1 E4:2 G4:3 F4:1 D4:2 C4:12" },  // Silent Night
+];
+const SEMITONES = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+const hz = (name) => { const [, l, sharp, oct] = name.match(/([A-G])(#?)(\\d)/); return 440 * 2 ** ((12 * (+oct + 1) + SEMITONES[l] + (sharp ? 1 : 0) - 69) / 12); };
+const musicBtn = $("music");
+let musicOn = true, musicCtx = null, musicGain = null, carol = 0, noteIx = 0, nextAt = 0;
+try { musicOn = localStorage.getItem("music") !== "off"; } catch {}
+// One music-box note: a sine and a quieter octave above it, with a fast attack and a ringing decay.
+function bell(freq, at, length) {
+  const ring = Math.min(length * 1.6 + 0.4, 2.5), env = musicCtx.createGain();
+  env.gain.setValueAtTime(0.0001, at);
+  env.gain.exponentialRampToValueAtTime(1, at + 0.01);
+  env.gain.exponentialRampToValueAtTime(0.0001, at + ring);
+  env.connect(musicGain);
+  [[1, 1], [2, 0.25], [3, 0.06]].forEach(([mult, level]) => {
+    const osc = musicCtx.createOscillator(), g = musicCtx.createGain();
+    osc.frequency.value = freq * mult;
+    g.gain.value = level;
+    osc.connect(g).connect(env);
+    if (mult === 3) osc.onended = () => env.disconnect();
+    osc.start(at);
+    osc.stop(at + ring);
+  });
+}
+// Schedules the notes of the next 1.5 s (enough to cover a background tab's slower timers), carol after carol.
+function playAhead() {
+  if (!musicCtx || musicCtx.state !== "running") return;
+  musicGain.gain.setTargetAtTime(session ? 0 : 0.07, musicCtx.currentTime, 0.3);
+  nextAt = Math.max(nextAt, musicCtx.currentTime + 0.05);
+  while (nextAt < musicCtx.currentTime + 1.5) {
+    const song = CAROLS[carol], notes = song.notes.split(" ");
+    const [name, length] = notes[noteIx].split(":");
+    bell(hz(name), nextAt, length * song.beat);
+    nextAt += length * song.beat;
+    if (++noteIx === notes.length) { noteIx = 0; carol = (carol + 1) % CAROLS.length; nextAt += 2; }  // a pause between carols
+  }
+}
+const stopFirstTouch = () => {
+  document.removeEventListener("click", firstTouch);
+  document.removeEventListener("keydown", firstTouch);
+};
+function startMusic() {
+  if (!musicCtx) {
+    musicCtx = new AudioContext();
+    musicGain = musicCtx.createGain();
+    musicGain.gain.value = 0;
+    musicGain.connect(musicCtx.destination);
+    setInterval(playAhead, 200);
+  }
+  musicCtx.resume().then(() => {
+    if (musicCtx.state === "running") { stopFirstTouch(); playAhead(); }
+  }).catch(() => {});
+}
+function showMusic() {
+  musicBtn.classList.toggle("on", musicOn);
+  musicBtn.setAttribute("aria-pressed", musicOn);
+  musicBtn.title = musicOn ? "Mute Christmas music" : "Play Christmas music";
+  musicBtn.querySelector(".slash").setAttribute("visibility", musicOn ? "hidden" : "visible");
+}
+musicBtn.onclick = () => {
+  musicOn = !musicOn;
+  try { localStorage.setItem("music", musicOn ? "on" : "off"); } catch {}
+  showMusic();
+  if (musicOn) startMusic(); else { stopFirstTouch(); musicCtx?.suspend(); }
+};
+showMusic();
+// In December (.xmas), the first click or key press anywhere starts the music (not a click on #music, which toggles it).
+function firstTouch(e) {
+  if (musicBtn.contains(e.target)) return;
+  if (!musicOn) { stopFirstTouch(); return; }
+  startMusic();
+}
+if (document.documentElement.classList.contains("xmas")) {
+  document.addEventListener("click", firstTouch);
+  document.addEventListener("keydown", firstTouch);
+}
 </script>
 </body>
 </html>`
