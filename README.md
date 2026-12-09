@@ -161,6 +161,10 @@ Training data: `pd.read_csv("<SITE_URL>/api/hourly?from=2022-11-01&format=csv")`
 
 A non-technical, step-by-step version of this setup is in [businesshandoff.md](businesshandoff.md); notes for developers are in [agentichandoff.md](agentichandoff.md).
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md). Report security problems privately, as described in [SECURITY.md](SECURITY.md).
+
 ## License
 
 [MIT](LICENSE). Third-party parts keep their own terms:
