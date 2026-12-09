@@ -51,6 +51,7 @@ import { DEFAULT_ZONE, ZONE_IDS, ZONE_INFO, ensureZone, runZone, table, zoneOf }
 import { CIRCLE, DEFS, HAT, wizard } from "./mascot.js";
 import { SKY } from "./sky.js";
 import { ART, CAP, FILIGREE, GEARS, HAT_ICON, SANTA, SCROLL, SNOW_TOP, SWIRL, WAND } from "./decor.js";
+import HOSTING from "../../businesshandoff.md";  // the "Want to host?" guide; wrangler.toml loads .md files as text
 import OG_IMAGE from "./og.jpg";  // the picture for link previews; wrangler.toml loads .jpg files as binary data
 
 // Cloudflare cron (wrangler.toml) -> GitHub workflows to start, with their inputs. Times are UTC.
@@ -171,6 +172,7 @@ async function route(req, env) {
   if (url.pathname === "/version") return json(await version(env, BUNDLE));
   if (url.pathname.startsWith("/art/") && ART[url.pathname.slice(5)])
     return new Response(ART[url.pathname.slice(5)], { headers: { "content-type": "image/webp", "cache-control": "public, max-age=86400" } });
+  if (url.pathname === "/hosting.md") return new Response(HOSTING, { headers: { "content-type": "text/markdown; charset=utf-8" } });
   if (url.pathname === "/og.jpg") return new Response(OG_IMAGE, { headers: { "content-type": "image/jpeg", "cache-control": "public, max-age=86400" } });
   if (url.pathname in MOVED) return Response.redirect(url.origin + MOVED[url.pathname] + url.search, 301);
   if (url.pathname in PAGES) return new Response(page(url), { headers: { "content-type": "text/html; charset=utf-8" } });
@@ -1580,7 +1582,24 @@ ${BASE_CSS}
   dialog dl.tools dt { font: 13px ui-monospace, Consolas, monospace; color: var(--spark); }
   #qrBox { max-width: 320px; text-align: center; } #qrCode svg { width: 100%; height: auto; margin-top: 14px; border-radius: 8px; }
   #qrUrl { margin: 10px 0 0; color: var(--muted); word-break: break-all; }
+  #rulesBox .dhead { position: sticky; top: -22px; z-index: 2; margin: -22px -22px 0; padding: 18px 22px 12px; background: #0f0c28; }
+  /* Want to host?: businesshandoff.md on a Christmas parchment like Santa's tips. Only the text scrolls, so the cross stays in reach. */
+  #hostBox[open] { display: flex; flex-direction: column; max-width: 760px; height: 85dvh; padding: 0; overflow: visible; border: 3px solid #c9a24a;
+    border-radius: 16px; background: linear-gradient(#fbf3de, #f0e0b9); color: #3b2715;
+    box-shadow: inset 0 0 0 5px #fbf3de, inset 0 0 0 6px #d9bf85, 0 30px 80px rgba(0, 0, 0, .6); }
+  #hostBox .dhead { padding: 18px 22px 12px 26px; border-bottom: 1px solid #d9bf85; } #hostBox .dhead b { color: #6b4a1c; }
+  #hostBox .ghost { border-color: #c9a24a; background: #fbf3de; color: #6b4a1c; } #hostText :is(p, li, td, th) { color: #3b2715; }
+  #hostText { flex: 1; overflow-y: auto; padding: 4px 26px 24px; font-size: 14px; line-height: 1.55; }
+  #hostText :is(h1, h2) { font-family: Cinzel, serif; color: #5a3510; } #hostText h1 { font-size: 20px; }
+  #hostText h2 { margin-top: 24px; font-size: 16px; border-bottom: 1px solid #e0c98f; }
+  #hostText a { color: #1d6a2c; } #hostText code { padding: 0 4px; border-radius: 4px; background: rgba(120, 80, 20, .12); }
+  #hostText table { width: 100%; border-collapse: collapse; font-size: 13px; } #hostText :is(th, td) { padding: 5px 8px; border: 1px solid #e0c98f; text-align: left; vertical-align: top; }
+  #hostText hr { border: 0; border-top: 1px solid #d9bf85; }
+  .xmas #hostBox::before { content: ""; position: absolute; left: 12px; right: 12px; top: -8px; height: 14px; pointer-events: none; background: ${CAP} 0 0 / 100% 100%; }
+  .xmas #hostBox::after { content: ""; position: absolute; left: -14px; top: -14px; width: 96px; height: 90px; pointer-events: none; background: url(/art/corner.webp) 0 0 / 100% 100% no-repeat; }
   @media (max-width: 560px) { .rrow, dialog dl { grid-template-columns: 1fr; } dialog dd { margin-bottom: 6px; } #qr { display: none; } }
+  @media (max-width: 1249px) { #host span { display: none; } } @media (max-width: 900px) { #host { display: none; } }
+  @media (min-width: 1100px) and (max-width: 1249px) { html:not(.xmas) #qr { display: none; } }  /* would cover the title */
   /* The thread: your messages in violet, answers in glass beside the wizard. */
   #log { flex: 1; overflow-y: auto; }
   #thread { display: flex; flex-direction: column; gap: 22px; padding-top: 18px; padding-bottom: 24px; }
@@ -1790,8 +1809,8 @@ ${BASE_CSS}
   /* Wide screens: the sidebar sits under the header, New chat at the header's left end and Docs by the gears. */
   @media (min-width: 1100px) { body { padding-left: 284px; } #vortex { left: calc(50% + 142px); } #side { top: 96px; }
     header { margin-left: -284px; padding-left: 284px; } .wrap { max-width: 1000px; padding: 0 24px; }
-    header .wrap { position: static; } header nav { display: contents; } header nav > :is(#new, #rules, #qr) { position: absolute; top: 13px; }
-    #new { left: 150px; height: 38px; padding: 0 12px; font-size: 13px; } #rules { right: 150px; } #qr { right: 251px; } #set { display: none; } }
+    header .wrap { position: static; } header nav { display: contents; } header nav > :is(#new, #rules, #qr, #host) { position: absolute; top: 13px; }
+    #new { left: 150px; height: 38px; padding: 0 12px; font-size: 13px; } #rules { right: 150px; } #qr { right: 251px; } #host { left: 325px; } #set { display: none; } }
   /* December on wide screens: the painted bar (art/), its two ends and the name over the frame with a garland of lights,
      and where the gaps are wide enough, ornaments hanging in the middle of each. Its
      buttons are painted too, so New chat, Docs and Settings lie over them, see-through, and glow on hover. --u is one
@@ -1808,13 +1827,14 @@ ${BASE_CSS}
     .painted .orn { display: none; translate: -50%; } .painted .orn.l { left: calc(25% + 533.75 * var(--u)); } .painted .orn.r { left: calc(75% - 521.75 * var(--u)); }
     .xmas :is(#new, #rules, .gearlink) { position: absolute; z-index: 1; padding: 0; border: 0; border-radius: calc(30 * var(--u)); background: none; box-shadow: none;
       transition: box-shadow .2s, background .2s; }
-    .xmas :is(#new, #rules) > *, .xmas :is(#new, #rules, #qr)::before { display: none; }
+    .xmas :is(#new, #rules) > *, .xmas :is(#new, #rules, #qr, #host)::before { display: none; }
     .xmas :is(#new, #rules, .gearlink):is(:hover, :focus-visible) { background: rgba(255, 236, 170, .08); box-shadow: 0 0 18px rgba(243, 208, 107, .55); outline: 0; filter: none; }
     .xmas #new { left: calc(420 * var(--u)); top: calc(180 * var(--u)); width: calc(570 * var(--u)); height: calc(128 * var(--u)); }
     .xmas #rules { right: calc(600 * var(--u)); top: calc(178 * var(--u)); width: calc(352 * var(--u)); height: calc(124 * var(--u)); border-radius: 999px; }
-    .xmas #qr { right: calc(992 * var(--u)); top: calc(178 * var(--u)); height: calc(124 * var(--u)); padding: 0 16px; border: 2px solid #d9b25a; border-radius: 999px;
+    .xmas :is(#qr, #host) { top: calc(178 * var(--u)); height: calc(124 * var(--u)); padding: 0 16px; border: 2px solid #d9b25a; border-radius: 999px;
       background: linear-gradient(#a57a3c, #6e4b1f); color: #f8e7b8; font: 700 16px Cinzel, serif; box-shadow: inset 0 0 0 2px #5a3c14, 0 2px 4px rgba(0, 0, 0, .5); }
-    .xmas #qr:hover { box-shadow: inset 0 0 0 2px #5a3c14, 0 0 18px rgba(243, 208, 107, .55); }
+    .xmas #qr { right: calc(992 * var(--u)); } .xmas #host { left: calc(990 * var(--u) + 12px); }
+    .xmas :is(#qr, #host):hover { box-shadow: inset 0 0 0 2px #5a3c14, 0 0 18px rgba(243, 208, 107, .55); }
     .xmas .gearlink { right: calc(418 * var(--u)); top: calc(172 * var(--u)); width: calc(134 * var(--u)); height: calc(136 * var(--u)); }
     .xmas #side { top: 140px; } .xmas #vortex { top: 128px; } }
   @media (min-width: 1480px) { .xmas .painted .orn { display: block; } }
@@ -1901,16 +1921,19 @@ ${SKY}
   <button class="ghost" id="sideBtn" aria-label="Chats" title="Chats">{LIST}</button>
   <div class="brand"><span class="logo">${HAT}</span>${SANTA}<span class="name">Electrosave${SWIRL}</span></div>
   <nav>
+    <button class="ghost gilt" id="host" title="Want to host?"><span>Want to </span>host?</button>
     <button class="ghost gilt" id="qr" aria-label="QR code">QR</button>
     <button class="ghost gilt" id="rules" aria-label="Docs">${SCROLL}<span>Docs</span></button>
     <button class="ghost magic" id="new" aria-label="New chat">${HAT_ICON}{PLUS}<span>New chat</span>${WAND}</button>
     <a class="icon gilt" id="set" href="/settings" aria-label="Settings" title="Settings">{GEAR}</a>
   </nav>
 </div><div class="lights xmas-only" aria-hidden="true"></div></header>
-<dialog id="rulesBox"><div class="dhead"><b>Docs: what the assistant can answer, and its rules</b><button class="ghost" id="close">Close</button></div>
+<dialog id="rulesBox"><div class="dhead"><b>Docs: what the assistant can answer, and its rules</b><button class="ghost" id="close" aria-label="Close" title="Close">✕</button></div>
   <div id="rulesList">Loading…</div></dialog>
-<dialog id="qrBox"><div class="dhead"><b>Scan to open Electrosave</b><button class="ghost" id="qrClose">Close</button></div>
+<dialog id="qrBox"><div class="dhead"><b>Scan to open Electrosave</b><button class="ghost" id="qrClose" aria-label="Close" title="Close">✕</button></div>
   <div id="qrCode"></div><p id="qrUrl"></p></dialog>
+<dialog id="hostBox"><div class="dhead"><b>Want to host our tech stack?</b><button class="ghost" id="hostClose" aria-label="Close" title="Close">✕</button></div>
+  <div id="hostText">Loading…</div></dialog>
 <div id="log"><div class="wrap" id="thread">
   <div id="welcome">
     <div class="hero" aria-hidden="true">${CIRCLE}${wizard("full")}<img class="mage xmas-only" loading="lazy" src="/art/mage.webp" alt=""><img class="htree xmas-only" loading="lazy" src="/art/trees-right.webp" alt=""><img class="htree right xmas-only" loading="lazy" src="/art/trees-right.webp" alt=""></div>
@@ -2453,6 +2476,17 @@ $("qr").onclick = () => {
   $("qrBox").showModal();
 };
 $("qrClose").onclick = () => $("qrBox").close();
+// Want to host?: the business handoff (businesshandoff.md, served at /hosting.md), loaded once and shown as Markdown.
+$("host").onclick = async () => {
+  $("hostBox").showModal();
+  if ($("hostText").dataset.loaded) return;
+  try {
+    $("hostText").innerHTML = DOMPurify.sanitize(marked.parse(await (await fetch("/hosting.md")).text()));
+    $("hostText").querySelectorAll("a").forEach((a) => Object.assign(a, { target: "_blank", rel: "noopener" }));
+    $("hostText").dataset.loaded = "1";
+  } catch { $("hostText").textContent = "The guide couldn't be loaded. Close this and try again."; }
+};
+$("hostClose").onclick = () => $("hostBox").close();
 // Common questions (pipeline/common_questions.json, the ones answered every hour by get_common_answer).
 const DEMO = ${JSON.stringify(ANSWERED.map((q) => q.question))};
 const demo = (open) => { $("demoPanel").hidden = !open; $("demoBtn").setAttribute("aria-expanded", open); };
