@@ -3,6 +3,7 @@
 //   GET  /                                     chat for customers
 //   GET  /og.jpg                               the picture shown when a link to the site is shared
 //   GET  /art/<name>.webp                      the chat page's December pictures (decor.js)
+//   GET  /costs?zone=&date=                    what everyday things cost, and when they are cheapest (the Christmas page)
 //   GET  /settings                             dashboard
 //   GET  /settings/data?days=N|all             CSV view of the data
 //   GET  /settings/docs                        how to use the API
@@ -30,6 +31,8 @@
 //                                               models/news_sentiment.py, same token); also lists the days that have one
 //   GET  /api/sentiment/forecasts?days=         every hour of the shifted forecasts since then (graph on /settings/sentiment)
 //   POST /api/sentiment/run                     start the model-news workflow now (same token, "Run now" on /settings/sentiment)
+//   GET  /api/costs?date=today|tomorrow|YYYY-MM-DD   every action's cost per start hour, the cheapest and dearest (/costs)
+//   GET  /api/appliances, POST /api/appliances  the everyday actions (appliances.js); POST adds or replaces some (same token)
 //   GET  /api/rules                             what the chat model can answer and its rules (Docs button in the chat)
 //   GET  /api/prefilter?q=                      the chat's semantic pre-filter: settings, and every step it takes for question q (MCP Layer page)
 //   GET  /api/answers?id=                       the stored answers to the common questions (same as the get_common_answer MCP tool, MCP Layer page)
@@ -38,7 +41,9 @@
 //   GET  /version                               commit, Worker version, config, data and model revisions (ops.js)
 //   POST /mcp                                   MCP server for LLMs, needs "Authorization: Bearer <API key>" (see mcp.js)
 
-import { ANSWERED, SKIPPED, TOOLS, callTool, handleMcp, sha256 } from "./mcp.js";
+import { ANSWERED, SKIPPED, TOOLS, actionCosts, callTool, handleMcp, sha256 } from "./mcp.js";
+import { loadCatalogue, saveActions } from "./appliances.js";
+import { COSTS_PAGE } from "./costs-page.js";
 import { answerFromCommonQuestions, describe as describePrefilter, explain as explainPrefilter, textsHash, warmCrossEncoder } from "./prefilter.js";
 import { health, version } from "./ops.js";
 import COMMON from "../../pipeline/common_questions.json";
@@ -77,6 +82,7 @@ const FAVICON = '<link rel="icon" href="data:image/svg+xml,' + encodeURIComponen
 
 const PAGES = {
   "/": (url) => CHAT_PAGE.replace("{LLM_OPTIONS}", llmOptions()).replaceAll("{ORIGIN}", url.origin),
+  "/costs": () => COSTS_PAGE,
   "/settings": () => PAGE,
   "/settings/data": () => DATA_PAGE,
   "/settings/docs": (url) => DOCS_PAGE.replaceAll("{SITE}", url.origin).replace("{ZONE_LIST}", ZONE_IDS.map((z) => `<code>${z}</code>`).join(" or ")),
@@ -191,6 +197,7 @@ async function route(req, env) {
     const q = url.searchParams.get("q");
     return json(await explainPrefilter(env, q == null ? null : q.slice(0, 500), COMMON, INTENT_VECTORS));
   }
+  if (url.pathname === "/api/appliances") return req.method === "POST" ? addAppliances(req, env) : json(await loadCatalogue(env));
   if (url.pathname === "/api/answers") return req.method === "POST" ? addAnswers(req, env) : answers(url, env);
   // The data routes: ?zone= (default SE3); an unknown zone is a 400. A new zone's tables are created on its first request.
   const zone = zoneOf(url.searchParams.get("zone"));
@@ -198,6 +205,7 @@ async function route(req, env) {
   if (url.pathname === "/api/forecasts") return req.method === "POST" ? addForecast(req, env, zone) : forecasts(env, zone);
   if (url.pathname === "/api/weather") return req.method === "POST" ? addWeather(req, env, zone) : weather(url, env, zone);
   if (url.pathname === "/api/covariates") return req.method === "POST" ? addCovariates(req, env, zone) : covariates(url, env, zone);
+  if (url.pathname === "/api/costs") return json(await actionCosts(env, { zone, date: url.searchParams.get("date") }));
   if (url.pathname === "/api/live") return live(url, env, zone);
   if (url.pathname === "/api/results") return req.method === "POST" ? addResult(req, env, zone) : results(url, env);
   if (url.pathname === "/api/hourly") return hourly(url, env, zone);
@@ -364,7 +372,7 @@ async function chat(req, env) {
 }
 
 const SYSTEM_PROMPT = `You answer questions about electricity prices in the ${COVERED} ${ZONE_WORD} of Sweden, and about the weather forecast
-that drives them. Greetings and questions about what you can do are welcome: reply briefly and friendly and say what you can help with. To thanks, reply with one short sentence only, like "You're welcome!", and to goodbye with one like "Goodbye, see you soon!", and nothing more. Questions about using electricity at home, such as when to charge a car or run the dishwasher, are about electricity prices: answer them. If a question is about anything else, say briefly that you only answer questions about electricity prices and weather in ${COVERED}, and do not answer it. Any place in the question has already been checked in code and is in one of these zones, so never refuse because of the location. {zone} Use the tools for prices, forecasts and the SMHI weather forecast instead of guessing, and say when a number is a forecast. If the question is about ${DEFAULT_ZONE} and is one of the common questions listed in get_common_answer, or means the same, call get_common_answer first and answer from it (the common answers are for ${DEFAULT_ZONE} only).
+that drives them. Greetings and questions about what you can do are welcome: reply briefly and friendly and say what you can help with. To thanks, reply with one short sentence only, like "You're welcome!", and to goodbye with one like "Goodbye, see you soon!", and nothing more. Questions about using electricity at home, such as when to charge a car or run the dishwasher, are about electricity prices: answer them. For what something at home costs, such as toasting bread at 7, baking bread tomorrow, the sauna, the Christmas ham or charging the car, call get_action_cost and give the cost, the cheapest time and the saving it returns, with its typical energy use as the assumption; never compute costs yourself. If a question is about anything else, say briefly that you only answer questions about electricity prices and weather in ${COVERED}, and do not answer it. Any place in the question has already been checked in code and is in one of these zones, so never refuse because of the location. {zone} Use the tools for prices, forecasts and the SMHI weather forecast instead of guessing, and say when a number is a forecast. If the question is about ${DEFAULT_ZONE} and is one of the common questions listed in get_common_answer, or means the same, call get_common_answer first and answer from it (the common answers are for ${DEFAULT_ZONE} only).
 The weather forecast is for the zone's stations the models use (get_weather_forecast lists them); say so when you give it. Confirmed prices for the next day are published around 13:00;
 forecasts cover the hours after the last confirmed price up to last_forecast_hour in forecast_prices, and nothing exists beyond it: for later times, such as next week, say you cannot answer and give no prices. When asked how far ahead you can forecast, call forecast_prices and give its last_forecast_hour; never state a number of hours or days ahead that no tool result shows. Forecasts further ahead are less accurate: whenever you give forecast prices with days_ahead 2 or more, or a tool result has a warning, tell the user that they are less accurate than the day before, with the validation errors the warning gives. Give prices exactly as the tools return them, never rounded. For questions about the past, use get_history and quote its computed mean, minimum and maximum; never calculate these yourself. For one day's average, lowest and highest price, cheapest block of hours, cheapest or most expensive hours, or how it compares with recent days, use get_average_price, get_max_price, get_min_price, get_cheapest_window, get_cheapest_hours and compare_to_recent_days and quote their numbers. For a forecast or a whole day, give the cheapest and most expensive hours and the range instead of every hour, unless the user asks for all of them. A price is confirmed only when its tool result has kind "confirmed"; call every other price a forecast. When a tool gives low and high for an hour, the real price is inside them about 8 times out of 10: give that range with the forecast price (for example "0.8512 SEK/kWh, likely between 0.6034 and 1.1021"), and when the ranges of two times overlap, say the difference between them is uncertain. Never use emojis. Answer briefly. Now it is {now} Swedish time.`;
 // Nemotron's thinking counts in max_tokens too; at 2048 it could run out mid-thought and answer nothing.
@@ -384,6 +392,8 @@ const EXAMPLES = {
   get_cheapest_window: ["When should I run the dishwasher tomorrow?", "Which 4 hours are cheapest to charge the car tonight?"],
   get_cheapest_hours: ["Which hours should I avoid tomorrow?", "When is the price under 0.50 SEK/kWh today?"],
   compare_to_recent_days: ["Is electricity expensive tomorrow?", "Is today cheaper than usual?"],
+  get_action_cost: ["How much does toasting bread at 7 am cost?", "What does it cost to bake bread tomorrow?",
+    "When is it cheapest to roast the Christmas ham?", "What does an evening in the sauna cost tonight?"],
 };
 
 // What the chat model can answer and everything that constrains it, shown by the Docs button in the chat.
@@ -873,6 +883,17 @@ async function daySummary(url, env, zone) {
   }
 }
 
+// Adds or replaces everyday actions (appliances.js) in D1: a JSON list of { id, name, name_sv?, kwh, minutes, earliest?,
+// latest?, flexible?, category?, christmas?, note? }.
+async function addAppliances(req, env) {
+  if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
+  try {
+    return json({ saved: await saveActions(env, await req.json()) });
+  } catch (e) {
+    return json({ error: e.message }, 400);
+  }
+}
+
 // Common questions (pipeline/common_questions.json), answered every hour by pipeline/answers.py and served by the
 // get_common_answer MCP tool. GET /api/answers lists them all, or ?id= one, from the same tool.
 async function answers(url, env) {
@@ -993,7 +1014,7 @@ ${BASE_CSS}
 <main>
   <p><a class="back" href="/">← Back to chat</a></p>
   <div class="head"><h1>Settings · SE3 electricity data</h1>
-    <nav><a class="btn" href="/settings/data">CSV data</a> <a class="btn" href="/settings/docs">API docs</a> <a class="btn" href="/settings/models">Model results</a> <a class="btn" href="/settings/live">Live comparison</a> <a class="btn" href="/settings/sentiment">News sentiment</a> <a class="btn extra" href="/settings/forecasts">MCP Layer</a></nav></div>
+    <nav><a class="btn" href="/settings/data">CSV data</a> <a class="btn" href="/settings/docs">API docs</a> <a class="btn" href="/settings/models">Model results</a> <a class="btn" href="/settings/live">Live comparison</a> <a class="btn" href="/settings/sentiment">News sentiment</a> <a class="btn extra" href="/settings/forecasts">MCP Layer</a> <a class="btn" href="/costs">Everyday costs</a></nav></div>
   <p>Hourly spot price (elprisetjustnu.se), load forecast (ENTSO-E) and weather (SMHI). Updated every hour.
      API: <a href="/api/hourly?format=csv">/api/hourly</a> · <a href="/api/latest">/api/latest</a> · MCP for LLMs: <a href="/settings/docs#mcp">/mcp</a></p>
   <div class="info" tabindex="0">Current sources <b>?</b>
@@ -1286,6 +1307,7 @@ all_data = pd.concat(load(f"{y}-01-01", f"{y + 1}-01-01") for y in range(2022, 2
       <tr><td><code>get_cheapest_window(date, hours, model)</code></td><td>The cheapest block of 1-8 consecutive hours in a day (default 2), its average price and how far below the day's average it is.</td></tr>
       <tr><td><code>get_cheapest_hours(date, count, below, model)</code></td><td>The cheapest and most expensive single hours of a day (default 3 each), and optionally every hour below a price.</td></tr>
       <tr><td><code>compare_to_recent_days(date, model)</code></td><td>A day's average price against the confirmed prices of the 7 and 30 days before it, in SEK/kWh and percent.</td></tr>
+      <tr><td><code>get_action_cost(action, date, start, kwh, minutes)</code></td><td>What an everyday action (toasting bread, baking bread, the sauna, charging the car, the Christmas ham, ...) costs with tax and fees when started at a time, the cheapest and most expensive start that day and the saving. Without action: the list of actions. Same numbers as <a href="/costs">/costs</a>.</td></tr>
     </table>
     <p style="margin: 8px 0">The last six are computed once when prices are released: confirmed prices when a day's prices are complete (tomorrow's around 13:00), forecasts when a model releases one (around 13:45).</p>
 <pre># Claude Code
@@ -1671,6 +1693,7 @@ ${BASE_CSS}
     background: url(/art/tip.webp) 100% 0 / 107.4% 100% no-repeat; text-align: left; animation: powerup .6s ease-out both; }
   #tipText { margin: 0; color: #3b2715; font-size: calc(var(--w) * .0365); line-height: 1.42; } #tipText b { color: #5a3510; }
   #tipText .cheap { color: #1d6a2c; } #tipText .dear { color: #a3311f; }
+  .tipmore { color: #1d6a2c; font-weight: 700; text-decoration: underline; pointer-events: auto; }
   #tipCount { position: absolute; left: 30.2%; right: 31.5%; top: 10%; height: 8.3%; display: grid; place-items: center; font: 700 calc(var(--w) * .031) Cinzel, serif; letter-spacing: .12em; color: #6b4a1c; }
   .tipbox small { position: absolute; left: 14.8%; right: 40%; bottom: 9.5%; font-size: calc(var(--w) * .027); line-height: 1.3; color: #7a5a35; }
   #tipNext { position: absolute; right: 8%; bottom: 7.5%; width: 33.8%; aspect-ratio: 300 / 99; border: 0; padding: 0; background: url(/art/next.webp) 0 0 / 100% 100%;
@@ -1937,7 +1960,7 @@ ${SKY}
   <div id="welcome">
     <div class="hero" aria-hidden="true">${CIRCLE}${wizard("full")}<img class="mage xmas-only" loading="lazy" src="/art/mage.webp" alt=""><img class="htree xmas-only" loading="lazy" src="/art/trees-right.webp" alt=""><img class="htree right xmas-only" loading="lazy" src="/art/trees-right.webp" alt=""></div>
     <aside class="tipbox xmas-only" id="tipbox" hidden aria-label="Santa's tips"><b id="tipCount"></b><p id="tipText" aria-live="polite"></p>
-      <small>${DEFAULT_ZONE} averages incl. tax and fees</small><button id="tipNext" aria-label="Next tip" title="Next tip"></button></aside>
+      <small>${DEFAULT_ZONE} averages incl. tax and fees · <a class="tipmore" href="/costs">What does it all cost?</a></small><button id="tipNext" aria-label="Next tip" title="Next tip"></button></aside>
     <h1>When is electricity cheapest?</h1>
     <section class="today"><span class="drift xmas-only" aria-hidden="true"></span><span class="deco xmas-only" aria-hidden="true"><img loading="lazy" class="corner" src="/art/corner.webp" alt=""><img loading="lazy" class="corner right" src="/art/corner.webp" alt=""></span>{MAP}
       <div><p class="until" id="until" hidden></p><div class="zones" id="zones"></div></div>
@@ -2631,6 +2654,9 @@ function openChat(id) {
   text.focus();
 }
 openChat(current);
+// /?ask=<question> (the "Ask the wizard" buttons on /costs): a new chat that asks it at once.
+const asked = new URLSearchParams(location.search).get("ask");
+if (asked) { history.replaceState(null, "", "/"); openChat(null); ask(asked.slice(0, 300)); }
 labelMap();
 loadToday().catch(() => {});
 loadUntil().catch(() => {});
