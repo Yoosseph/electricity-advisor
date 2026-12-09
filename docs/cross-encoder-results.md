@@ -2,7 +2,7 @@
 
 _The scripts named below were run on a separate experiments branch and are not kept in this repository; the results and the choices they led to are._
 
-Outputs of the scripts in this folder, rerun on 2026-12-08 on the current `pipeline/common_questions.json`, unless a
+Outputs of the experiment scripts, rerun on 2026-12-08 on the current `pipeline/common_questions.json`, unless a
 section says otherwise. Each section names the script; rerun it to get the full table.
 
 **Question sets** (labelled by hand against what each precomputed answer actually says):
