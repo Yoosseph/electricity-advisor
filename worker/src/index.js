@@ -1578,6 +1578,8 @@ ${BASE_CSS}
   dialog dl { display: grid; grid-template-columns: max-content 1fr; gap: 8px 14px; margin: 0; }
   dialog dt { font-weight: 600; } dialog dd { margin: 0; color: var(--muted); }
   dialog dl.tools dt { font: 13px ui-monospace, Consolas, monospace; color: var(--spark); }
+  #qrBox { max-width: 320px; text-align: center; } #qrCode svg { width: 100%; height: auto; margin-top: 14px; border-radius: 8px; }
+  #qrUrl { margin: 10px 0 0; color: var(--muted); word-break: break-all; }
   @media (max-width: 560px) { .rrow, dialog dl { grid-template-columns: 1fr; } dialog dd { margin-bottom: 6px; } }
   /* The thread: your messages in violet, answers in glass beside the wizard. */
   #log { flex: 1; overflow-y: auto; }
@@ -1896,6 +1898,7 @@ ${SKY}
   <button class="ghost" id="sideBtn" aria-label="Chats" title="Chats">{LIST}</button>
   <div class="brand"><span class="logo">${HAT}</span>${SANTA}<span class="name">Electrosave${SWIRL}</span></div>
   <nav>
+    <button class="ghost gilt" id="qr" aria-label="QR code">QR</button>
     <button class="ghost gilt" id="rules" aria-label="Docs">${SCROLL}<span>Docs</span></button>
     <button class="ghost magic" id="new" aria-label="New chat">${HAT_ICON}{PLUS}<span>New chat</span>${WAND}</button>
     <a class="icon gilt" id="set" href="/settings" aria-label="Settings" title="Settings">{GEAR}</a>
@@ -1903,6 +1906,8 @@ ${SKY}
 </div><div class="lights xmas-only" aria-hidden="true"></div></header>
 <dialog id="rulesBox"><div class="dhead"><b>Docs: what the assistant can answer, and its rules</b><button class="ghost" id="close">Close</button></div>
   <div id="rulesList">Loading…</div></dialog>
+<dialog id="qrBox"><div class="dhead"><b>Scan to open Electrosave</b><button class="ghost" id="qrClose">Close</button></div>
+  <div id="qrCode"></div><p id="qrUrl"></p></dialog>
 <div id="log"><div class="wrap" id="thread">
   <div id="welcome">
     <div class="hero" aria-hidden="true">${CIRCLE}${wizard("full")}<img class="mage xmas-only" loading="lazy" src="/art/mage.webp" alt=""><img class="htree xmas-only" loading="lazy" src="/art/trees-right.webp" alt=""><img class="htree right xmas-only" loading="lazy" src="/art/trees-right.webp" alt=""></div>
@@ -1941,6 +1946,7 @@ ${SKY}
 </div></footer>
 <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const thread = $("thread"), log = $("log"), text = $("text"), send = $("send"), form = $("form");
@@ -2436,6 +2442,14 @@ $("rules").onclick = async () => {
   $("rulesList").dataset.loaded = "1";
 };
 $("close").onclick = () => $("rulesBox").close();
+// A QR code of this site, so a phone can open it by scanning instead of typing the link.
+$("qr").onclick = () => {
+  const q = qrcode(0, "M"); q.addData(location.origin + "/"); q.make();
+  $("qrCode").innerHTML = q.createSvgTag({ cellSize: 6, margin: 4, scalable: true });
+  $("qrUrl").textContent = location.origin;
+  $("qrBox").showModal();
+};
+$("qrClose").onclick = () => $("qrBox").close();
 // Common questions (pipeline/common_questions.json, the ones answered every hour by get_common_answer).
 const DEMO = ${JSON.stringify(ANSWERED.map((q) => q.question))};
 const demo = (open) => { $("demoPanel").hidden = !open; $("demoBtn").setAttribute("aria-expanded", open); };
