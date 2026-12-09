@@ -13,7 +13,7 @@
 //      and why, for tuning the threshold and finding new common questions.
 //
 // With a cross-encoder (CE_URL and the CE_KEY secret set; ce_space/ on Google Cloud Run), step 3 is instead the design
-// tested in experiments/ (results in experiments/results.md on the ce-experiments branch), because bge-m3 measures
+// tested on labelled questions (results in docs/cross-encoder-results.md), because bge-m3 measures
 // topic, not meaning ("cheapest" and "most expensive" score alike). The thresholds are fixed in DEFAULTS below:
 //   a. Only the best common question counts, if its similarity is >= 0.70 and no llm_anchor scores as high
 //      (no margin rule). An exact match (an example itself) is answered without the cross-encoder.
@@ -483,7 +483,7 @@ export function configFrom(env = {}) {
     // The cross-encoder: on when its address and key are set (the key itself stays in env, never in this object).
     ce: Boolean(ceUrl && env.CE_KEY), ceUrl,
     budgetMs: f(env.PREFILTER_BUDGET_MS, DEFAULTS.budgetMs, 1, 10000),  // the whole pre-filter with the cross-encoder
-    // Tuned on the labelled questions (experiments/results.md on the ce-experiments branch), so constants, not vars.
+    // Tuned on the labelled questions (docs/cross-encoder-results.md), so constants, not vars.
     ceCut: DEFAULTS.ceCut, ceEntail: DEFAULTS.ceEntail, ceContra: DEFAULTS.ceContra,
     ceWarmMs: DEFAULTS.ceWarmMs,
   };
