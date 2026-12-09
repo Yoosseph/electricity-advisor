@@ -46,6 +46,7 @@ import { loadCatalogue, saveActions } from "./appliances.js";
 import { COSTS_PAGE } from "./costs-page.js";
 import { answerFromCommonQuestions, describe as describePrefilter, explain as explainPrefilter, textsHash, warmCrossEncoder } from "./prefilter.js";
 import { health, version } from "./ops.js";
+import { log, logError } from "./log.js";
 import COMMON from "../../pipeline/common_questions.json";
 import INTENT_VECTORS from "./intent-vectors.json";  // built by pipeline/embed_intents.py
 import { MAX_WINDOW, daysOf, rebuildSummaries, summarizeConfirmed, summarizeForecast } from "./summaries.js";
@@ -217,25 +218,34 @@ async function route(req, env) {
 
 export default {
   // Errors in any route become a JSON 500 with the message (awaited, so async errors are caught too) and go to the logs.
+  // Every request is logged (log.js); for /api/chat, ms is the time to the start of the stream (the chat event has the rest).
   async fetch(req, env, ctx) {
+    const started = Date.now(), url = new URL(req.url), path = url.pathname;
     // Opening the chat or asking something wakes the cross-encoder in the background (at most every 2 minutes), so it
     // has usually started (about 20 s) by the time a question needs it. Never delays the response.
-    const path = new URL(req.url).pathname;
     if ((path === "/" && req.method === "GET") || (path === "/api/chat" && req.method === "POST")) {
       const warming = warmCrossEncoder(env);
       if (warming) ctx?.waitUntil(warming);
     }
+    let res;
     try {
-      return await route(req, env);
+      res = await route(req, env);
     } catch (e) {
-      if (e.status) return json({ error: e.message }, e.status);  // e.g. an unknown ?zone=
-      console.error(req.method, new URL(req.url).pathname, e);
-      return json({ error: String(e) }, 500);
+      if (e.status) res = json({ error: e.message }, e.status);  // e.g. an unknown ?zone=
+      else {
+        logError("route", e, { method: req.method, path: url.pathname });
+        res = json({ error: String(e) }, 500);
+      }
     }
+    log("request", { method: req.method, path: url.pathname, zone: url.searchParams.get("zone"), status: res.status,
+      ms: Date.now() - started, colo: req.cf?.colo ?? null, country: req.cf?.country ?? null });
+    return res;
   },
 
   scheduled(event, env, ctx) {
-    ctx.waitUntil(startWorkflows(SCHEDULE[event.cron] || [], env));
+    const list = SCHEDULE[event.cron] || [];
+    ctx.waitUntil(startWorkflows(list, env).then((errors) =>
+      log("cron", { cron: event.cron, workflows: list.map(([file]) => file), failed: errors.length })));
   },
 };
 
@@ -250,7 +260,7 @@ async function startWorkflows(list, env) {
     });
     if (!r.ok) errors.push(`could not start ${file}: ${r.status} ${await r.text()}`);
   }
-  errors.forEach((e) => console.error(e));
+  errors.forEach((e) => logError("cron", e));
   return errors;
 }
 
@@ -276,7 +286,7 @@ async function transcribe(req, env) {
       if (!r.ok) throw new Error(r.status + " " + (await r.text()).slice(0, 300));
       ({ text } = await r.json());
     } catch (e) {
-      console.error("OpenAI transcription failed, using Workers AI instead:", String(e));
+      logError("transcribe", e, { fallback: "workers-ai" });  // OpenAI failed: Whisper on Workers AI answers instead
     }
   }
   if (text == null) {
@@ -297,7 +307,7 @@ async function speak(text, env) {
     body: JSON.stringify({ model: "gpt-4o-mini-tts", voice: "nova", input: String(text).slice(0, 4000), response_format: "mp3",
       instructions: "Speak warmly, calmly and naturally, like a friendly assistant." }) });
   if (!r.ok) {
-    console.error("OpenAI speech failed:", r.status, (await r.text()).slice(0, 300));
+    logError("speak", `OpenAI ${r.status}: ${(await r.text()).slice(0, 300)}`);
     return json({ error: "No voice available." }, 502);
   }
   return new Response(r.body, { headers: { "content-type": "audio/mpeg" } });
@@ -362,12 +372,24 @@ async function chat(req, env) {
   const llm = isOpenAI(picked) ? picked : "nemotron";
   const { readable, writable } = new TransformStream();
   const writer = writable.getWriter(), encoder = new TextEncoder();
+  // One "chat" log line per answer (log.js). outcome: "scope" (the gate's fixed reply), "prefilter" (a stored common
+  // answer), "model", or "not_connected"; respond fills in outcome, zone, steps and finish.
+  const started = Date.now();
+  const turn = { llm, reasoning: Boolean(reasoning), messages: messages.length, question_chars: String(messages.at(-1)?.content || "").length,
+    outcome: null, zone: null, steps: 0, tools: [], prefilter: null, first_text_ms: null, answer_chars: 0, error: null };
   let failed = false;
-  const send = (event) => { failed ||= Boolean(event.error); return writer.write(encoder.encode(JSON.stringify(event) + "\n")).catch(() => {}); };
+  const send = (event) => {
+    if (event.text) { turn.first_text_ms ??= Date.now() - started; turn.answer_chars += event.text.length; }
+    if (event.tool) turn.tools.push(event.tool);
+    if (event.prefilter) turn.prefilter = { path: event.prefilter.path, reason: event.prefilter.reason, intent: event.prefilter.intent };
+    if (event.error) { failed = true; turn.error = String(event.error).slice(0, 300); }
+    return writer.write(encoder.encode(JSON.stringify(event) + "\n")).catch(() => {});
+  };
   // A place split between SE3 and another zone: the zone note goes after the answer (not after an error, which it would hide).
   const note = checkScope(String(messages.at(-1)?.content || "")).note;
-  respond(env, messages, send, reasoning, llm).then(() => note && !failed && send({ text: "\n\n" + note }))
-    .catch((e) => send({ error: e.message })).finally(() => writer.close().catch(() => {}));
+  respond(env, messages, send, reasoning, llm, turn).then(() => note && !failed && send({ text: "\n\n" + note }))
+    .catch((e) => { logError("chat", e, { llm }); return send({ error: e.message }); })
+    .finally(() => { log("chat", { ...turn, ms: Date.now() - started }); return writer.close().catch(() => {}); });
   return new Response(readable, { headers: { "content-type": "application/x-ndjson" } });
 }
 
@@ -414,20 +436,24 @@ function rules(env) {
   };
 }
 
-async function respond(env, messages, send, reasoning, llm) {
+async function respond(env, messages, send, reasoning, llm, turn = {}) {
+  turn.outcome = "not_connected";
   if (!env[llm === "nemotron" ? "NVIDIA_API_KEY" : "OPENAI_API_KEY"]) return send({ text: (llm === "nemotron" ? "Nemotron" : "OpenAI") + " is not connected yet." });
   const scope = checkScope(String(messages.at(-1)?.content || ""));
   const asked = messages.some((m) => m.role === "assistant" && m.content === CLARIFY);
+  turn.outcome = "scope";
   if (scope.reply) return send({ text: scope.reply === CLARIFY && asked ? CLARIFY_AGAIN : scope.reply });
   const zone = chatZone(messages, scope);
+  turn.zone = zone;
   // Semantic pre-filter, only with Fast answers (reasoning off) and only for the default zone, whose common answers are
   // stored: a common question then gets its precomputed answer without the model. The page is told either way
   // ({"prefilter"}), so it can show the similarity and threshold under the answer.
   if (!reasoning && zone === DEFAULT_ZONE && messages.at(-1)?.role === "user") {
     const { text, ...decision } = await answerFromCommonQuestions(env, String(messages.at(-1).content || ""), COMMON, INTENT_VECTORS);
     send({ prefilter: decision });
-    if (text) return send({ text });
+    if (text) { turn.outcome = "prefilter"; return send({ text }); }
   }
+  turn.outcome = "model";
   const now = new Date().toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" }).slice(0, 16);
   const zoneRule = zone ? `The question is about ${zone} (${ZONE_INFO[zone].name}); every tool call is made for ${zone}.`
     : `The question is about several zones (${scope.zones.join(", ")}): pass the zone argument to each tool call.`;
@@ -435,9 +461,10 @@ async function respond(env, messages, send, reasoning, llm) {
     { role: "system", content: SYSTEM_PROMPT.replace("{now}", now).replace("{zone}", zoneRule) },
     ...messages.slice(-HISTORY).map(({ role, content }) => ({ role: role === "user" ? "user" : "assistant", content: String(content) })),
   ];
-  if (llm !== "nemotron") return respondOpenAI(env, llm, history, send, reasoning, zone);
+  if (llm !== "nemotron") return respondOpenAI(env, llm, history, send, reasoning, zone, turn);
   const tools = TOOLS.map(({ name, description, inputSchema }) => ({ type: "function", function: { name, description, parameters: inputSchema } }));
   for (let step = 0; step < STEPS; step++) {
+    turn.steps = step + 1;
     const r = await fetch("https://integrate.api.nvidia.com/v1/chat/completions", {
       method: "POST",
       headers: { authorization: `Bearer ${env.NVIDIA_API_KEY}`, "content-type": "application/json" },
@@ -447,6 +474,7 @@ async function respond(env, messages, send, reasoning, llm) {
     });
     if (!r.ok) return send({ error: `The model could not answer (${r.status}): ${(await r.text()).slice(0, 300)}` });
     const { content, calls, finish } = await readModelStream(r.body, send);
+    turn.finish = finish;
     if (!calls.length && !content.trim() && finish === "length")
       return send({ error: "The model ran out of room while thinking. Try again, or turn on Fast answers." });
     if (!calls.length) return;
@@ -467,11 +495,12 @@ async function respond(env, messages, send, reasoning, llm) {
 // An OpenAI model (key in the OPENAI_API_KEY secret) through OpenAI's Responses API: same prompt,
 // tools and streamed events as Nemotron. After tool calls, only their results are sent, with previous_response_id, so
 // OpenAI keeps the conversation and the model's reasoning between rounds (the Responses API needs that for tool calls).
-async function respondOpenAI(env, model, history, send, reasoning, zone) {
+async function respondOpenAI(env, model, history, send, reasoning, zone, turn = {}) {
   const [system, ...messages] = history;
   const tools = TOOLS.map(({ name, description, inputSchema }) => ({ type: "function", name, description, parameters: inputSchema }));
   let input = messages, previous;
   for (let step = 0; step < STEPS; step++) {
+    turn.steps = step + 1;
     const r = await fetch("https://api.openai.com/v1/responses", {
       method: "POST",
       headers: { authorization: `Bearer ${env.OPENAI_API_KEY}`, "content-type": "application/json" },
@@ -612,7 +641,7 @@ async function addForecast(req, env, zone) {
   try {
     summarized = await summarizeForecast(env, model, daysOf(forecast.map((r) => r.time_utc)), zone);
   } catch (e) {
-    console.error("summarizeForecast failed", e);
+    logError("summarizeForecast", e, { model, zone });
   }
   return json({ released: model, zone, hours: forecast.length, summarized });
 }
@@ -852,7 +881,7 @@ async function ingest(req, env, zone) {
   try {
     summarized = await summarizeConfirmed(env, rows.filter((r) => r.SEK_per_kWh != null).map((r) => r.Time.slice(0, 10)), zone);
   } catch (e) {
-    console.error("summarizeConfirmed failed", e);
+    logError("summarizeConfirmed", e, { zone });
   }
   return json({ upserted: rows.length, zone, summarized });
 }

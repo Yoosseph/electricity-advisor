@@ -1,6 +1,7 @@
 // Minimal MCP server for LLM clients: Streamable HTTP, JSON responses, no sessions.
 // Connect to <site>/mcp with the header "Authorization: Bearer <API key>" (keys are made with POST /api/keys).
 // Every tool takes an optional zone (bidding_zones.json; default SE3) and reads that zone's tables (zones.js).
+import { log } from "./log.js";
 import { MAX_WINDOW, addDays } from "./summaries.js";
 import { CATEGORIES, DEFAULTS, FEES_TEXT, dayAfter, findAction, loadCatalogue, parseStart, plan } from "./appliances.js";
 import { DEFAULT_ZONE, ZONE_IDS, ZONE_INFO, ensureZone, runZone, stationName, table, zoneOf } from "./zones.js";
@@ -236,10 +237,13 @@ export async function handleMcp(req, env) {
       return reply({ tools: TOOLS });
     case "tools/call": {
       if (!(msg.params?.name in TOOL_FUNCTIONS)) return fail(-32602, "Unknown tool: " + msg.params?.name);
+      const started = Date.now(), args = msg.params.arguments || {};
       try {
-        const data = await callTool(env, msg.params.name, msg.params.arguments || {});
+        const data = await callTool(env, msg.params.name, args);
+        log("mcp_tool", { tool: msg.params.name, zone: args.zone ?? null, ms: Date.now() - started, error: null });
         return reply({ content: [{ type: "text", text: JSON.stringify(data) }] });
       } catch (e) {
+        log("mcp_tool", { tool: msg.params.name, zone: args.zone ?? null, ms: Date.now() - started, error: e.message });
         return reply({ content: [{ type: "text", text: e.message }], isError: true });
       }
     }
