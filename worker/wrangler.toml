@@ -25,6 +25,12 @@ binding = "AI"
 [version_metadata]
 binding = "CF_VERSION_METADATA"
 
+# Workers Logs: keeps every console line (src/log.js writes one JSON object per line) for search in the Cloudflare
+# dashboard (Workers & Pages > electricity-advisor > Logs). Lower head_sampling_rate (0-1) if the daily log limit is reached.
+[observability]
+enabled = true
+head_sampling_rate = 1
+
 # Cloudflare starts the GitHub workflows on time (see SCHEDULE in src/index.js); GitHub's own schedule skips runs when busy.
 [triggers]
 crons = ["0 * * * *", "17 * * * *", "45 13 * * *", "30 14 * * *"]
