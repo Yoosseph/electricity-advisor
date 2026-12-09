@@ -1568,35 +1568,34 @@ ${BASE_CSS}
   dialog::backdrop { background: rgba(5, 4, 20, .6); backdrop-filter: blur(4px); }
   .dhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
   .dhead b { font: 700 16px Cinzel, serif; letter-spacing: .04em; color: var(--gold); }
-  #rulesList { display: grid; gap: 14px; margin-top: 14px; font-size: 14px; }
+  #rulesList { display: grid; gap: 14px; align-content: start; }
   .rchips { display: flex; flex-wrap: wrap; gap: 6px; }
-  .rchip { padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--arcane); background: rgba(167, 139, 250, .14); }
-  .rcard { padding: 14px 16px; border: 1px solid var(--edge); border-radius: 12px; background: rgba(23, 20, 58, .5); }
-  .rcard h3 { margin: 0 0 4px; font-size: 15px; color: #fff; }
-  .rnote { margin: 0 0 10px; font-size: 13px; color: var(--muted); }
-  .rrow { display: grid; grid-template-columns: 1fr 1.5fr; gap: 12px; padding: 8px 0; border-top: 1px solid var(--edge); }
-  .rq { font-style: italic; } .rreply { color: var(--gold); } .rreply.ok { color: var(--green); }
-  dialog blockquote { margin: 0; padding: 10px 12px; border-left: 3px solid var(--arcane); border-radius: 0 8px 8px 0; background: rgba(11, 10, 31, .7); }
+  .rchip { padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; color: #6b4a1c; background: rgba(201, 162, 74, .22); }
+  .rcard { padding: 14px 16px; border: 1px solid #e0c98f; border-radius: 12px; background: rgba(255, 255, 255, .35); }
+  .rcard h3 { margin: 0 0 4px; font: 700 15px Cinzel, serif; color: #5a3510; }
+  .rnote { margin: 0 0 10px; font-size: 13px; color: #7a5a35; }
+  .rrow { display: grid; grid-template-columns: 1fr 1.5fr; gap: 12px; padding: 8px 0; border-top: 1px solid #e0c98f; }
+  .rq { font-style: italic; } .rreply { color: #a3311f; } .rreply.ok { color: #1d6a2c; }
+  dialog blockquote { margin: 0; padding: 10px 12px; border-left: 3px solid #c9a24a; border-radius: 0 8px 8px 0; background: rgba(120, 80, 20, .08); }
   dialog dl { display: grid; grid-template-columns: max-content 1fr; gap: 8px 14px; margin: 0; }
-  dialog dt { font-weight: 600; } dialog dd { margin: 0; color: var(--muted); }
-  dialog dl.tools dt { font: 13px ui-monospace, Consolas, monospace; color: var(--spark); }
+  dialog dt { font-weight: 600; } dialog dd { margin: 0; color: #5c4326; }
+  dialog dl.tools dt { font: 13px ui-monospace, Consolas, monospace; color: #1d6a2c; }
   #qrBox { max-width: 320px; text-align: center; } #qrCode svg { width: 100%; height: auto; margin-top: 14px; border-radius: 8px; }
   #qrUrl { margin: 10px 0 0; color: var(--muted); word-break: break-all; }
-  #rulesBox .dhead { position: sticky; top: -22px; z-index: 2; margin: -22px -22px 0; padding: 18px 22px 12px; background: #0f0c28; }
-  /* Want to host?: businesshandoff.md on a Christmas parchment like Santa's tips. Only the text scrolls, so the cross stays in reach. */
-  #hostBox[open] { display: flex; flex-direction: column; max-width: 760px; height: 85dvh; padding: 0; overflow: visible; border: 3px solid #c9a24a;
+  /* Docs and Want to host? (businesshandoff.md) on a Christmas parchment like Santa's tips. Only the text scrolls, so the cross stays in reach. */
+  :is(#hostBox, #rulesBox)[open] { display: flex; flex-direction: column; max-width: 760px; height: 85dvh; padding: 0; overflow: visible; border: 3px solid #c9a24a;
     border-radius: 16px; background: linear-gradient(#fbf3de, #f0e0b9); color: #3b2715;
     box-shadow: inset 0 0 0 5px #fbf3de, inset 0 0 0 6px #d9bf85, 0 30px 80px rgba(0, 0, 0, .6); }
-  #hostBox .dhead { padding: 18px 22px 12px 26px; border-bottom: 1px solid #d9bf85; } #hostBox .dhead b { color: #6b4a1c; }
-  #hostBox .ghost { border-color: #c9a24a; background: #fbf3de; color: #6b4a1c; } #hostText :is(p, li, td, th) { color: #3b2715; }
-  #hostText { flex: 1; overflow-y: auto; padding: 4px 26px 24px; font-size: 14px; line-height: 1.55; }
+  :is(#hostBox, #rulesBox) .dhead { padding: 18px 22px 12px 26px; border-bottom: 1px solid #d9bf85; } :is(#hostBox, #rulesBox) .dhead b { color: #6b4a1c; }
+  :is(#hostBox, #rulesBox) .ghost { border-color: #c9a24a; background: #fbf3de; color: #6b4a1c; } #hostText :is(p, li, td, th) { color: #3b2715; }
+  :is(#hostText, #rulesList) { flex: 1; overflow-y: auto; padding: 4px 26px 24px; font-size: 14px; line-height: 1.55; } #rulesList { padding-top: 16px; }
   #hostText :is(h1, h2) { font-family: Cinzel, serif; color: #5a3510; } #hostText h1 { font-size: 20px; }
   #hostText h2 { margin-top: 24px; font-size: 16px; border-bottom: 1px solid #e0c98f; }
   #hostText a { color: #1d6a2c; } #hostText code { padding: 0 4px; border-radius: 4px; background: rgba(120, 80, 20, .12); }
   #hostText table { width: 100%; border-collapse: collapse; font-size: 13px; } #hostText :is(th, td) { padding: 5px 8px; border: 1px solid #e0c98f; text-align: left; vertical-align: top; }
   #hostText hr { border: 0; border-top: 1px solid #d9bf85; }
-  .xmas #hostBox::before { content: ""; position: absolute; left: 12px; right: 12px; top: -8px; height: 14px; pointer-events: none; background: ${CAP} 0 0 / 100% 100%; }
-  .xmas #hostBox::after { content: ""; position: absolute; left: -14px; top: -14px; width: 96px; height: 90px; pointer-events: none; background: url(/art/corner.webp) 0 0 / 100% 100% no-repeat; }
+  .xmas :is(#hostBox, #rulesBox)::before { content: ""; position: absolute; left: 12px; right: 12px; top: -8px; height: 14px; pointer-events: none; background: ${CAP} 0 0 / 100% 100%; }
+  .xmas :is(#hostBox, #rulesBox)::after { content: ""; position: absolute; left: -14px; top: -14px; width: 96px; height: 90px; pointer-events: none; background: url(/art/corner.webp) 0 0 / 100% 100% no-repeat; }
   @media (max-width: 560px) { .rrow, dialog dl { grid-template-columns: 1fr; } dialog dd { margin-bottom: 6px; } #qr { display: none; } }
   @media (max-width: 1249px) { #host span { display: none; } } @media (max-width: 900px) { #host { display: none; } }
   @media (min-width: 1100px) and (max-width: 1249px) { html:not(.xmas) #qr { display: none; } }  /* would cover the title */
