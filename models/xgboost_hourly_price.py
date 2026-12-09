@@ -24,7 +24,7 @@ from sklearn.metrics import mean_absolute_error, root_mean_squared_error, r2_sco
 from xgboost import XGBRegressor
 
 from baseline import TEST_END, TEST_START, TZ, VAL_END, VAL_START, load
-from report import DAYS, day2_metrics, days_ahead, period, report, upload_forecast, window_metrics
+from report import DAYS, day2_metrics, days_ahead, period, predictions_frame, report, upload_forecast, window_metrics
 
 TARGET = "SEK_per_kWh"
 RAW_FEATURES = ["Temperature", "Wind Speed", "Cloud Coverage", "Demand_MW", "Radiation", "Sunshine"]
@@ -105,6 +105,8 @@ def evaluate(name, raw, data, on, params=PARAMS):
         evaluated_on=on,
         metrics=metrics,
         seconds=time.perf_counter() - started,
+        predictions=predictions_frame(actual, pred),
+        curves={"val_rmse_per_tree": m.evals_result().get("validation_0", {}).get("rmse", [])},  # learning curve
     )
 
 

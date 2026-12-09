@@ -1,6 +1,7 @@
 """Send model runs (shown on /models) and forecasts (served by /mcp) to the site. Used by every model script.
 
-Needs SITE_URL and INGEST_TOKEN to upload; without them the run is only printed.
+Needs SITE_URL and INGEST_TOKEN to upload; without them the run is only printed. Every run is also logged to MLflow
+(tracking.py), with or without an upload.
 
 Every model script runs for one bidding zone: --zone SE4 (or ZONE=SE4), default SE3. Its data, runs and forecasts are
 that zone's, and the release gate compares with that zone's baseline. The zones are in pipeline/bidding_zones.json.
@@ -13,6 +14,8 @@ from pathlib import Path
 import pandas as pd
 import requests
 from sklearn.metrics import mean_absolute_error, r2_score, root_mean_squared_error
+
+import tracking
 
 BIDDING_ZONES = json.loads((Path(__file__).resolve().parents[1] / "pipeline" / "bidding_zones.json").read_text(encoding="utf-8"))
 DEFAULT_ZONE = BIDDING_ZONES["default"]
@@ -51,7 +54,13 @@ def period(series):
     return {"from": t[0].isoformat(timespec="minutes"), "to": t[-1].isoformat(timespec="minutes"), "hours": len(series)}
 
 
-def report(model, params, split, evaluated_on, metrics, seconds):
+def report(model, params, split, evaluated_on, metrics, seconds, predictions=None, curves=None):
+    """Post a scored run to /models and log it to MLflow.
+
+    predictions: optional DataFrame of the hours scored (columns actual, pred, optionally low and high; see
+    predictions_frame), attached to the MLflow run as predictions.csv and a forecast-vs-actual plot.
+    curves: optional {"metric": [value per step]} logged as MLflow step metrics (e.g. validation RMSE per tree).
+    """
     env = os.environ
     run = {
         "model": model,
@@ -66,11 +75,21 @@ def report(model, params, split, evaluated_on, metrics, seconds):
                    if "GITHUB_RUN_ID" in env else "",
     }
     print(json.dumps(run, indent=2))
+    tracking.log_run(run, predictions=predictions, curves=curves)
     if env.get("SITE_URL") and env.get("INGEST_TOKEN"):
         r = requests.post(env["SITE_URL"].rstrip("/") + "/api/results", json=run,
                           headers={"Authorization": f"Bearer {env['INGEST_TOKEN']}"}, timeout=30)
         raise_for_site(r)
         print("uploaded to", env["SITE_URL"].rstrip("/") + "/models")
+
+
+def predictions_frame(actual, pred, low=None, high=None):
+    """The hours scored as one DataFrame (actual, pred[, low, high]) for report(predictions=...)."""
+    df = pd.DataFrame({"actual": actual, "pred": pd.Series(pred, index=actual.index) if not isinstance(pred, pd.Series)
+                       else pred.reindex(actual.index)})
+    if low is not None:
+        df["low"], df["high"] = low.reindex(actual.index), high.reindex(actual.index)
+    return df
 
 
 def window_metrics(actual, pred, windows=(1, 2, 3, 4)):

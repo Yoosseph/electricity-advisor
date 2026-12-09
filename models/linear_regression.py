@@ -16,7 +16,7 @@ from sklearn.linear_model import LinearRegression
 from sklearn.metrics import mean_absolute_error, root_mean_squared_error, r2_score
 
 from baseline import TEST_END, TEST_START, VAL_END, VAL_START, load
-from report import period, report
+from report import period, predictions_frame, report
 
 TARGET = "SEK_per_kWh"
 LAGS = ["lag_24", "lag_168"]
@@ -73,6 +73,7 @@ def main():
             evaluated_on=on,
             metrics=metrics,
             seconds=time.perf_counter() - started,
+            predictions=predictions_frame(actual, pred),
         )
 
 

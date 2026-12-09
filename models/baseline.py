@@ -15,7 +15,8 @@ import time
 import pandas as pd
 from sklearn.metrics import mean_absolute_error, root_mean_squared_error, r2_score
 
-from report import DAYS, DEFAULT_ZONE, ZONE, day2_metrics, days_ahead, period, report, upload_forecast, window_metrics, zone_param
+from report import (DAYS, DEFAULT_ZONE, ZONE, day2_metrics, days_ahead, period, predictions_frame, report, upload_forecast,
+                    window_metrics, zone_param)
 
 # The site the pipeline uploads to. SITE_URL (set in the workflows) wins, so moving the site only needs that secret changed.
 SITE_URL = os.environ.get("SITE_URL") or "https://electricity-advisor.electroadvisor.workers.dev"
@@ -75,6 +76,7 @@ def main():
         evaluated_on=on,
         metrics=metrics,
         seconds=time.perf_counter() - started,
+        predictions=predictions_frame(actual, pred),
     )
 
 

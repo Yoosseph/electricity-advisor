@@ -1,0 +1,37 @@
+name: mlflow-compare
+
+# Run workflow (manual): copies every model run on /models (GET /api/results, all zones) into a fresh MLflow store and
+# writes the comparison of the latest run per model and zone (models/mlflow_compare.py). Reads only public data and
+# uploads nothing to the site. The MLflow store and the comparison (tables and charts) are attached as an artifact:
+# download it and open the store with  mlflow ui --backend-store-uri sqlite:///mlruns/mlflow.db
+on:
+  workflow_dispatch:
+    inputs:
+      split:
+        description: "Period to compare: val, or test"
+        type: choice
+        options: [val, test]
+        default: val
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SITE_URL: ${{ secrets.SITE_URL }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install "mlflow==3.18.0" "matplotlib>=3.8" "pandas>=2.0" "requests>=2.31"
+      - name: Import the runs on /models and compare
+        run: python models/mlflow_compare.py --import-site --split ${{ inputs.split }} >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mlflow-compare-${{ inputs.split }}
+          path: |
+            mlruns/
+            results/mlflow/
+          if-no-files-found: ignore

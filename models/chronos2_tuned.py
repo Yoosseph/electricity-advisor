@@ -34,8 +34,9 @@ from chronos import Chronos2Pipeline
 from chronos.chronos2.preprocess import from_list_of_dicts
 
 from baseline import TEST_END, TEST_START, TZ, VAL_END, VAL_START, load, load_covariates
-from chronos2 import (CONTEXT_DAYS, DEVICE, INTERVAL_PARAMS, MODEL_ID, TARGET, forecast_interval, local_start, release, scores,
-                      scores_day2, with_calibration_days)
+from chronos2 import (CONTEXT_DAYS, DEVICE, INTERVAL_PARAMS, MODEL_ID, TARGET, forecast_interval, interval_predictions,
+                      local_start, release, scores, scores_day2, with_calibration_days)
+import tracking
 from report import BIDDING_ZONES, DAYS, DEFAULT_ZONE, ZONE, period, report
 
 MODEL = "Chronos-2 V3"  # v1 is "Chronos-2" (chronos2.py, zero-shot), which keeps running for comparison
@@ -88,26 +89,34 @@ def prices():
     return data.loc[(data.index < pd.Timestamp.now("UTC")) & data[TARGET].notna(), TARGET]  # the API also returns tomorrow
 
 
-def train(covariates=COVARIATES, weather=None, save=True):
-    """Fine-tune on the prices and weather before VAL_START with FINE_TUNE, save the adapter to ADAPTER and return the
+def train(covariates=COVARIATES, weather=None, save=True, model=MODEL, adapter=ADAPTER):
+    """Fine-tune on the prices and weather before VAL_START with FINE_TUNE, save the adapter to `adapter` and return the
     model. covariates and weather (a DataFrame with those columns, default load_weather) for another model's columns
-    (Chronos-2 V4, chronos2_tuned_v4.py); save=False leaves ADAPTER as it is (V4 saves to its own folder)."""
+    (Chronos-2 V4, chronos2_tuned_v4.py, which passes its own model name and adapter folder); save=False saves nothing.
+    The fine-tune is an MLflow run (tracking.py, kind "train"): its settings, training loss per step and the adapter."""
     covariates = list(covariates)
     train = prices()[:VAL_START - pd.Timedelta(hours=1)]
     weather = load_weather(1, columns=covariates) if weather is None else weather
     inputs = from_list_of_dicts([{"target": train.to_numpy(dtype="float32"),
                                   "past_covariates": {c: weather.loc[train.index, c].to_numpy(dtype="float32") for c in covariates}}],
                                 prediction_length=24, known_covariates_names=covariates)
-    base = Chronos2Pipeline.from_pretrained(MODEL_ID, device_map=DEVICE)
-    with tempfile.TemporaryDirectory() as checkpoints:
-        tuned = base.fit(inputs, prediction_length=24, context_length=24 * CONTEXT_DAYS, finetune_mode=FINE_TUNE["mode"],
-                         learning_rate=FINE_TUNE["learning_rate"], num_steps=FINE_TUNE["steps"],
-                         batch_size=FINE_TUNE["batch_size"] * (1 + len(covariates)),  # Chronos counts every covariate as a series
-                         output_dir=checkpoints, seed=FINE_TUNE["seed"], report_to="none")  # LoRA rank 8 is Chronos' default
-    tuned.model.eval()  # fit() leaves the model in training mode (dropout on)
-    if save:
-        tuned.save_pretrained(ADAPTER)
-        print("saved", ADAPTER)
+    params = {"model_id": MODEL_ID, "fine_tune": FINE_TUNE, "context_days": CONTEXT_DAYS, "covariates": covariates,
+              "device": DEVICE, "train_hours": len(train), "train_from": period(train)["from"], "train_to": period(train)["to"]}
+    with tracking.training_run(model, ZONE, params) as run:
+        base = Chronos2Pipeline.from_pretrained(MODEL_ID, device_map=DEVICE)
+        with tempfile.TemporaryDirectory() as checkpoints:
+            tuned = base.fit(inputs, prediction_length=24, context_length=24 * CONTEXT_DAYS, finetune_mode=FINE_TUNE["mode"],
+                             learning_rate=FINE_TUNE["learning_rate"], num_steps=FINE_TUNE["steps"],
+                             batch_size=FINE_TUNE["batch_size"] * (1 + len(covariates)),  # Chronos counts every covariate as a series
+                             output_dir=checkpoints, seed=FINE_TUNE["seed"], report_to="none")  # LoRA rank 8 is Chronos' default
+            if losses := tracking.trainer_losses(checkpoints):
+                run["curves"]["train_loss"] = losses
+                run["metrics"]["final_train_loss"] = losses[-1]
+        tuned.model.eval()  # fit() leaves the model in training mode (dropout on)
+        if save:
+            tuned.save_pretrained(adapter)
+            print("saved", adapter)
+            run["artifacts"].append(adapter)
     return tuned
 
 
@@ -127,7 +136,8 @@ def main():
     raw = load_covariates()
     near, far = load_weather(1, raw), load_weather(2, raw)
     print(f"forecasting {len(days)} days on {DEVICE}")
-    metrics = scores(actual, *forecast_interval(pipeline, price, days, 1, near, COVARIATES))
+    q, band = forecast_interval(pipeline, price, days, 1, near, COVARIATES)
+    metrics = scores(actual, q, band)
     # Day 2 only with 96 h old weather for every hour scored and calibrated on, or the score would not be what is released.
     scored = pd.DatetimeIndex([h for d in with_calibration_days(days, 2) for h in
                                pd.date_range(local_start(d), local_start(d + pd.Timedelta(days=1)), freq="h", inclusive="left")])
@@ -151,6 +161,7 @@ def main():
         evaluated_on=on,
         metrics=metrics,
         seconds=time.perf_counter() - started,
+        predictions=interval_predictions(actual, q, band),
     )
 
 

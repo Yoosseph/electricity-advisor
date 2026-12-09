@@ -27,8 +27,8 @@ from chronos import Chronos2Pipeline
 
 import chronos2_tuned as v3
 from baseline import TEST_END, TEST_START, TZ, VAL_END, VAL_START, load, load_covariates
-from chronos2 import (CONTEXT_DAYS, DEVICE, INTERVAL_PARAMS, MODEL_ID, TARGET, forecast_interval, local_start, release, scores,
-                      scores_day2, with_calibration_days)
+from chronos2 import (CONTEXT_DAYS, DEVICE, INTERVAL_PARAMS, MODEL_ID, TARGET, forecast_interval, interval_predictions,
+                      local_start, release, scores, scores_day2, with_calibration_days)
 from report import BIDDING_ZONES, DAYS, DEFAULT_ZONE, ZONE, period, report
 
 MODEL = "Chronos-2 V4"
@@ -67,9 +67,7 @@ def load_weather(day=1, raw=None):
 
 def train():
     """Fine-tune like V3 (chronos2_tuned.train with the zone's FINE_TUNE) with COVARIATES, and save the adapter to ADAPTER."""
-    tuned = v3.train(COVARIATES, save=False, weather=load_weather(1))
-    tuned.save_pretrained(ADAPTER)
-    print("saved", ADAPTER)
+    v3.train(COVARIATES, weather=load_weather(1), model=MODEL, adapter=ADAPTER)  # also an MLflow run (tracking.py)
 
 
 def main():
@@ -88,7 +86,8 @@ def main():
     raw = load_covariates()
     near, far = load_weather(1, raw), load_weather(2, raw)
     print(f"forecasting {len(days)} days on {DEVICE}")
-    metrics = scores(actual, *forecast_interval(pipeline, price, days, 1, near, COVARIATES))
+    q, band = forecast_interval(pipeline, price, days, 1, near, COVARIATES)
+    metrics = scores(actual, q, band)
     # Day 2 only with 96 h old weather for every hour scored and calibrated on, or the score would not be what is released.
     scored = pd.DatetimeIndex([h for d in with_calibration_days(days, 2) for h in
                                pd.date_range(local_start(d), local_start(d + pd.Timedelta(days=1)), freq="h", inclusive="left")])
@@ -113,6 +112,7 @@ def main():
         evaluated_on=on,
         metrics=metrics,
         seconds=time.perf_counter() - started,
+        predictions=interval_predictions(actual, q, band),
     )
 
 
