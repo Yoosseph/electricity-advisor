@@ -1964,7 +1964,7 @@ ${SKY}
     <a class="icon gilt" id="set" href="/settings" aria-label="Settings" title="Settings">{GEAR}</a>
   </nav>
 </div><div class="lights xmas-only" aria-hidden="true"></div>
-<button type="button" class="icon gilt" id="music" aria-pressed="true" aria-label="Christmas music" title="Mute Christmas music"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/><path class="slash" d="M3 3l18 18" visibility="hidden"/></svg></button></header>
+<button type="button" class="icon gilt xmas-only" id="music" aria-pressed="true" aria-label="Christmas music" title="Mute Christmas music"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/><path class="slash" d="M3 3l18 18" visibility="hidden"/></svg></button></header>
 <dialog id="rulesBox"><div class="dhead"><b>Docs: what the assistant can answer, and its rules</b><button class="ghost" id="close" aria-label="Close" title="Close">✕</button></div>
   <div id="rulesList">Loading…</div></dialog>
 <dialog id="qrBox"><div class="dhead"><b>Scan to open Electrosave</b><button class="ghost" id="qrClose" aria-label="Close" title="Close">✕</button></div>
@@ -2742,6 +2742,7 @@ function bell(freq, at, length) {
     osc.frequency.value = freq * mult;
     g.gain.value = level;
     osc.connect(g).connect(env);
+    if (mult === 3) osc.onended = () => env.disconnect();
     osc.start(at);
     osc.stop(at + ring);
   });
@@ -2759,6 +2760,10 @@ function playAhead() {
     if (++noteIx === notes.length) { noteIx = 0; carol = (carol + 1) % CAROLS.length; nextAt += 2; }  // a pause between carols
   }
 }
+const stopFirstTouch = () => {
+  document.removeEventListener("click", firstTouch);
+  document.removeEventListener("keydown", firstTouch);
+};
 function startMusic() {
   if (!musicCtx) {
     musicCtx = new AudioContext();
@@ -2767,7 +2772,9 @@ function startMusic() {
     musicGain.connect(musicCtx.destination);
     setInterval(playAhead, 200);
   }
-  musicCtx.resume().then(playAhead);
+  musicCtx.resume().then(() => {
+    if (musicCtx.state === "running") { stopFirstTouch(); playAhead(); }
+  }).catch(() => {});
 }
 function showMusic() {
   musicBtn.classList.toggle("on", musicOn);
@@ -2779,18 +2786,19 @@ musicBtn.onclick = () => {
   musicOn = !musicOn;
   try { localStorage.setItem("music", musicOn ? "on" : "off"); } catch {}
   showMusic();
-  if (musicOn) startMusic(); else musicCtx?.suspend();
+  if (musicOn) startMusic(); else { stopFirstTouch(); musicCtx?.suspend(); }
 };
 showMusic();
-// The first click or key press anywhere starts the music (but not a click on the music button, which toggles it).
-const firstTouch = (e) => {
+// In December (.xmas), the first click or key press anywhere starts the music (not a click on #music, which toggles it).
+function firstTouch(e) {
   if (musicBtn.contains(e.target)) return;
-  document.removeEventListener("pointerdown", firstTouch);
-  document.removeEventListener("keydown", firstTouch);
-  if (musicOn) startMusic();
-};
-document.addEventListener("pointerdown", firstTouch);
-document.addEventListener("keydown", firstTouch);
+  if (!musicOn) { stopFirstTouch(); return; }
+  startMusic();
+}
+if (document.documentElement.classList.contains("xmas")) {
+  document.addEventListener("click", firstTouch);
+  document.addEventListener("keydown", firstTouch);
+}
 </script>
 </body>
 </html>`
