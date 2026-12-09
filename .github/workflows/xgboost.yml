@@ -53,3 +53,10 @@ jobs:
           fail=0
           for z in $(zones); do python models/xgboost_hourly_price.py --forecast --zone $z || fail=1; done
           exit $fail
+      - name: Keep the MLflow runs (models/tracking.py) as an artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mlflow-xgboost-${{ inputs.task }}-${{ github.run_id }}
+          path: mlruns/
+          if-no-files-found: ignore
