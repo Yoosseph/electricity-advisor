@@ -16,7 +16,8 @@ on:
   push:
     branches: [main]
     paths: [worker/**, eval/**, evidence/config/zones.json, evidence/scope.py, pipeline/common_questions.json,
-            pipeline/embed_intents.py, tests/**, .github/workflows/deploy.yml, .github/workflows/ci.yml, pipeline/bidding_zones.json]
+            pipeline/embed_intents.py, tests/**, .github/workflows/deploy.yml, .github/workflows/ci.yml, pipeline/bidding_zones.json,
+            businesshandoff.md]
   workflow_dispatch:
     inputs:
       block_release:

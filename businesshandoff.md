@@ -76,7 +76,7 @@ The codes you'll collect, so you can tick them off:
 ## Step 2: Get your own copy of the project
 
 1. Create a free account at https://github.com if you don't have one.
-2. Ask us for access to the project, then open it and press **Fork** (top right). That makes your own copy.
+2. Open the project at https://github.com/Yoosseph/electricity-advisor and press **Fork** (top right). That makes your own copy.
 3. In your copy, open the **Actions** tab and press **"I understand my workflows, go ahead and enable them"**.
    (These "workflows" are the automatic jobs.)
 

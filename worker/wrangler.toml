@@ -7,6 +7,11 @@ compatibility_date = "2025-10-01"
 type = "Data"
 globs = ["**/*.jpg", "**/*.webp"]
 
+# businesshandoff.md, the "Want to host?" guide on the chat page, is bundled as text.
+[[rules]]
+type = "Text"
+globs = ["**/*.md"]
+
 [[d1_databases]]
 binding = "DB"
 database_name = "electricity-advisor"
