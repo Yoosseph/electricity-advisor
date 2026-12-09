@@ -1620,6 +1620,11 @@ ${BASE_CSS}
   .xmas :is(#hostBox, #rulesBox)::after { content: ""; position: absolute; left: -14px; top: -14px; width: 96px; height: 90px; pointer-events: none; background: url(/art/corner.webp) 0 0 / 100% 100% no-repeat; }
   @media (max-width: 560px) { .rrow, dialog dl { grid-template-columns: 1fr; } dialog dd { margin-bottom: 6px; } #qr { display: none; } }
   @media (max-width: 1249px) { #host span { display: none; } } @media (max-width: 900px) { #host { display: none; } }
+  /* Everyday prices (/costs): "Prices" below 1400 px, and on phones only its tag icon, as a square button like Docs. */
+  #costs { text-decoration: none; } #costs .tag { display: none; } @media (max-width: 1399px) { #costs .more { display: none; } }
+  @media (max-width: 760px) { #costs .word { display: none; } #costs .tag { display: block; } #costs { width: 40px; padding: 0; } }
+  @media (max-width: 420px) { header nav { gap: 4px; } header nav > :is(.gilt, .magic, #costs), #sideBtn { width: 34px; min-width: 34px; padding: 0; }
+    header .wrap { gap: 4px; } .name { font-size: 13px; letter-spacing: 0; } }  /* room for it on small phones */
   @media (min-width: 1100px) and (max-width: 1249px) { html:not(.xmas) #qr { display: none; } }  /* would cover the title */
   /* The thread: your messages in violet, answers in glass beside the wizard. */
   #log { flex: 1; overflow-y: auto; }
@@ -1694,6 +1699,8 @@ ${BASE_CSS}
   #tipText { margin: 0; color: #3b2715; font-size: calc(var(--w) * .0365); line-height: 1.42; } #tipText b { color: #5a3510; }
   #tipText .cheap { color: #1d6a2c; } #tipText .dear { color: #a3311f; }
   .tipmore { color: #1d6a2c; font-weight: 700; text-decoration: underline; pointer-events: auto; }
+  #tipZone { pointer-events: auto; padding: 0 1px; border: 1px solid #c9a24a; border-radius: 4px; background: rgba(251, 243, 222, .8); color: #5a3510;
+    font: inherit; font-weight: 700; cursor: pointer; } #tipZone:focus-visible { outline: 2px solid #1d6a2c; }
   #tipCount { position: absolute; left: 30.2%; right: 31.5%; top: 10%; height: 8.3%; display: grid; place-items: center; font: 700 calc(var(--w) * .031) Cinzel, serif; letter-spacing: .12em; color: #6b4a1c; }
   .tipbox small { position: absolute; left: 14.8%; right: 40%; bottom: 9.5%; font-size: calc(var(--w) * .027); line-height: 1.3; color: #7a5a35; }
   #tipNext { position: absolute; right: 8%; bottom: 7.5%; width: 33.8%; aspect-ratio: 300 / 99; border: 0; padding: 0; background: url(/art/next.webp) 0 0 / 100% 100%;
@@ -1831,8 +1838,10 @@ ${BASE_CSS}
   /* Wide screens: the sidebar sits under the header, New chat at the header's left end and Docs by the gears. */
   @media (min-width: 1100px) { body { padding-left: 284px; } #vortex { left: calc(50% + 142px); } #side { top: 96px; }
     header { margin-left: -284px; padding-left: 284px; } .wrap { max-width: 1000px; padding: 0 24px; }
-    header .wrap { position: static; } header nav { display: contents; } header nav > :is(#new, #rules, #qr, #host) { position: absolute; top: 13px; }
-    #new { left: 150px; height: 38px; padding: 0 12px; font-size: 13px; } #rules { right: 150px; } #qr { right: 251px; } #host { left: 325px; } #set { display: none; } }
+    header .wrap { position: static; } header nav { display: contents; } header nav > :is(#new, #rules, #qr, #host, #costs) { position: absolute; top: 13px; }
+    #new { left: 150px; height: 38px; padding: 0 12px; font-size: 13px; } #rules { right: 150px; } #qr { right: 251px; } #host { left: 325px; } #set { display: none; }
+    #costs { left: 470px; } }  /* right of Want to host? (about 135 px wide), or of Host? (about 70 px) below 1250 px */
+  @media (min-width: 1100px) and (max-width: 1249px) { #costs { left: 405px; } }
   /* December on wide screens: the painted bar (art/), its two ends and the name over the frame with a garland of lights,
      and where the gaps are wide enough, ornaments hanging in the middle of each. Its
      buttons are painted too, so New chat, Docs and Settings lie over them, see-through, and glow on hover. --u is one
@@ -1849,14 +1858,15 @@ ${BASE_CSS}
     .painted .orn { display: none; translate: -50%; } .painted .orn.l { left: calc(25% + 533.75 * var(--u)); } .painted .orn.r { left: calc(75% - 521.75 * var(--u)); }
     .xmas :is(#new, #rules, .gearlink) { position: absolute; z-index: 1; padding: 0; border: 0; border-radius: calc(30 * var(--u)); background: none; box-shadow: none;
       transition: box-shadow .2s, background .2s; }
-    .xmas :is(#new, #rules) > *, .xmas :is(#new, #rules, #qr, #host)::before { display: none; }
+    .xmas :is(#new, #rules) > *, .xmas :is(#new, #rules, #qr, #host, #costs)::before { display: none; }
     .xmas :is(#new, #rules, .gearlink):is(:hover, :focus-visible) { background: rgba(255, 236, 170, .08); box-shadow: 0 0 18px rgba(243, 208, 107, .55); outline: 0; filter: none; }
     .xmas #new { left: calc(420 * var(--u)); top: calc(180 * var(--u)); width: calc(570 * var(--u)); height: calc(128 * var(--u)); }
     .xmas #rules { right: calc(600 * var(--u)); top: calc(178 * var(--u)); width: calc(352 * var(--u)); height: calc(124 * var(--u)); border-radius: 999px; }
-    .xmas :is(#qr, #host) { top: calc(178 * var(--u)); height: calc(124 * var(--u)); padding: 0 16px; border: 2px solid #d9b25a; border-radius: 999px;
+    .xmas :is(#qr, #host, #costs) { top: calc(178 * var(--u)); height: calc(124 * var(--u)); padding: 0 16px; border: 2px solid #d9b25a; border-radius: 999px;
       background: linear-gradient(#a57a3c, #6e4b1f); color: #f8e7b8; font: 700 16px Cinzel, serif; box-shadow: inset 0 0 0 2px #5a3c14, 0 2px 4px rgba(0, 0, 0, .5); }
     .xmas #qr { right: calc(992 * var(--u)); } .xmas #host { left: calc(990 * var(--u) + 12px); }
-    .xmas :is(#qr, #host):hover { box-shadow: inset 0 0 0 2px #5a3c14, 0 0 18px rgba(243, 208, 107, .55); }
+    .xmas #costs { left: auto; right: calc(992 * var(--u) + 76px); }  /* QR's width (about 64 px) and a gap */
+    .xmas :is(#qr, #host, #costs):hover { box-shadow: inset 0 0 0 2px #5a3c14, 0 0 18px rgba(243, 208, 107, .55); }
     .xmas .gearlink { right: calc(418 * var(--u)); top: calc(172 * var(--u)); width: calc(134 * var(--u)); height: calc(136 * var(--u)); }
     .xmas #side { top: 140px; } .xmas #vortex { top: 128px; } }
   @media (min-width: 1480px) { .xmas .painted .orn { display: block; } }
@@ -1944,6 +1954,7 @@ ${SKY}
   <div class="brand"><span class="logo">${HAT}</span>${SANTA}<span class="name">Electrosave${SWIRL}</span></div>
   <nav>
     <button class="ghost gilt" id="host" title="Want to host?"><span>Want to </span>host?</button>
+    <a class="ghost gilt" id="costs" href="/costs" title="Everyday prices">{TAG}<span class="word"><span class="more">Everyday </span>prices</span></a>
     <button class="ghost gilt" id="qr" aria-label="QR code">QR</button>
     <button class="ghost gilt" id="rules" aria-label="Docs">${SCROLL}<span>Docs</span></button>
     <button class="ghost magic" id="new" aria-label="New chat">${HAT_ICON}{PLUS}<span>New chat</span>${WAND}</button>
@@ -1960,7 +1971,8 @@ ${SKY}
   <div id="welcome">
     <div class="hero" aria-hidden="true">${CIRCLE}${wizard("full")}<img class="mage xmas-only" loading="lazy" src="/art/mage.webp" alt=""><img class="htree xmas-only" loading="lazy" src="/art/trees-right.webp" alt=""><img class="htree right xmas-only" loading="lazy" src="/art/trees-right.webp" alt=""></div>
     <aside class="tipbox xmas-only" id="tipbox" hidden aria-label="Santa's tips"><b id="tipCount"></b><p id="tipText" aria-live="polite"></p>
-      <small>${DEFAULT_ZONE} averages incl. tax and fees · <a class="tipmore" href="/costs">What does it all cost?</a></small><button id="tipNext" aria-label="Next tip" title="Next tip"></button></aside>
+      <small><select id="tipZone" aria-label="Bidding zone of the tips" title="Bidding zone">${ZONE_IDS.map((z) => `<option${z === DEFAULT_ZONE ? " selected" : ""}>${z}</option>`).join("")}</select>
+        averages incl. tax and fees · <a class="tipmore" id="tipMore" href="/costs">What does it all cost?</a></small><button id="tipNext" aria-label="Next tip" title="Next tip"></button></aside>
     <h1>When is electricity cheapest?</h1>
     <section class="today"><span class="drift xmas-only" aria-hidden="true"></span><span class="deco xmas-only" aria-hidden="true"><img loading="lazy" class="corner" src="/art/corner.webp" alt=""><img loading="lazy" class="corner right" src="/art/corner.webp" alt=""></span>{MAP}
       <div><p class="until" id="until" hidden></p><div class="zones" id="zones"></div></div>
@@ -2127,7 +2139,8 @@ async function loadToday() {
   const ore = (r) => Math.round(r.SEK_per_kWh * 100);
   const cells = await Promise.all({ZONE_IDS}.map(async (zone) => {
     const known = (await (await fetch("/api/hourly?zone=" + zone + "&from=" + from)).json()).filter((r) => r.SEK_per_kWh != null);
-    if (zone === "${DEFAULT_ZONE}") showTips(known);
+    tipRows[zone] = known;
+    if (zone === tipZone) showTips(known);
     const rows = known.filter((r) => r.Time.startsWith(day));
     if (!rows.length) return null;
     const now = rows.find((r) => r.Time.slice(11, 13) === hour);
@@ -2143,7 +2156,7 @@ async function loadToday() {
 }
 
 // Santa's tips (December): what an everyday job costs on average in its cheapest hours, against the other hours of the day,
-// with tax and fees (allIn) in the default zone. Tomorrow once its prices are out, otherwise the hours left today. Each job:
+// with tax and fees (allIn) in the zone picked in the bubble's footnote (default SE3). Tomorrow once its prices are out, otherwise the hours left today. Each job:
 // what it is, kWh, the hours it runs, and the hours of the day it may run in.
 const JOBS = [["Charging your electric car (40 kWh)", 40, 4, 0, 24], ["Running the dishwasher (1 kWh)", 1, 2, 0, 24],
   ["Baking gingerbread, an hour in the oven (1.2 kWh)", 1.2, 1, 8, 22], ["A wash at 40° (0.8 kWh)", 0.8, 2, 0, 24],
@@ -2151,6 +2164,23 @@ const JOBS = [["Charging your electric car (40 kWh)", 40, 4, 0, 24], ["Running t
   ["Drying a load in the tumble dryer (2.5 kWh)", 2.5, 2, 0, 24], ["Heating 100 litres of hot water (6 kWh)", 6, 2, 0, 24],
   ["Warming a room with a 1 kW radiator for 4 hours (4 kWh)", 4, 4, 0, 24], ["Charging an e-bike (0.5 kWh)", 0.5, 3, 0, 24]];
 let tips = [], tipAt = 0;
+
+// The tips' zone: loadToday keeps every zone's prices in tipRows, so picking a zone shows its tips at once. The pick is
+// remembered in this browser (localStorage, which can be unavailable: then it is just not kept), and What does it all
+// cost? opens /costs in it.
+const tipRows = {};
+let tipZone = "${DEFAULT_ZONE}";
+try { if ({ZONE_IDS}.includes(localStorage.getItem("tipZone"))) tipZone = localStorage.getItem("tipZone"); } catch {}
+function pickTipZone(zone) {
+  tipZone = $("tipZone").value = zone;
+  $("tipMore").href = "/costs?zone=" + zone;
+}
+pickTipZone(tipZone);
+$("tipZone").onchange = () => {
+  pickTipZone($("tipZone").value);
+  try { localStorage.setItem("tipZone", tipZone); } catch {}
+  showTips(tipRows[tipZone] || []);
+};
 
 function showTips(rows) {
   const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Stockholm" });
@@ -2177,8 +2207,12 @@ function showTips(rows) {
     return "<b>Did you know?</b> " + what + " " + when + " between <b>" + at(h(best[0])) + "</b> and <b>" + at(h(best.at(-1)) + 1) +
       "</b> costs on average <b class=cheap>" + kr(kwh * allIn(mean(best)) / 100) + "</b>, against <b class=dear>" + kr(kwh * allIn(mean(rest)) / 100) + "</b> at " + others + ".";
   }).filter(Boolean);
-  if (!tips.length) return;
   tipAt = 0;
+  if (!tips.length) {  // no prices for this zone yet: say so if the bubble is showing (another zone's tips), else keep it hidden
+    $("tipCount").textContent = "";
+    $("tipText").textContent = "No " + tipZone + " prices to give tips from right now. Try another zone.";
+    return;
+  }
   showTip();
   $("tipbox").hidden = false;
 }
@@ -2187,6 +2221,7 @@ function showTip() {
   $("tipText").innerHTML = tips[tipAt];
 }
 $("tipNext").onclick = () => {
+  if (!tips.length) return;
   tipAt = (tipAt + 1) % tips.length;
   showTip();
   $("tipText").animate?.([{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "none" }], { duration: 260, easing: "ease-out" });
@@ -2676,6 +2711,7 @@ text.focus();
   .replaceAll("{ZONE_IDS}", JSON.stringify(ZONE_IDS))
   .replaceAll("{LIST}", '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>')
   .replaceAll("{GEAR}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>')
+  .replaceAll("{TAG}", '<svg class="tag" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 12.9V3h9.9l7.7 7.6a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1.5"/></svg>')
   .replaceAll("{PLUS}", '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>')
   .replaceAll("{BOLT}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>')
   .replaceAll("{MOON}", '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>')
