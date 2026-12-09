@@ -83,6 +83,25 @@
       }
     },
     {
+      "id": "timeline",
+      "question": "Show confirmed and forecast prices from now on",
+      "examples": [
+        "Forecast from now to the last predicted hour, including the known prices",
+        "Show every hour's price from now to the last forecast hour",
+        "Confirmed and forecast prices from now until the forecast ends",
+        "What are the prices hour by hour from now until the forecast ends?",
+        "List the known prices from now and the forecast after them",
+        "Visa bekräftade priser och prognosen från nu till sista prognostimmen",
+        "Elpriset timme för timme från nu tills prognosen tar slut",
+        "Visa kända priser och prognos från och med nu",
+        "Vad kostar elen varje timme från nu till prognosens slut?",
+        "Lista priserna från nu, både bekräftade och prognos"
+      ],
+      "polarity": "neutral",
+      "times": ["now", ""],
+      "templates": { "en": "{answer}" }
+    },
+    {
       "id": "charge_tonight",
       "question": "When should I charge my car tonight?",
       "examples": [

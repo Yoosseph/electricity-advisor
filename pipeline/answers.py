@@ -52,7 +52,8 @@ def site_json(path, **params):
 
 def load(now):
     """Every price we know from 8 days ago on, one row per UTC hour: price, kind ("confirmed" or "forecast"), and for
-    forecast hours days_ahead (1: the day after the last confirmed price, 2: the day after that).
+    forecast hours days_ahead (1: the day after the last confirmed price, 2: the day after that) and the likely range
+    low-high.
     Also returns the forecast's model info (None if no forecast is released)."""
     rows = site_json("/api/hourly", **{"from": str((now - pd.Timedelta(days=9)).tz_convert("UTC").date())})
     confirmed = pd.Series({pd.Timestamp(r["time_utc"]): r["SEK_per_kWh"] for r in rows if r["SEK_per_kWh"] is not None},
@@ -67,7 +68,9 @@ def load(now):
         # Swedish time without offset; on the October DST night 02:00 occurs twice, "infer" uses the order.
         utc = times.dt.tz_localize(TZ, ambiguous="infer").dt.tz_convert("UTC")
         forecast = pd.DataFrame({"price": [p["price"] for p in served["forecast"]], "kind": "forecast",
-                                 "days_ahead": [p.get("days_ahead", 1) for p in served["forecast"]]}, index=pd.DatetimeIndex(utc))
+                                 "days_ahead": [p.get("days_ahead", 1) for p in served["forecast"]],
+                                 "low": [p.get("low") for p in served["forecast"]], "high": [p.get("high") for p in served["forecast"]]},
+                                index=pd.DatetimeIndex(utc))
         last = confirmed.index.max() if len(confirmed) else None
         forecast = forecast[forecast.index > last] if last is not None else forecast
         df = pd.concat([df, forecast]).sort_index()
@@ -269,6 +272,28 @@ def forecast_24h(df, model, now):
     if len(d) < 24:
         text += f" Prices and forecasts only reach {data['to']}."
     return text + " " + source_note(d, model), data
+
+
+def timeline(df, model, now):
+    """Every hour from now to the last forecast hour: the confirmed prices, then the forecast with its likely range."""
+    d = df[df.index >= now]
+    if d.empty:
+        return "There are no prices or forecasts from now on.", {"hours": 0}
+    confirmed, forecast = d[d["kind"] == "confirmed"], d[d["kind"] == "forecast"]
+    data = {"from": local(d.index[0]), "to": local(d.index[-1] + pd.Timedelta(hours=1)), **source(d, model),
+            "confirmed_hours": len(confirmed), "forecast_hours": len(forecast), "prices": hours_list(d)}
+    spans = ([f"confirmed prices up to {local(confirmed.index[-1])}"] if len(confirmed) else []) + \
+            ([f"the forecast up to {local(forecast.index[-1])}, the last forecast hour"] if len(forecast) else [])
+    text = f"From now ({hhmm(now)}): " + ", then ".join(spans) + "."
+    if "low" in d and d["low"].notna().any():
+        text += " The likely range holds the real price about 8 times in 10."
+    rows = ["| Time | Price (SEK/kWh) | Likely range |", "|---|---|---|"]
+    for day, g in d.groupby(d.index.tz_convert(TZ).date):
+        rows.append(f"| **{day}** · {kinds(g)} | | |")
+        for t, r in g.iterrows():
+            likely = f"{r4(r['low'])}–{r4(r['high'])}" if pd.notna(r.get("low")) and pd.notna(r.get("high")) else "–"
+            rows.append(f"| {hhmm(t)} | {r4(r['price'])} | {likely} |")
+    return text + "\n\n" + "\n".join(rows) + md_note(d, model), data
 
 
 def charge_tonight(df, model, now):
@@ -584,7 +609,7 @@ ANSWERS = {"cheapest_tomorrow": cheapest_tomorrow, "price_now": price_now, "fore
            "cheapest_today": cheapest_today, "cheapest_tonight": cheapest_tonight, "price_today": price_today,
            "price_tomorrow": price_tomorrow, "tomorrow_vs_today": tomorrow_vs_today, "use_now": use_now,
            "run_appliance": run_appliance, "tomorrow_published": tomorrow_published, "weather_tomorrow": weather_tomorrow,
-           "help": help_text, "price_includes": price_includes,
+           "help": help_text, "price_includes": price_includes, "timeline": timeline,
            # the opposites the chat's cross-encoder links to (worker/src/prefilter.js LINKS); "is tomorrow more expensive?"
            # gets the same answer as "will tomorrow be cheaper?", which says which way it goes
            "most_expensive_tonight": most_expensive_tonight, "use_now_flip": use_now_flip,

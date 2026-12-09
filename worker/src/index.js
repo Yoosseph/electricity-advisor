@@ -1988,7 +1988,7 @@ ${SKY}
       <button style="--c: var(--spark)"><b>{PLUG}</b>When should I charge my car tonight?</button>
       <button style="--c: var(--spark)"><b>{PLUG}</b>When should I run the dishwasher?</button>
       <button style="--c: var(--gold)"><b>{BOLT}</b>What does electricity cost right now?</button>
-      <button style="--c: var(--gold)"><b>{BOLT}</b>Does the price include VAT and fees?</button>
+      <button style="--c: var(--gold)"><b>{BOLT}</b>Show confirmed and forecast prices from now on</button>
       <button style="--c: var(--arcane)"><b>{CHART}</b>What is the price forecast for the next 24 hours?</button>
       <button style="--c: var(--arcane)"><b>{CHART}</b>Will electricity be cheaper tomorrow than today?</button>
     </div>
