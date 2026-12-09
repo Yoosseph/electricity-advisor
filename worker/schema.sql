@@ -120,3 +120,23 @@ CREATE TABLE IF NOT EXISTS common_answers (
   computed_at TEXT NOT NULL,
   updated_at  TEXT NOT NULL
 );
+
+-- What everyday actions at home use (worker/src/appliances.js): toasting bread, baking bread, the sauna, charging the car,
+-- the Christmas ham, ... One row per action: kwh for one use, minutes it draws power, and the hours of the day it may
+-- run in (earliest-latest, or any hour when flexible, also across midnight). Served by the get_action_cost MCP tool, the
+-- chat, GET /api/costs and the /costs page. The worker creates this table and adds the built-in actions on first use
+-- (INSERT OR IGNORE, so changed rows are kept); POST /api/appliances adds or replaces actions without a deploy.
+CREATE TABLE IF NOT EXISTS appliances (
+  id         TEXT PRIMARY KEY,
+  name       TEXT NOT NULL,
+  name_sv    TEXT,
+  kwh        REAL NOT NULL,
+  minutes    INTEGER NOT NULL,
+  earliest   INTEGER,
+  latest     INTEGER,
+  flexible   INTEGER NOT NULL DEFAULT 0,
+  category   TEXT NOT NULL,
+  christmas  INTEGER NOT NULL DEFAULT 0,
+  note       TEXT,
+  updated_at TEXT NOT NULL
+);
