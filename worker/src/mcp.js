@@ -2,6 +2,7 @@
 // Connect to <site>/mcp with the header "Authorization: Bearer <API key>" (keys are made with POST /api/keys).
 // Every tool takes an optional zone (bidding_zones.json; default SE3) and reads that zone's tables (zones.js).
 import { MAX_WINDOW, addDays } from "./summaries.js";
+import { CATEGORIES, DEFAULTS, FEES_TEXT, dayAfter, findAction, loadCatalogue, parseStart, plan } from "./appliances.js";
 import { DEFAULT_ZONE, ZONE_IDS, ZONE_INFO, ensureZone, runZone, stationName, table, zoneOf } from "./zones.js";
 
 import COMMON from "../../pipeline/common_questions.json";
@@ -168,7 +169,32 @@ const TOOL_LIST = [
       "the difference in SEK/kWh and in percent. Use it for questions like whether tomorrow is expensive or cheap. " + SUMMARY_NOTE,
     inputSchema: { type: "object", properties: SUMMARY_PROPERTIES },
   },
+  {
+    name: "get_action_cost",
+    description: "What an everyday action at home costs in electricity at a given time, in SEK with tax and fees, and the cheapest " +
+      "time that day to do it with how much that saves. Use it for any question about what something costs or when it is cheapest " +
+      "to do it, like how much toasting bread at 7 costs, what baking bread tomorrow costs, what the Christmas ham costs to roast, " +
+      "an evening in the sauna or charging the car. The action's energy use is a typical figure (give it with the answer as " +
+      "an assumption). Without action it lists every action. For something not listed, give action as its name with kwh and " +
+      "minutes. Quote the costs as returned: in öre (cost_ore) when under 1 kr, otherwise in kr (cost_sek). When kind is forecast, " +
+      "call the costs forecasts. Actions: " + "{ACTIONS}",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", description: "The action's id from the list (or its name in English or Swedish)." },
+        date: { type: "string", description: "Swedish date YYYY-MM-DD, or today or tomorrow. Default: today, or tomorrow when start has passed today." },
+        start: { type: "string", description: "Swedish time of day the user wants to start, HH:MM (\"7 am\" is \"07:00\"). Default: none, " +
+          "then only the cheapest, the most expensive and the average time are given." },
+        kwh: { type: "number", exclusiveMinimum: 0, description: "Energy of one use in kWh, to replace the typical figure (or for an unlisted action)." },
+        minutes: { type: "integer", minimum: 1, description: "How long it runs, in minutes, to replace the typical figure." },
+      },
+    },
+  },
 ];
+
+// The built-in actions, named in get_action_cost's description (actions added in D1 are found by the tool too).
+for (const t of TOOL_LIST) t.description = t.description.replace("{ACTIONS}",
+  DEFAULTS.map((a) => `${a.id} (${a.name.toLowerCase()}, ${a.kwh} kWh)`).join(", ") + ".");
 
 export const TOOLS = TOOL_LIST.map((t) => ({ ...t, inputSchema: withZone(t.inputSchema) }));
 
@@ -223,7 +249,8 @@ export async function handleMcp(req, env) {
 }
 
 const TOOL_FUNCTIONS = { get_common_answer: commonAnswer, get_prices: getPrices, forecast_prices: forecastPrices, get_weather_forecast: getWeatherForecast, get_history: getHistory,
-  get_average_price: averagePrice, get_max_price: maxPrice, get_min_price: minPrice, get_cheapest_window: cheapestWindow, get_cheapest_hours: cheapestHours, compare_to_recent_days: compareToRecent };
+  get_average_price: averagePrice, get_max_price: maxPrice, get_min_price: minPrice, get_cheapest_window: cheapestWindow, get_cheapest_hours: cheapestHours, compare_to_recent_days: compareToRecent,
+  get_action_cost: actionCost };
 
 // args.zone is checked here (an unknown zone is an error) and every tool gets it as a zone id.
 export async function callTool(env, name, args = {}) {
@@ -554,4 +581,84 @@ function stats(points) {
   if (!points.length) return { hours: 0, note: "No data for this period." };
   const min = points.reduce((a, b) => (b.value < a.value ? b : a)), max = points.reduce((a, b) => (b.value > a.value ? b : a));
   return { hours: points.length, mean: Math.round((points.reduce((sum, p) => sum + p.value, 0) / points.length) * 1e4) / 1e4, min, max };
+}
+
+// The clock hours of a Swedish day and the next one with their prices: index 0-23 the day, 24-47 the next day, each
+// { price, low?, high?, kind }. Confirmed prices where published, otherwise the released forecast (getPrices).
+async function dayHours(env, zone, day) {
+  const hours = [];
+  let label = null;
+  for (const n of [0, 1]) {
+    const r = await getPrices(env, { date: dayAfter(day, n), zone }).catch(() => null);
+    for (const p of r?.prices || []) hours[n * 24 + +p.time.slice(11, 13)] = { price: p.price, low: p.low ?? null, high: p.high ?? null, kind: r.kind };
+    if (r?.kind === "forecast" && r.prices.length) label = { model: r.model, ...(r.warning ? { warning: r.warning } : {}) };
+  }
+  return [hours, label];
+}
+
+// Today's Swedish date and the minutes of it that have passed.
+function swedishNow() {
+  const now = new Date().toLocaleString("sv-SE", { timeZone: TZ });
+  return { today: now.slice(0, 10), nowMin: +now.slice(11, 13) * 60 + +now.slice(14, 16) };
+}
+
+function resolveDate(date, today) {
+  const d = String(date || "").trim().toLowerCase();
+  if (!d || d === "today" || d === "idag") return today;
+  if (d === "tomorrow" || d === "imorgon") return dayAfter(today, 1);
+  if (!/^\d{4}-\d\d-\d\d$/.test(d)) throw new Error("date must be YYYY-MM-DD, today or tomorrow");
+  return d;
+}
+
+const describeAction = (a) => ({ id: a.id, name: a.name, kwh: a.kwh, minutes: a.minutes,
+  ...(a.flexible ? {} : { runs_between: `${String(a.earliest).padStart(2, "0")}:00-${String(a.latest).padStart(2, "0")}:00` }),
+  ...(a.note ? { assumption: a.note } : {}) });
+
+// get_action_cost: one action's cost at the requested time, the cheapest and dearest times that day, and the saving.
+async function actionCost(env, { action, date, start, kwh, minutes, zone }) {
+  const catalogue = await loadCatalogue(env);
+  if (!action) return { actions: catalogue.map((a) => ({ ...describeAction(a), category: CATEGORIES[a.category] })) };
+  let a = findAction(catalogue, action);
+  if (!a && !(Number(kwh) > 0))
+    throw new Error("Unknown action. Use one of: " + catalogue.map((x) => x.id).join(", ") + ", or give kwh and minutes for something else.");
+  a = { ...(a || { id: "custom", name: String(action), minutes: 60, earliest: 0, latest: 24, flexible: true, note: null }),
+    ...(Number(kwh) > 0 ? { kwh: Number(kwh), note: "Energy use given by the user." } : {}),
+    ...(Number(minutes) > 0 ? { minutes: Math.round(Number(minutes)) } : {}) };
+  const { today, nowMin } = swedishNow();
+  const startMin = parseStart(start);
+  const notes = [];
+  let day = resolveDate(date, today);
+  if (!date && startMin != null && startMin + a.minutes <= nowMin) {
+    day = dayAfter(today, 1);
+    notes.push(`${String(start)} has passed today, so this is for tomorrow (${day}).`);
+  }
+  if (day < today) throw new Error("This tool is for today and later. For past prices use get_history.");
+  const [hours, forecast] = await dayHours(env, zone, day);
+  if (!hours.slice(0, 24).some(Boolean))
+    throw new Error(`No prices or forecast for ${day} yet. Tomorrow's prices are published around 13:00 and the forecast around 13:45.`);
+  const p = plan(a, hours, day, { startMin, nowMin: day === today ? nowMin : 0 });
+  if (startMin != null && !p.requested) notes.push(`No price is known yet for every hour from ${start} on ${day}.`);
+  if (startMin != null && !a.flexible && (startMin < a.earliest * 60 || startMin + a.minutes > a.latest * 60))
+    notes.push(`The cheapest time is searched between ${a.earliest}:00 and ${a.latest}:00, when people usually do this.`);
+  if (day === today && !p.cheapest) notes.push("There is no time left today to do this; ask about tomorrow.");
+  const kind = [p.requested, p.cheapest, p.most_expensive].some((x) => x?.kind === "forecast") ? "forecast" : "confirmed";
+  const { options, ...result } = p;
+  return {
+    kind, ...(kind === "forecast" ? { label: FORECAST_LABEL, ...forecast } : {}), zone, date: day, times: "Swedish time",
+    action: describeAction(a), unit: "SEK incl. tax and fees for one use", fees: FEES_TEXT, ...result,
+    ...(notes.length ? { note: notes.join(" ") } : {}),
+  };
+}
+
+// Every action's plan for one day (GET /api/costs and the /costs page): the hourly prices once, then each action.
+export async function actionCosts(env, { zone, date }) {
+  const catalogue = await loadCatalogue(env);
+  const { today, nowMin } = swedishNow();
+  const day = resolveDate(date, today);
+  const [hours, forecast] = await dayHours(env, zone, day);
+  return {
+    zone, date: day, today, times: "Swedish time", fees: FEES_TEXT, ...(forecast ? { forecast } : {}), categories: CATEGORIES,
+    prices: hours.slice(0, 24).map((h, i) => h ? { hour: i, price: h.price, kind: h.kind } : null).filter(Boolean),
+    actions: catalogue.map((a) => ({ ...a, ...plan(a, hours, day, { nowMin: day === today ? nowMin : 0 }) })),
+  };
 }

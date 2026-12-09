@@ -16,10 +16,11 @@ COVERED = list(json.loads((Path(__file__).parents[1] / "pipeline" / "bidding_zon
 COVERED_TEXT = " and ".join([", ".join(COVERED[:-1]), COVERED[-1]]) if len(COVERED) > 1 else COVERED[0]
 ZONE_WORD = "bidding zones" if len(COVERED) > 1 else "bidding zone"
 ZONE_NAMES = re.compile(r"(?<!\w)(?:se\s?|elområde\s|elomrade\s|zone\s)([1-4])(?!\w)", re.I)  # "SE4", "elområde 4"
-# Capitalized words that are not places (model names, days, months), so they don't trigger a clarifying question.
+# Capitalized words that are not places (model names, days, months, holidays), so they don't trigger a clarifying question.
 NOT_PLACES = {"Chronos", "Naive", "Nord", "Pool", "Open", "Meteo", "Monday", "Tuesday", "Wednesday", "Thursday",
               "Friday", "Saturday", "Sunday", "January", "February", "March", "April", "May", "June", "July",
-              "August", "September", "October", "November", "December"}
+              "August", "September", "October", "November", "December",
+              "Christmas", "Xmas", "Santa", "Advent", "Lucia", "Eve", "New", "Year", "Easter", "Midsummer"}
 
 ABSTAIN = f"I can only answer questions about electricity prices in the {COVERED_TEXT} {ZONE_WORD} of Sweden, so I can't answer this one."
 CLARIFY = (f"Which municipality or city do you live in? I can only answer for the {COVERED_TEXT} {ZONE_WORD} and need to check "

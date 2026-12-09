@@ -4,9 +4,10 @@ import ZONES from "../../evidence/config/zones.json";
 import { DEFAULT_ZONE, ZONE_IDS } from "./zones.js";
 
 const PLACES = { ...ZONES.municipalities, ...ZONES.extra_places, ...Object.fromEntries(ZONES.countries.map((c) => [c, "country"])) };
+// Capitalized words that are not places (model names, days, months, holidays), as evidence/scope.py.
 const NOT_PLACES = new Set(["Chronos", "Naive", "Nord", "Pool", "Open", "Meteo", "Monday", "Tuesday", "Wednesday", "Thursday",
   "Friday", "Saturday", "Sunday", "January", "February", "March", "April", "May", "June", "July", "August", "September",
-  "October", "November", "December"]);
+  "October", "November", "December", "Christmas", "Xmas", "Santa", "Advent", "Lucia", "Eve", "New", "Year", "Easter", "Midsummer"]);
 
 export const COVERED = ZONE_IDS.length > 1 ? ZONE_IDS.slice(0, -1).join(", ") + " and " + ZONE_IDS.at(-1) : ZONE_IDS[0];
 export const ZONE_WORD = ZONE_IDS.length > 1 ? "bidding zones" : "bidding zone";
