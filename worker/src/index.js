@@ -1772,7 +1772,12 @@ ${BASE_CSS}
     .chips button b { width: 34px; height: 34px; } .chips button b svg { width: 17px; height: 17px; }
     .chips button:nth-child(-n+4) { grid-column: 1; } .chips button:nth-child(n+5) { grid-column: 3; } }
   /* The input row. */
-  footer { padding: 6px 0 16px; }
+  footer { position: relative; padding: 6px 0 16px; }
+  /* Back down to the newest message, shown when you have scrolled up: a pulsing bolt while the answer comes, then an arrow. */
+  #down { position: absolute; bottom: calc(100% + 10px); left: calc(50% - 18px); z-index: 5; border-color: rgba(92, 225, 255, .4); border-radius: 50%;
+    background: rgba(14, 12, 40, .95); }
+  #down svg:first-child { color: var(--spark); animation: pulse 1.2s infinite; }
+  #down.busy svg:last-child, #down:not(.busy) svg:first-child { display: none; }
   [hidden] { display: none !important; }
   .inputrow { display: flex; align-items: flex-end; gap: 8px; } .inputrow form { flex: 1; }
   .demo { position: relative; }
@@ -1990,6 +1995,7 @@ ${SKY}
   </div>
 </div></div>
 <footer><div class="wrap">
+  <button type="button" class="icon" id="down" aria-label="Scroll to the newest message" title="Scroll to the newest message" hidden>{BOLT}<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M19 12l-7 7-7-7"/></svg></button>
   <div class="inputrow">
   <div class="picker"><button type="button" id="llm" class="pill" aria-haspopup="listbox" aria-expanded="false" aria-label="Model" title="Model"><span id="llmName"></span></button>
     <div id="llmMenu" class="menu" role="listbox" hidden>{LLM_OPTIONS}</div></div>
@@ -2009,11 +2015,27 @@ ${SKY}
 <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
-const thread = $("thread"), log = $("log"), text = $("text"), send = $("send"), form = $("form");
+const thread = $("thread"), log = $("log"), text = $("text"), send = $("send"), form = $("form"), down = $("down");
 const BOLT = '{BOLT}', AVATAR = ${JSON.stringify(wizard("head"))};
-let messages = [], busy = false;
+let messages = [], busy = false, follow = true, lastTop = 0;
 
-const scroll = () => { log.scrollTop = log.scrollHeight; };
+// Follows an answer as it is written only while you are at the bottom of the chat. Scroll up and it stays where you are;
+// the button above the input box (#down) takes you back down: a pulsing bolt while the answer comes, an arrow once it is done.
+// scroll(true) goes down anyway: your own new message, another chat.
+const scroll = (force) => {
+  if (force) follow = true;
+  if (follow) { log.scrollTop = log.scrollHeight; lastTop = log.scrollTop; }
+  down.hidden = follow || !messages.length;
+  down.classList.toggle("busy", busy);
+};
+log.onscroll = () => {
+  const gap = log.scrollHeight - log.clientHeight - log.scrollTop;
+  if (log.scrollTop < lastTop) follow = gap < 2;  // scrolling up stops following
+  else if (gap < 80) follow = true;  // near the bottom again it follows (the answer may have grown a little meanwhile)
+  lastTop = log.scrollTop;
+  scroll();
+};
+down.onclick = () => scroll(true);
 const grow = () => { text.style.height = "auto"; text.style.height = text.scrollHeight + "px"; send.disabled = busy || !text.value.trim(); };
 const STEP = {
   get_prices: (a) => ["Checked prices" + (a.date ? " for " + a.date : ""), "var(--green)"],
@@ -2063,7 +2085,7 @@ async function ask(content) {
   const bot = el("div", "bot casting", '<span class="avatar">' + AVATAR + '</span><div class="body"><details hidden><summary>Thinking</summary><div></div></details>' +
     '<div class="steps"></div><div class="answer"><span class="dots"><span></span><span></span><span></span></span></div></div>');
   thread.append(user, bot);
-  scroll();
+  scroll(true);
   window.zap?.(bot.querySelector(".avatar"));
   const details = bot.querySelector("details"), thought = details.lastChild, steps = bot.querySelector(".steps"), answer = bot.querySelector(".answer");
   const started = Date.now(), fast = $("fast").checked, llm = $("llm").dataset.value;
@@ -2119,10 +2141,10 @@ async function ask(content) {
   const note = similarityNote(pre);
   const meta = (pre && pre.path !== "llm" ? "Precomputed in " : "Thought for ") + ((Date.now() - started) / 1000).toFixed(1) + " s" + (note ? " · " + note : "");
   bot.querySelector(".body").append(el("div", "meta", meta));
-  scroll();
   messages.push({ role: "assistant", content: reply, meta });
   save();
   busy = false;
+  scroll();
   grow();
   text.focus();
 }
@@ -2470,7 +2492,7 @@ mic.onclick = async () => {
 async function reply(said, answer, lang) {
   for (const m of [...(said ? [{ role: "user", content: said }] : []), { role: "assistant", content: answer }]) { messages.push(m); show(m); }
   save();
-  scroll();
+  scroll(true);
   talk = say(answer, lang);
   return speaking();
 }
@@ -2685,7 +2707,8 @@ function openChat(id) {
   messages.forEach(show);
   save();
   $("side").classList.remove("open");
-  messages.length ? scroll() : log.scrollTo(0, 0);  // a new chat shows the welcome from the top
+  if (messages.length) scroll(true);
+  else { log.scrollTo(0, 0); down.hidden = true; }  // a new chat shows the welcome from the top
   text.focus();
 }
 openChat(current);
