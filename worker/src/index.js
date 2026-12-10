@@ -2916,7 +2916,10 @@ ${BASE_CSS}
   pre { margin: 6px 0 12px; font-size: 12px; overflow-x: auto; white-space: pre; }
   details summary { cursor: pointer; }
   .qas { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 16px; margin-bottom: 16px; }
-  .qas .card { margin: 0; display: flex; flex-direction: column; }
+  .qas .card { margin: 0; display: flex; flex-direction: column; min-width: 0; }  /* min-width 0: a wide table cannot stretch the card past the page */
+  /* A long answer table (the timeline has ~50 hours) scrolls inside its card, like #hours, instead of making the whole row tall. */
+  .qas .answer table { display: block; max-height: 360px; overflow: auto; }
+  .qas .answer th { position: sticky; top: 0; background: var(--card); }
   .qhead { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
   .qhead h2 { margin: 0; }
   .qas .tool { overflow-wrap: anywhere; }
