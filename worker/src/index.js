@@ -1706,6 +1706,7 @@ ${BASE_CSS}
   .dots::before { content: "Casting"; margin-right: 4px; font: 600 12px Rajdhani, Inter, sans-serif; letter-spacing: .22em; text-transform: uppercase; color: var(--arcane); }
   .dots span { width: 7px; height: 7px; border-radius: 50%; background: var(--spark); box-shadow: 0 0 10px var(--spark); animation: blink 1s infinite; }
   .dots span:nth-child(2) { animation-delay: .15s; background: #a5b4ff; } .dots span:nth-child(3) { animation-delay: .3s; background: var(--arcane); }
+  .warn { margin-top: 6px; font-size: 12px; color: var(--rose); }
   .meta { margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(167, 139, 250, .12); font: 500 13px Rajdhani, Inter, sans-serif; letter-spacing: .04em; color: var(--muted); }
   /* Welcome: the wizard in his magic circle, the heading, today's prices and the quick questions. */
   #welcome { position: relative; text-align: center; padding: 2vh 0 8px; }
@@ -2185,8 +2186,11 @@ async function ask(content) {
   // How long the answer took, and how similar the question was to a common one.
   const note = similarityNote(pre);
   const meta = (pre && pre.path !== "llm" ? "Precomputed in " : "Thought for ") + ((Date.now() - started) / 1000).toFixed(1) + " s" + (note ? " · " + note : "");
+  // A model answer with Fast on (reasoning off) gets a small red warning; precomputed common answers do not.
+  const warn = fast && reply && !(pre && pre.path !== "llm");
+  if (warn) bot.querySelector(".answer").after(el("div", "warn", FAST_WARNING));
   bot.querySelector(".body").append(el("div", "meta", meta));
-  messages.push({ role: "assistant", content: reply, meta });
+  messages.push({ role: "assistant", content: reply, meta, ...(warn ? { warn } : {}) });
   save();
   busy = false;
   scroll();
@@ -2733,12 +2737,15 @@ function save() {
     return row;
   }));
 }
+// Under an answer the model gave with Fast on.
+const FAST_WARNING = "Fast mode: the model skips its reasoning, so this answer may be less accurate. Turn off Fast for a more careful answer.";
 // Adds a finished message to the page.
 function show(m) {
   if (m.role === "user") return thread.append(Object.assign(el("div", "user"), { textContent: m.content }));
   const bot = el("div", "bot", '<span class="avatar">' + AVATAR + '</span><div class="body"><div class="answer"></div></div>');
   bot.querySelector(".answer").innerHTML = DOMPurify.sanitize(marked.parse(m.content || "(no answer)"));
   colorPrices(bot.querySelector(".answer"));
+  if (m.warn) bot.querySelector(".body").append(el("div", "warn", FAST_WARNING));
   if (m.meta) bot.querySelector(".body").append(el("div", "meta", m.meta));
   thread.append(bot);
 }
