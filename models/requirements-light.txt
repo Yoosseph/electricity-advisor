@@ -1,0 +1,7 @@
+# What the baseline and XGBoost workflows need. No torch: its GPU packages fill the disk of a GitHub runner.
+pandas>=2.0
+scikit-learn>=1.4
+requests>=2.31
+xgboost-cpu>=2.1
+mlflow==3.18.0
+matplotlib>=3.8

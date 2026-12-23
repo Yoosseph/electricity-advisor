@@ -1,9 +1,5 @@
-pandas>=2.0
-scikit-learn>=1.4
-requests>=2.31
-xgboost-cpu>=2.1
+# Everything in models/. Without a GPU, install the CPU build of torch first (see .github/workflows/chronos.yml).
+-r requirements-light.txt
 chronos-forecasting>=2.0
 peft>=0.13
 optuna>=4.0
-mlflow==3.18.0
-matplotlib>=3.8
