@@ -102,6 +102,8 @@ def ask_llm(titles):
         "chat_template_kwargs": {"enable_thinking": False},  # no reasoning: a short, direct answer
         "messages": [{"role": "user", "content": prompt}],
     })
+    if r.status_code in (401, 403):
+        raise requests.HTTPError(f"NVIDIA refused NVIDIA_API_KEY ({r.status_code}): {r.text[:500]}", response=r)
     r.raise_for_status()
     reply = r.json()["choices"][0]["message"]["content"]
     return prompt, reply
